@@ -48,6 +48,8 @@ val hasReleaseSigning =
         releaseKeyAlias != null &&
         releaseKeyPassword != null
 
+val aimobixVersionCode = (System.getenv("AIMOBIX_VERSION_CODE")?.toIntOrNull() ?: 1).coerceAtLeast(1)
+
 android {
     namespace = "io.aimobix.vpn"
     compileSdk = 36
@@ -58,7 +60,7 @@ android {
         minSdk = 24
         // API 36 keeps targetSdk within 1 level of Android 17 (API 37), avoiding Play Protect outdated-SDK warnings.
         targetSdk = 36
-        versionCode = 1
+        versionCode = aimobixVersionCode
         versionName = "1.0.0-draft"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

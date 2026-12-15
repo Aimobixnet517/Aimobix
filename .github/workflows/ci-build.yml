@@ -220,8 +220,11 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       - name: Run unit tests & build single universal Aimobix v1.0.0-draft APK
+        env:
+          AIMOBIX_VERSION_CODE: ${{ github.run_number }}
         run: |
           set -o pipefail
+          echo "::notice title=Version Code::AIMOBIX_VERSION_CODE=${AIMOBIX_VERSION_CODE}"
           M_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 10 https://repo.maven.apache.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0.pom || echo "ERR")
           G_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 10 https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/annotations/13.0/annotations-13.0.pom || echo "ERR")
           echo "::notice title=Maven Probe::repo.maven.apache.org=${M_CODE}, google-mirror=${G_CODE}"
@@ -269,8 +272,17 @@ jobs:
           PY
           )
           echo "::notice title=APK Integrity::${CHECK}"
+          BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0"
+          BADGING=$("${BUILD_TOOLS}/aapt2" dump badging "${OUT_APK}" 2>/dev/null | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)" | tr '\n' ' ' || true)
+          echo "::notice title=APK Badging::${BADGING}"
+          if "${BUILD_TOOLS}/zipalign" -c 4 "${OUT_APK}" >/dev/null 2>&1; then
+            echo "::notice title=Zipalign::zipalign -c 4 OK"
+          else
+            echo "::error title=Zipalign::zipalign -c 4 FAILED!"
+            exit 1
+          fi
           if [[ "${{ steps.signing.outputs.configured }}" == "true" ]]; then
-            APKSIGNER="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0/apksigner"
+            APKSIGNER="${BUILD_TOOLS}/apksigner"
             VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs "${OUT_APK}")
             V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
             V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
@@ -287,7 +299,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v1.0.0-draft"
-          NOTES="Aimobix v1.0.0 (Draft) — Single universal APK (arm64-v8a + armeabi-v7a), static libc++ Lantern engine fix, full glassmorphism UI, animated letter A connect button. Commit: \`${GITHUB_SHA::7}\`. Signed: ${{ steps.signing.outputs.configured }}."
+          APK_SHA=$(awk '/Aimobix-v1.0.0-draft.apk/{print $1}' dist-apks/SHA256SUMS.txt)
+          APK_BYTES=$(wc -c < dist-apks/Aimobix-v1.0.0-draft.apk)
+          NOTES="Aimobix v1.0.0 (Draft) — Single universal APK (arm64-v8a + armeabi-v7a), static libc++ Lantern engine (${GITHUB_SHA::7}), versionCode=${{ github.run_number }}, bytes=${APK_BYTES}, sha256=\`${APK_SHA}\`. Signed: ${{ steps.signing.outputs.configured }}."
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release edit "${TAG}" --draft --prerelease --title "Aimobix v1.0.0 (Draft)" --notes "${NOTES}"
             gh release upload "${TAG}" dist-apks/Aimobix-v1.0.0-draft.apk dist-apks/SHA256SUMS.txt --clobber
