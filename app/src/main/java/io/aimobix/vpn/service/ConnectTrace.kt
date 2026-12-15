@@ -19,13 +19,14 @@ object ConnectTrace {
     private const val TRACE_FILE_NAME = "connect_trace.txt"
     private const val LOG_TAIL_LINES = 10
 
-    private val ERROR_OR_WARN_REGEX = Regex("level=(ERROR|WARN|FATAL)", RegexOption.IGNORE_CASE)
+    private val ERROR_OR_FATAL_REGEX = Regex("level=(ERROR|FATAL)", RegexOption.IGNORE_CASE)
+    private val WARN_REGEX = Regex("level=WARN", RegexOption.IGNORE_CASE)
     private val NOISE_REGEX = Regex(
-        "Connection owner not found|searchProcessInfo|inbound connection from 127\\.0\\.0\\.1|inbound/mixed\\[bypass-in\\]",
+        "Connection owner not found|searchProcessInfo|inbound connection from 127\\.0\\.0\\.1|inbound/mixed\\[bypass-in\\]|inbound DNS packet|exchanged A\\s+|user_messages|race_transport\\.go",
         RegexOption.IGNORE_CASE,
     )
-    private val HIGHLIGHT_REGEX = Regex(
-        "config|user-create|new.?user|kindling|fronted|domainfront|smart|proxyless|url.?test|auto.?select|tun-in|outbound/(?!direct)|dial|dns|timeout|deadline|error|warn|fail|403|404|429|500|502|503|x509|tls|handshake|eof|refused|reset|unreachable|no route|permission|no config",
+    private val TRAFFIC_REGEX = Regex(
+        "samizdat|shadowsocks|vless|vmess|trojan|hysteria|proxyless|url.?test|auto.?select|outbound/(?!direct)|tun-in|handshake|dial|timeout|reset|eof|refused|unreachable|no route|self-capture",
         RegexOption.IGNORE_CASE,
     )
 
@@ -143,7 +144,7 @@ object ConnectTrace {
         }.getOrDefault("")
     }
 
-    fun readLanternErrorHighlights(maxLines: Int = 18): String {
+    fun readLanternErrorHighlights(maxLines: Int = 22): String {
         val dir = lanternLogDir ?: return ""
         return runCatching {
             if (!dir.exists() || !dir.isDirectory) return@runCatching ""
@@ -153,29 +154,89 @@ object ConnectTrace {
                 .orEmpty()
             val newest = files.firstOrNull() ?: return@runCatching ""
             val allLines = newest.readLines(Charsets.UTF_8)
-            val window = allLines.takeLast(600)
-            val errorLines = window.filter { ERROR_OR_WARN_REGEX.containsMatchIn(it) && !it.contains("user_messages", ignoreCase = true) }
-            val dataPlaneLines = window.filter { line ->
-                !NOISE_REGEX.containsMatchIn(line) &&
-                    HIGHLIGHT_REGEX.containsMatchIn(line) &&
-                    !line.contains("user_messages", ignoreCase = true) &&
-                    !line.contains("race_transport.go", ignoreCase = true)
-            }
-            val errCount = allLines.count { it.contains("level=ERROR", ignoreCase = true) }
-            val warnCount = allLines.count { it.contains("level=WARN", ignoreCase = true) }
-            val header = "[${newest.name} ${newest.length()}B lines=${allLines.size} err=$errCount warn=$warnCount]"
-            val picked = buildList {
-                addAll(errorLines.takeLast((maxLines / 2).coerceAtLeast(4)))
-                addAll(dataPlaneLines.takeLast(maxLines))
-            }.distinct()
-            val finalLines = if (picked.isNotEmpty()) {
-                picked.takeLast(maxLines)
-            } else {
-                window.filterNot { NOISE_REGEX.containsMatchIn(it) }.takeLast(maxLines).ifEmpty { window.takeLast(6) }
-            }
-            (listOf(header) + finalLines.map { it.take(260) }).joinToString("\n")
+            val scanWindow = allLines.takeLast(5000)
+
+            val errCount = allLines.count { ERROR_OR_FATAL_REGEX.containsMatchIn(it) }
+            val warnCount = allLines.count { WARN_REGEX.containsMatchIn(it) }
+            val errors = groupLines(
+                scanWindow.filter {
+                    ERROR_OR_FATAL_REGEX.containsMatchIn(it) &&
+                        !it.contains("user_messages", ignoreCase = true)
+                },
+                limit = (maxLines / 2).coerceIn(5, 10),
+            )
+            val warns = groupLines(
+                scanWindow.filter {
+                    WARN_REGEX.containsMatchIn(it) &&
+                        !it.contains("user_messages", ignoreCase = true)
+                },
+                limit = 5,
+            )
+            val traffic = scanWindow.filter { line ->
+                !ERROR_OR_FATAL_REGEX.containsMatchIn(line) &&
+                    !WARN_REGEX.containsMatchIn(line) &&
+                    !NOISE_REGEX.containsMatchIn(line) &&
+                    TRAFFIC_REGEX.containsMatchIn(line)
+            }.takeLast(6)
+
+            buildList {
+                add("[${newest.name} ${newest.length()}B lines=${allLines.size} err=$errCount warn=$warnCount]")
+                if (errors.isNotEmpty()) {
+                    add("-- ERRORS --")
+                    addAll(errors)
+                }
+                if (warns.isNotEmpty()) {
+                    add("-- WARNS --")
+                    addAll(warns)
+                }
+                if (traffic.isNotEmpty()) {
+                    add("-- TRAFFIC --")
+                    addAll(traffic.map { shortenLogLine(it) })
+                }
+                if (errors.isEmpty() && warns.isEmpty() && traffic.isEmpty()) {
+                    addAll(
+                        scanWindow
+                            .filterNot { NOISE_REGEX.containsMatchIn(it) }
+                            .takeLast(8)
+                            .map { shortenLogLine(it) }
+                    )
+                }
+            }.joinToString("\n")
         }.getOrDefault("")
     }
+
+    private fun groupLines(lines: List<String>, limit: Int): List<String> {
+        if (lines.isEmpty()) return emptyList()
+        val counts = LinkedHashMap<String, Int>()
+        val samples = LinkedHashMap<String, String>()
+        for (line in lines) {
+            val key = line
+                .replace(Regex("time=\"[^\"]+\""), "")
+                .replace(Regex("id=\\d+"), "id=N")
+                .replace(Regex("transport=\\d+"), "transport=N")
+                .replace(Regex("duration=\\S+"), "")
+                .replace(Regex("took=\\S+"), "")
+                .replace(
+                    Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", RegexOption.IGNORE_CASE),
+                    "UUID",
+                )
+                .replace(Regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d+)?\\b"), "[ip]")
+                .trim()
+                .take(160)
+            counts[key] = (counts[key] ?: 0) + 1
+            samples[key] = shortenLogLine(line)
+        }
+        return counts.entries
+            .sortedByDescending { it.value }
+            .take(limit)
+            .map { (k, n) -> if (n > 1) "(x$n) ${samples[k]}" else samples[k].orEmpty() }
+    }
+
+    private fun shortenLogLine(line: String): String = line
+        .replace(Regex("^time=\"[^\"]+\"\\s*"), "")
+        .replace(Regex("\\s+pkg=\\S+\\s+source\\.func=\\S+\\s+source\\.file=\\S+"), "")
+        .trim()
+        .take(260)
 
     private fun appendLocked(step: String, nowMs: Long) {
         val clean = step.replace('\n', ' ').trim().take(240)

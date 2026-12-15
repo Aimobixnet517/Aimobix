@@ -25,6 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import io.aimobix.vpn.data.EngineUpdateRepository
@@ -34,6 +35,7 @@ import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.model.AppScreen
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
+import io.aimobix.vpn.service.AimobixVpnService
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
@@ -57,6 +59,7 @@ fun AimobixRoot(
     @Suppress("UNUSED_PARAMETER") onOpenExternalUrl: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     val settings by preferencesStore.settings.collectAsState()
     val vpnState by VpnStateBus.state.collectAsState()
@@ -174,7 +177,12 @@ fun AimobixRoot(
                     AppScreen.SETTINGS -> SettingsScreen(
                         settings = settings,
                         copy = copy,
-                        onToggleSmartRouting = { preferencesStore.setSmartRouting(it) },
+                        onToggleSmartRouting = { enabled ->
+                            preferencesStore.setSmartRouting(enabled)
+                            if (vpnState.phase == ConnectionPhase.CONNECTED) {
+                                AimobixVpnService.setSmartRouting(context, enabled)
+                            }
+                        },
                         onToggleAutoRefreshIp = { preferencesStore.setAutoRefreshIp(it) },
                         onChangeLanguage = { preferencesStore.setLanguage(it) },
                     )

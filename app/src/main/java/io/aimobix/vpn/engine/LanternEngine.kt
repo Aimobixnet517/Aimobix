@@ -51,6 +51,10 @@ class LanternEngine(
         bridge.refreshConfig()
     }
 
+    override suspend fun setSmartRouting(enabled: Boolean) {
+        bridge.setSmartRouting(enabled)
+    }
+
     override fun isRunning(): Boolean = bridge.isRunning()
 
     override fun currentLocation(): String = bridge.currentLocation()

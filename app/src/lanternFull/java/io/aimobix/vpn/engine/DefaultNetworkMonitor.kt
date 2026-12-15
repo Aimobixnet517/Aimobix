@@ -53,6 +53,10 @@ object DefaultNetworkMonitor {
         get() = callbackNetwork ?: seedNetwork
 
     @Volatile
+    var boundInterfaceSummary: String = ""
+        private set
+
+    @Volatile
     private var activeSub: ActiveSubscription? = null
 
     @Volatile
@@ -224,10 +228,12 @@ object DefaultNetworkMonitor {
 
             if (resolved != null) {
                 sub.reportedNetwork = network
+                boundInterfaceSummary = "${resolved.name}#${resolved.index}"
                 Log.i(TAG, "Bound default interface: ${resolved.name} (idx=${resolved.index})")
                 runCatching { sub.listener.updateDefaultInterface(resolved.name, resolved.index, false, false) }
             } else if (network != sub.reportedNetwork) {
                 sub.reportedNetwork = null
+                boundInterfaceSummary = ""
                 runCatching { sub.listener.updateDefaultInterface("", -1, false, false) }
             }
         }

@@ -130,26 +130,33 @@ class AimobixUnitTest {
             val logDir = java.io.File(tmpRoot, ".lantern/logs").apply { mkdirs() }
             java.io.File(logDir, "lantern.log").writeText(
                 buildString {
-                    appendLine("time=1 level=INFO msg=\"startup ok\"")
-                    appendLine("time=2 level=WARN msg=\"kindling smart dialer timeout host=df.getiantem.org\"")
-                    appendLine("time=3 level=ERROR msg=\"Failed to dial outbound/vless status=403\"")
-                    repeat(20) {
-                        appendLine("time=4 level=INFO msg=\"failed to search process: Connection owner not found\" tag=router")
-                        appendLine("time=4 level=INFO msg=\"inbound connection to 1.2.3.4:443\" tag=inbound/mixed[bypass-in]")
+                    appendLine("time=\"2026-12-15 23:26:20.000 UTC\" level=INFO msg=\"startup ok\"")
+                    repeat(12) { idx ->
+                        appendLine("time=\"2026-12-15 23:26:21.000 UTC\" level=ERROR msg=\"Failed to dial outbound/samizdat id=$idx: context deadline exceeded\"")
                     }
-                    appendLine("time=5 level=WARN msg=\"User-message fetch failed\" service=user_messages http_status=429")
-                    appendLine("time=6 level=INFO msg=\"outbound connection to example.com:443\" tag=outbound/hysteria2[srv-1]")
+                    appendLine("time=\"2026-12-15 23:26:22.000 UTC\" level=WARN msg=\"kindling smart dialer timeout host=df.getiantem.org\"")
+                    repeat(40) { idx ->
+                        appendLine("time=\"2026-12-15 23:26:23.000 UTC\" level=INFO msg=\"inbound DNS packet from 10.10.1.1:$idx\" tag=inbound/tun[tun-in]")
+                        appendLine("time=\"2026-12-15 23:26:23.000 UTC\" level=INFO msg=\"samizdat transport created transport=$idx took=290ms\" tag=outbound/samizdat[s1]")
+                        appendLine("time=\"2026-12-15 23:26:23.000 UTC\" level=INFO msg=\"failed to search process: Connection owner not found\" tag=router")
+                    }
+                    appendLine("time=\"2026-12-15 23:26:24.000 UTC\" level=WARN msg=\"User-message fetch failed\" service=user_messages http_status=429")
                 }
             )
             ConnectTrace.attachStorage(tmpRoot, tmpRoot)
             val highlights = ConnectTrace.refreshErrorDiagnostics()
             assertTrue(highlights.contains("lantern.log"))
-            assertTrue(highlights.contains("err=1 warn=2"))
+            assertTrue(highlights.contains("err=12 warn=2"))
+            assertTrue(highlights.contains("-- ERRORS --"))
+            assertTrue(highlights.contains("(x12)"))
+            assertTrue(highlights.contains("context deadline exceeded"))
+            assertTrue(highlights.contains("-- WARNS --"))
             assertTrue(highlights.contains("df.getiantem.org"))
-            assertTrue(highlights.contains("403"))
-            assertTrue(highlights.contains("outbound/hysteria2"))
+            assertTrue(highlights.contains("-- TRAFFIC --"))
+            assertTrue(highlights.contains("samizdat transport created"))
             assertFalse(highlights.contains("Connection owner not found"))
             assertFalse(highlights.contains("user_messages"))
+            assertFalse(highlights.contains("inbound DNS packet"))
         } finally {
             tmpRoot.deleteRecursively()
         }

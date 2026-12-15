@@ -3,6 +3,7 @@ package io.aimobix.vpn.engine
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.SystemClock
@@ -27,7 +28,6 @@ import lantern.io.libbox.ConnectionOwner
 import lantern.io.libbox.InterfaceUpdateListener
 import lantern.io.libbox.LocalDNSTransport
 import lantern.io.libbox.NeighborUpdateListener
-import lantern.io.libbox.NetworkInterface
 import lantern.io.libbox.NetworkInterfaceIterator
 import lantern.io.libbox.Notification
 import lantern.io.libbox.PlatformUser
@@ -92,6 +92,9 @@ private class RealLanternBridge : LanternBridge {
 
     @Volatile
     private var permanentConfigError: String? = null
+
+    @Volatile
+    private var lastOptsSummary: String = ""
 
     private fun resolveDataDir(context: Context): File {
         val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -195,12 +198,14 @@ private class RealLanternBridge : LanternBridge {
         onStatus: ((String) -> Unit)?,
         onLocation: ((String) -> Unit)?,
     ) {
+        platformDelegate.setContext(context.applicationContext)
         val alreadyReady = runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)
         ConnectTrace.record("Mobile.isRadianceConnected() -> $alreadyReady")
         if (alreadyReady) return
 
         val optsForIpc = buildOpts(context, platformDelegate)
-        ConnectTrace.record("opts ver=${optsForIpc.appVersion} locale=${optsForIpc.locale} tz=${optsForIpc.timeZone} env=${optsForIpc.env}")
+        lastOptsSummary = "ver=${optsForIpc.appVersion} loc=${optsForIpc.locale} tz=${optsForIpc.timeZone}"
+        ConnectTrace.record("opts $lastOptsSummary env=${optsForIpc.env}")
         onStatus?.invoke("Starting IPC server…")
         val tIpc = SystemClock.elapsedRealtime()
         ConnectTrace.record("Mobile.startIPCServer…")
@@ -355,7 +360,7 @@ private class RealLanternBridge : LanternBridge {
                 }
                 val cached = hasCachedConfigFile(appCtx)
                 val count = serverCount()
-                val summary = "radiance=ready cachedConfig=$cached servers=$count"
+                val summary = "radiance=ready $lastOptsSummary cached=$cached servers=$count".trim()
                 ConnectTrace.setWarmUpSummary(summary)
                 ConnectTrace.record("warmUp complete ($summary)")
                 if (!cached && count == 0) {
@@ -394,7 +399,8 @@ private class RealLanternBridge : LanternBridge {
                 val physNet = DefaultNetworkMonitor.physicalNetwork()
                 val dns = runCatching { DefaultNetworkMonitor.physicalDnsServers(vpnService) }
                     .getOrDefault(emptyList())
-                ConnectTrace.record("netMonitor phys=${physNet != null} dns=${dns.joinToString(",")}")
+                val boundIf = DefaultNetworkMonitor.boundInterfaceSummary.ifBlank { "pending" }
+                ConnectTrace.record("netMonitor phys=${physNet != null} if=$boundIf dns=${dns.joinToString(",")}")
 
                 val liveAdapter = LanternPlatformAdapter(
                     vpnService = vpnService,
@@ -506,6 +512,20 @@ private class RealLanternBridge : LanternBridge {
         }
     }
 
+    override suspend fun setSmartRouting(enabled: Boolean) {
+        withContext(Dispatchers.IO) {
+            if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
+                runCatching {
+                    Mobile.setSmartRoutingEnabled(enabled)
+                    Mobile.sendConfigRequest()
+                    ConnectTrace.record("Applied smartRouting=$enabled live")
+                }.onFailure { t ->
+                    ConnectTrace.record("setSmartRouting($enabled) err: ${describeChain(t)}")
+                }
+            }
+        }
+    }
+
     override fun isRunning(): Boolean =
         nativeReady && runCatching { Mobile.isVPNConnected() }.getOrDefault(false)
 
@@ -582,12 +602,24 @@ private class RealLanternBridge : LanternBridge {
         private var current: LanternPlatformAdapter? = null
 
         @Volatile
+        private var connectivity: ConnectivityManager? = null
+
+        @Volatile
         private var savedListener: InterfaceUpdateListener? = null
 
+        fun setContext(context: Context) {
+            if (connectivity == null) {
+                connectivity = runCatching {
+                    context.applicationContext.getSystemService(ConnectivityManager::class.java)
+                }.getOrNull()
+            }
+        }
+
         fun attach(adapter: LanternPlatformAdapter) {
+            val wasDetached = current == null
             current = adapter
             val listener = savedListener
-            if (listener != null) {
+            if (wasDetached && listener != null) {
                 runCatching { adapter.startDefaultInterfaceMonitor(listener) }
             }
         }
@@ -596,8 +628,9 @@ private class RealLanternBridge : LanternBridge {
             current = null
         }
 
-        override fun localDNSTransport(): LocalDNSTransport? =
-            current?.localDNSTransport()
+        // Always expose LocalResolver & real OS interfaces even during warmUp() before VpnService attaches,
+        // matching official getlantern/lantern PlatformInterfaceWrapper parity.
+        override fun localDNSTransport(): LocalDNSTransport = AimobixLocalResolver
 
         override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
@@ -665,7 +698,7 @@ private class RealLanternBridge : LanternBridge {
         }
 
         override fun getInterfaces(): NetworkInterfaceIterator =
-            current?.getInterfaces() ?: EmptyInterfaceIterator
+            current?.getInterfaces() ?: collectNetworkInterfaces(connectivity)
 
         override fun underNetworkExtension(): Boolean = false
         override fun includeAllNetworks(): Boolean = false
@@ -703,11 +736,6 @@ private class RealLanternBridge : LanternBridge {
         override fun usePlatformBridge(): Boolean = false
         override fun createBridge(options: BridgeOptions?): BridgeSession =
             throw UnsupportedOperationException("platform bridge not supported")
-    }
-
-    private object EmptyInterfaceIterator : NetworkInterfaceIterator {
-        override fun hasNext(): Boolean = false
-        override fun next(): NetworkInterface = throw NoSuchElementException()
     }
 
     companion object {

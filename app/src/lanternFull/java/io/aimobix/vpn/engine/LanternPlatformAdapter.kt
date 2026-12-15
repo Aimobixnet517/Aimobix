@@ -218,8 +218,9 @@ internal class LanternPlatformAdapter(
                 "dns=${dnsServers.joinToString(",")} r4=$r4Count r6=$r6Count e4=$e4Count e6=$e6Count)"
         )
 
-        // Prevent routing loops by keeping Aimobix itself outside the tunnel.
-        runCatching { builder.addDisallowedApplication(vpnService.packageName) }
+        // Match official getlantern/lantern: do NOT exclude our own package from the tunnel,
+        // because every Radiance outbound socket is already protected via protect(fd) + SocketGuard.
+        // Routing Aimobix's own PublicIpService through the tunnel lets the bare IP reflect the exit node.
 
         val pfd = try {
             socketGuard.establishWithProtectedSockets(
@@ -272,65 +273,8 @@ internal class LanternPlatformAdapter(
         runCatching { DefaultNetworkMonitor.stopInterfaceMonitor() }
     }
 
-    override fun getInterfaces(): NetworkInterfaceIterator {
-        val cm = connectivity ?: return SimpleInterfaceIterator(emptyList<lantern.io.libbox.NetworkInterface>().iterator())
-        val networks = runCatching { cm.allNetworks }.getOrDefault(emptyArray())
-        val netInterfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }
-            .getOrDefault(emptyList())
-        val out = mutableListOf<lantern.io.libbox.NetworkInterface>()
-
-        for (network in networks) {
-            runCatching {
-                val lp = cm.getLinkProperties(network) ?: return@runCatching
-                val caps = cm.getNetworkCapabilities(network) ?: return@runCatching
-                val name = lp.interfaceName ?: return@runCatching
-                val ni = netInterfaces.firstOrNull { it.name == name }
-
-                val box = lantern.io.libbox.NetworkInterface()
-                box.name = name
-                box.index = ni?.index ?: Os.if_nametoindex(name)
-                box.mtu = ni?.mtu ?: lp.mtu.takeIf { it > 0 } ?: 1500
-                box.dnsServer = SimpleStringIterator(lp.dnsServers.mapNotNull { it.hostAddress }.iterator())
-                box.gateway = SimpleStringIterator(
-                    lp.routes
-                        .filter { it.destination.prefixLength == 0 }
-                        .mapNotNull { it.gateway }
-                        .filterNot { it.isAnyLocalAddress }
-                        .mapNotNull { it.hostAddress }
-                        .iterator()
-                )
-                box.type = when {
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
-                    else -> Libbox.InterfaceTypeOther
-                }
-                val prefixes = ni?.interfaceAddresses?.map { it.toPrefix() }
-                    ?: lp.linkAddresses.map { it.toPrefix() }
-                box.addresses = SimpleStringIterator(prefixes.iterator())
-                var flags = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                    OsConstants.IFF_UP or OsConstants.IFF_RUNNING
-                } else {
-                    0
-                }
-                if (ni != null) {
-                    if (ni.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
-                    if (ni.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
-                    if (runCatching { ni.supportsMulticast() }.getOrDefault(false)) {
-                        flags = flags or OsConstants.IFF_MULTICAST
-                    }
-                } else {
-                    flags = flags or OsConstants.IFF_MULTICAST
-                }
-                box.flags = flags
-                box.metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                out.add(box)
-            }.onFailure { t ->
-                Log.w(TAG, "Skipping interface entry", t)
-            }
-        }
-        return SimpleInterfaceIterator(out.iterator())
-    }
+    override fun getInterfaces(): NetworkInterfaceIterator =
+        collectNetworkInterfaces(connectivity)
 
     override fun underNetworkExtension(): Boolean = false
     override fun includeAllNetworks(): Boolean = false
@@ -374,41 +318,101 @@ internal class LanternPlatformAdapter(
     override fun createBridge(options: BridgeOptions?): BridgeSession =
         throw UnsupportedOperationException("platform bridge not supported")
 
-    private fun InterfaceAddress.toPrefix(): String =
-        if (address is Inet6Address) {
-            "${Inet6Address.getByAddress(address.address).hostAddress}/$networkPrefixLength"
-        } else {
-            "${address.hostAddress}/$networkPrefixLength"
-        }
-
-    private fun LinkAddress.toPrefix(): String =
-        if (address is Inet6Address) {
-            "${Inet6Address.getByAddress(address.address).hostAddress}/$prefixLength"
-        } else {
-            "${address.hostAddress}/$prefixLength"
-        }
-
-    private class SimpleInterfaceIterator(
-        private val it: Iterator<lantern.io.libbox.NetworkInterface>,
-    ) : NetworkInterfaceIterator {
-        override fun hasNext(): Boolean = it.hasNext()
-        override fun next(): lantern.io.libbox.NetworkInterface = it.next()
-    }
-
-    private class SimpleStringIterator(
-        private val it: Iterator<String>,
-    ) : StringIterator {
-        override fun len(): Int = 0
-        override fun hasNext(): Boolean = it.hasNext()
-        override fun next(): String = it.next()
-    }
-
     companion object {
         private const val TAG = "LanternPlatformAdapter"
     }
 }
 
-private object AimobixLocalResolver : LocalDNSTransport {
+internal fun collectNetworkInterfaces(connectivity: ConnectivityManager?): NetworkInterfaceIterator {
+    val cm = connectivity ?: return SimpleInterfaceIterator(emptyList<lantern.io.libbox.NetworkInterface>().iterator())
+    val networks = runCatching { cm.allNetworks }.getOrDefault(emptyArray())
+    val netInterfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }
+        .getOrDefault(emptyList())
+    val out = mutableListOf<lantern.io.libbox.NetworkInterface>()
+
+    for (network in networks) {
+        runCatching {
+            val lp = cm.getLinkProperties(network) ?: return@runCatching
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching
+            val name = lp.interfaceName ?: return@runCatching
+            val ni = netInterfaces.firstOrNull { it.name == name }
+
+            val box = lantern.io.libbox.NetworkInterface()
+            box.name = name
+            box.index = ni?.index ?: Os.if_nametoindex(name)
+            box.mtu = ni?.mtu ?: lp.mtu.takeIf { it > 0 } ?: 1500
+            box.dnsServer = SimpleStringIterator(lp.dnsServers.mapNotNull { it.hostAddress }.iterator())
+            box.gateway = SimpleStringIterator(
+                lp.routes
+                    .filter { it.destination.prefixLength == 0 }
+                    .mapNotNull { it.gateway }
+                    .filterNot { it.isAnyLocalAddress }
+                    .mapNotNull { it.hostAddress }
+                    .iterator()
+            )
+            box.type = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                else -> Libbox.InterfaceTypeOther
+            }
+            val prefixes = ni?.interfaceAddresses?.map { it.toPrefix() }
+                ?: lp.linkAddresses.map { it.toPrefix() }
+            box.addresses = SimpleStringIterator(prefixes.iterator())
+            var flags = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+            } else {
+                0
+            }
+            if (ni != null) {
+                if (ni.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
+                if (ni.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
+                if (runCatching { ni.supportsMulticast() }.getOrDefault(false)) {
+                    flags = flags or OsConstants.IFF_MULTICAST
+                }
+            } else {
+                flags = flags or OsConstants.IFF_MULTICAST
+            }
+            box.flags = flags
+            box.metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            out.add(box)
+        }.onFailure { t ->
+            Log.w("LanternPlatformAdapter", "Skipping interface entry", t)
+        }
+    }
+    return SimpleInterfaceIterator(out.iterator())
+}
+
+private fun InterfaceAddress.toPrefix(): String =
+    if (address is Inet6Address) {
+        "${Inet6Address.getByAddress(address.address).hostAddress}/$networkPrefixLength"
+    } else {
+        "${address.hostAddress}/$networkPrefixLength"
+    }
+
+private fun LinkAddress.toPrefix(): String =
+    if (address is Inet6Address) {
+        "${Inet6Address.getByAddress(address.address).hostAddress}/$prefixLength"
+    } else {
+        "${address.hostAddress}/$prefixLength"
+    }
+
+private class SimpleInterfaceIterator(
+    private val it: Iterator<lantern.io.libbox.NetworkInterface>,
+) : NetworkInterfaceIterator {
+    override fun hasNext(): Boolean = it.hasNext()
+    override fun next(): lantern.io.libbox.NetworkInterface = it.next()
+}
+
+private class SimpleStringIterator(
+    private val it: Iterator<String>,
+) : StringIterator {
+    override fun len(): Int = 0
+    override fun hasNext(): Boolean = it.hasNext()
+    override fun next(): String = it.next()
+}
+
+internal object AimobixLocalResolver : LocalDNSTransport {
 
     private const val RCODE_SERVFAIL = 2
     private const val RCODE_NXDOMAIN = 3

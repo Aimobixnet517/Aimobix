@@ -20,6 +20,7 @@ interface VpnMethodEngine {
     )
     suspend fun stop()
     suspend fun refreshConfig()
+    suspend fun setSmartRouting(enabled: Boolean) {}
     fun isRunning(): Boolean
     fun currentLocation(): String
 }

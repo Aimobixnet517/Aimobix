@@ -208,7 +208,20 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(
+                    modifier = Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        if (traceEntries.isNotEmpty() || hasError) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            traceExpanded = !traceExpanded
+                            if (traceExpanded && vpnState.phase == ConnectionPhase.CONNECTED) {
+                                showConnectedToast = true
+                            }
+                        }
+                    },
+                ) {
                     Text(
                         text = copy.appName,
                         fontSize = 20.sp,
@@ -505,6 +518,20 @@ private fun LiveStatusTraceCard(
                     color = accent,
                 )
             }
+            if (canDismiss) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "×",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AimobixColors.TextSecondary,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 7.dp, vertical = 1.dp),
+                )
+            }
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = if (expanded) "▲" else "▼",
@@ -540,7 +567,7 @@ private fun LiveStatusTraceCard(
                             color = Color(0xFFD7D7E2),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = if (expanded) 210.dp else 130.dp)
+                                .heightIn(max = if (expanded) 160.dp else 110.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color.Black.copy(alpha = 0.48f))
                                 .border(0.6.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))

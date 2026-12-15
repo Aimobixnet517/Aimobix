@@ -80,6 +80,13 @@ class AimobixVpnService : VpnService() {
                         .onFailure { t -> Log.w(TAG, "refreshConfig failed", t) }
                 }
             }
+            ACTION_SET_SMART_ROUTING -> {
+                val enabled = intent.getBooleanExtra(EXTRA_SMART_ROUTING, true)
+                serviceScope.launch {
+                    runCatching { MethodRegistry.engineFor(activeMethodId).setSmartRouting(enabled) }
+                        .onFailure { t -> Log.w(TAG, "setSmartRouting failed", t) }
+                }
+            }
             else -> {
                 val methodId = intent?.getStringExtra(EXTRA_METHOD_ID) ?: LanternEngine.ID
                 val smartRouting = intent?.getBooleanExtra(EXTRA_SMART_ROUTING, true) ?: true
@@ -326,6 +333,7 @@ class AimobixVpnService : VpnService() {
         const val ACTION_START = "io.aimobix.vpn.action.START"
         const val ACTION_STOP = "io.aimobix.vpn.action.STOP"
         const val ACTION_REFRESH_CONFIG = "io.aimobix.vpn.action.REFRESH_CONFIG"
+        const val ACTION_SET_SMART_ROUTING = "io.aimobix.vpn.action.SET_SMART_ROUTING"
         const val EXTRA_METHOD_ID = "extra_method_id"
         const val EXTRA_SMART_ROUTING = "extra_smart_routing"
         const val CHANNEL_ID = "aimobix_vpn_status"
@@ -381,6 +389,17 @@ class AimobixVpnService : VpnService() {
                 .onFailure { t ->
                     Log.w(TAG, "Failed to dispatch ACTION_STOP", t)
                     ConnectTrace.record("ACTION_STOP failed: ${t::class.java.simpleName}")
+                }
+        }
+
+        fun setSmartRouting(context: Context, enabled: Boolean) {
+            val intent = Intent(context, AimobixVpnService::class.java).apply {
+                action = ACTION_SET_SMART_ROUTING
+                putExtra(EXTRA_SMART_ROUTING, enabled)
+            }
+            runCatching { context.startService(intent) }
+                .onFailure { t ->
+                    Log.w(TAG, "Failed to dispatch ACTION_SET_SMART_ROUTING", t)
                 }
         }
     }
