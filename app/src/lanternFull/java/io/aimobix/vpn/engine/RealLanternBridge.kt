@@ -70,7 +70,7 @@ private class RealLanternBridge : LanternBridge {
     private val setupMutex = Mutex()
     private val socketGuard = SocketGuard()
     private val bgScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val platformDelegate = MutablePlatformDelegate()
+    private val platformDelegate = MutablePlatformDelegate(socketGuard)
 
     @Volatile
     private var nativeReady: Boolean = false
@@ -174,6 +174,8 @@ private class RealLanternBridge : LanternBridge {
             @Suppress("DEPRECATION")
             context.resources.configuration.locale ?: Locale.getDefault()
         }
+        val tzId = TimeZone.getDefault().id
+        val engineLocale = SpeedConfigProfile.resolveEngineLocale(localeObj.language, localeObj.country, tzId)
         val engineVersion = SpeedConfigProfile.resolveEngineClientVersion(BuildConfig.LANTERN_CORE_VERSION)
         return Opts().apply {
             this.dataDir = dataDir.absolutePath
@@ -181,8 +183,8 @@ private class RealLanternBridge : LanternBridge {
             this.logLevel = logLevel
             this.deviceid = deviceId
             this.appVersion = engineVersion
-            this.locale = "${localeObj.language}_${localeObj.country}"
-            this.timeZone = TimeZone.getDefault().id
+            this.locale = engineLocale
+            this.timeZone = tzId
             this.env = "prod"
             this.platform = platform
         }
@@ -198,7 +200,7 @@ private class RealLanternBridge : LanternBridge {
         if (alreadyReady) return
 
         val optsForIpc = buildOpts(context, platformDelegate)
-        ConnectTrace.record("opts.appVersion=${optsForIpc.appVersion} env=${optsForIpc.env}")
+        ConnectTrace.record("opts ver=${optsForIpc.appVersion} locale=${optsForIpc.locale} tz=${optsForIpc.timeZone} env=${optsForIpc.env}")
         onStatus?.invoke("Starting IPC server…")
         val tIpc = SystemClock.elapsedRealtime()
         ConnectTrace.record("Mobile.startIPCServer…")
@@ -243,6 +245,18 @@ private class RealLanternBridge : LanternBridge {
         // Count JSON object tags cheaply without adding a JSON library dependency.
         val tagMatches = Regex("\"tag\"\\s*:").findAll(raw).count()
         return if (tagMatches > 0) tagMatches else 1
+    }
+
+    private fun serverTypeSummary(): String {
+        if (!nativeReady) return ""
+        val raw = runCatching { Mobile.getAvailableServers() }.getOrNull().orEmpty().trim()
+        if (raw.isEmpty() || raw == "[]" || raw == "null" || raw == "{}") return "none"
+        val counts = linkedMapOf<String, Int>()
+        Regex("\"(?:type|protocol)\"\\s*:\\s*\"([a-zA-Z0-9_-]+)\"").findAll(raw).forEach { m ->
+            val key = m.groupValues[1].lowercase(Locale.US)
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+        return if (counts.isEmpty()) "unknown" else counts.entries.joinToString(",") { "${it.key}=${it.value}" }
     }
 
     private fun hasCachedConfigFile(context: Context): Boolean {
@@ -412,6 +426,10 @@ private class RealLanternBridge : LanternBridge {
 
                 // Wait explicitly for the first server config before burning startVPN()'s 60s timeout.
                 awaitInitialConfig(vpnService, onStatus)
+                val types = serverTypeSummary()
+                if (types.isNotBlank()) {
+                    ConnectTrace.record("Server types: $types")
+                }
 
                 if (consumeUpgradeResetIfNeeded(vpnService)) {
                     onStatus("Resetting stale state…")
@@ -556,7 +574,9 @@ private class RealLanternBridge : LanternBridge {
      * start fetching server configs during app launch warm-up and seamlessly bind to
      * whichever live `LanternPlatformAdapter` / `VpnService` runs each tunnel session.
      */
-    private class MutablePlatformDelegate : PlatformInterface {
+    private class MutablePlatformDelegate(
+        private val socketGuard: SocketGuard,
+    ) : PlatformInterface {
 
         @Volatile
         private var current: LanternPlatformAdapter? = null
@@ -584,8 +604,22 @@ private class RealLanternBridge : LanternBridge {
         override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
 
         override fun autoDetectInterfaceControl(fd: Int) {
-            // During pre-start warm-up there is no TUN yet, so sockets already ride the physical uplink.
-            current?.autoDetectInterfaceControl(fd)
+            val live = current
+            if (live != null) {
+                live.autoDetectInterfaceControl(fd)
+            } else {
+                // Bind warm-up sockets to the physical uplink and track them so openTun()
+                // protects every still-open socket before StrictRoute activates.
+                runCatching {
+                    socketGuard.protectOrBind(
+                        fd = fd,
+                        protectFd = { false },
+                        physicalNetwork = { DefaultNetworkMonitor.physicalNetwork() },
+                    )
+                }.onFailure { t ->
+                    Log.w(TAG, "warmUp socket bind($fd) deferred", t)
+                }
+            }
         }
 
         override fun openTun(tunOptions: TunOptions): Int =

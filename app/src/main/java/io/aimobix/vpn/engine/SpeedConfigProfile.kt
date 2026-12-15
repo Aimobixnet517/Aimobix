@@ -50,9 +50,31 @@ object SpeedConfigProfile {
         return if (cleaned.isEmpty()) FALLBACK_DNS else cleaned.toList()
     }
 
-    /** Returns clamped MTU suitable for local userspace TUN termination. */
+    /**
+     * Preserves upstream Lantern's requested TUN MTU (matching official LanternVpnService)
+     * whenever it meets IPv6's minimum (1280), falling back to 1500 only if unset/too small.
+     */
     fun resolveTunMtu(requested: Int): Int =
-        if (requested in MIN_VALID_MTU..OPTIMAL_LOCAL_MTU) requested else OPTIMAL_LOCAL_MTU
+        if (requested >= MIN_VALID_MTU) requested else OPTIMAL_LOCAL_MTU
+
+    /**
+     * Maps device locale + timezone to Radiance's `opts.locale`.
+     * When the device timezone is Asia/Tehran and the UI language is non-IR (e.g. en_US),
+     * report `fa_IR` so Radiance selects its Iran DNS pool (1.1.1.1 no-SNI -> AliDNS ->
+     * staggered Cloudflare edges) instead of SNI-blocked defaults.
+     */
+    fun resolveEngineLocale(language: String?, country: String?, timeZoneId: String?): String {
+        val lang = language?.trim().orEmpty()
+        val ctry = country?.trim().orEmpty()
+        if (timeZoneId?.trim().equals("Asia/Tehran", ignoreCase = true) && !ctry.equals("IR", ignoreCase = true)) {
+            return "fa_IR"
+        }
+        return when {
+            lang.isNotEmpty() && ctry.isNotEmpty() -> "${lang}_${ctry}"
+            lang.isNotEmpty() -> lang
+            else -> "en_US"
+        }
+    }
 
     /** True only once after an APK upgrade (never on fresh initial install). */
     fun needsUpgradeReset(

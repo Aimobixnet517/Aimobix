@@ -19,8 +19,13 @@ object ConnectTrace {
     private const val TRACE_FILE_NAME = "connect_trace.txt"
     private const val LOG_TAIL_LINES = 10
 
+    private val ERROR_OR_WARN_REGEX = Regex("level=(ERROR|WARN|FATAL)", RegexOption.IGNORE_CASE)
+    private val NOISE_REGEX = Regex(
+        "Connection owner not found|searchProcessInfo|inbound connection from 127\\.0\\.0\\.1|inbound/mixed\\[bypass-in\\]",
+        RegexOption.IGNORE_CASE,
+    )
     private val HIGHLIGHT_REGEX = Regex(
-        "config|user-create|new.?user|kindling|fronted|domainfront|smart|dial|dns|timeout|deadline|error|warn|fail|403|404|500|502|503|x509|tls|eof|refused|reset|permission|no config",
+        "config|user-create|new.?user|kindling|fronted|domainfront|smart|proxyless|url.?test|auto.?select|tun-in|outbound/(?!direct)|dial|dns|timeout|deadline|error|warn|fail|403|404|429|500|502|503|x509|tls|handshake|eof|refused|reset|unreachable|no route|permission|no config",
         RegexOption.IGNORE_CASE,
     )
 
@@ -115,7 +120,7 @@ object ConnectTrace {
             snapshot.forEach { sb.appendLine(it) }
         }
         if (includeLanternLogs) {
-            val diag = readLanternErrorHighlights(maxLines = 16)
+            val diag = readLanternErrorHighlights(maxLines = 22)
             if (diag.isNotBlank()) {
                 sb.appendLine("--- .lantern/logs ---")
                 sb.append(diag)
@@ -138,7 +143,7 @@ object ConnectTrace {
         }.getOrDefault("")
     }
 
-    fun readLanternErrorHighlights(maxLines: Int = 12): String {
+    fun readLanternErrorHighlights(maxLines: Int = 18): String {
         val dir = lanternLogDir ?: return ""
         return runCatching {
             if (!dir.exists() || !dir.isDirectory) return@runCatching ""
@@ -148,15 +153,27 @@ object ConnectTrace {
                 .orEmpty()
             val newest = files.firstOrNull() ?: return@runCatching ""
             val allLines = newest.readLines(Charsets.UTF_8)
-            val tailWindow = allLines.takeLast(140)
-            val matches = tailWindow.filter { HIGHLIGHT_REGEX.containsMatchIn(it) }
-            val picked = if (matches.isNotEmpty()) {
-                (matches.takeLast((maxLines - 3).coerceAtLeast(4)) + tailWindow.takeLast(3)).distinct()
-            } else {
-                tailWindow.takeLast(maxLines)
+            val window = allLines.takeLast(600)
+            val errorLines = window.filter { ERROR_OR_WARN_REGEX.containsMatchIn(it) && !it.contains("user_messages", ignoreCase = true) }
+            val dataPlaneLines = window.filter { line ->
+                !NOISE_REGEX.containsMatchIn(line) &&
+                    HIGHLIGHT_REGEX.containsMatchIn(line) &&
+                    !line.contains("user_messages", ignoreCase = true) &&
+                    !line.contains("race_transport.go", ignoreCase = true)
             }
-            val header = "[${newest.name} ${newest.length()}B lines=${allLines.size}]"
-            (listOf(header) + picked.takeLast(maxLines).map { it.take(240) }).joinToString("\n")
+            val errCount = allLines.count { it.contains("level=ERROR", ignoreCase = true) }
+            val warnCount = allLines.count { it.contains("level=WARN", ignoreCase = true) }
+            val header = "[${newest.name} ${newest.length()}B lines=${allLines.size} err=$errCount warn=$warnCount]"
+            val picked = buildList {
+                addAll(errorLines.takeLast((maxLines / 2).coerceAtLeast(4)))
+                addAll(dataPlaneLines.takeLast(maxLines))
+            }.distinct()
+            val finalLines = if (picked.isNotEmpty()) {
+                picked.takeLast(maxLines)
+            } else {
+                window.filterNot { NOISE_REGEX.containsMatchIn(it) }.takeLast(maxLines).ifEmpty { window.takeLast(6) }
+            }
+            (listOf(header) + finalLines.map { it.take(260) }).joinToString("\n")
         }.getOrDefault("")
     }
 

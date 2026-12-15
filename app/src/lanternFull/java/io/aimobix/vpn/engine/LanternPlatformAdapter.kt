@@ -96,8 +96,8 @@ internal class LanternPlatformAdapter(
     }
 
     override fun openTun(tunOptions: TunOptions): Int {
-        val mtu = SpeedConfigProfile.resolveTunMtu(tunOptions.mtu)
-        ConnectTrace.record("openTun(mtu=$mtu, autoRoute=${tunOptions.autoRoute})")
+        val rawMtu = tunOptions.mtu
+        val mtu = SpeedConfigProfile.resolveTunMtu(rawMtu)
         val builder = createBuilder()
             .setSession("Aimobix")
             .setMtu(mtu)
@@ -106,59 +106,70 @@ internal class LanternPlatformAdapter(
             runCatching { builder.setMetered(false) }
         }
 
-        var hasV4Addr = false
+        val v4Addrs = mutableListOf<Pair<String, Int>>()
         val v4 = tunOptions.inet4Address
         while (v4.hasNext()) {
             val addr = v4.next()
+            v4Addrs.add(addr.address() to addr.prefix())
             runCatching { builder.addAddress(addr.address(), addr.prefix()) }
-            hasV4Addr = true
         }
 
-        var hasV6Addr = false
+        val v6Addrs = mutableListOf<Pair<String, Int>>()
         val v6 = tunOptions.inet6Address
         while (v6.hasNext()) {
             val addr = v6.next()
+            v6Addrs.add(addr.address() to addr.prefix())
             runCatching { builder.addAddress(addr.address(), addr.prefix()) }
-            hasV6Addr = true
         }
 
+        val dnsServers = mutableListOf<String>()
+        var r4Count = 0
+        var r6Count = 0
+        var e4Count = 0
+        var e6Count = 0
         if (tunOptions.autoRoute) {
             if (tunOptions.dnsMode.value != Libbox.DNSModeDisabled) {
-                val dnsList = mutableListOf<String>()
+                val rawDns = mutableListOf<String>()
                 val dns = tunOptions.dnsServerAddress
                 while (dns.hasNext()) {
-                    dnsList.add(dns.next())
+                    rawDns.add(dns.next())
                 }
-                for (server in SpeedConfigProfile.sanitizeDnsServers(dnsList)) {
+                val sanitized = SpeedConfigProfile.sanitizeDnsServers(rawDns)
+                dnsServers.addAll(sanitized)
+                for (server in sanitized) {
                     runCatching { builder.addDnsServer(server) }
                 }
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                var addedV4Route = false
                 val r4 = tunOptions.inet4RouteAddress
                 while (r4.hasNext()) {
                     val p = r4.next()
                     runCatching {
                         builder.addRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
-                        addedV4Route = true
+                        r4Count++
                     }
                 }
-                if (!addedV4Route && hasV4Addr) {
-                    runCatching { builder.addRoute("0.0.0.0", 0) }
+                if (r4Count == 0 && v4Addrs.isNotEmpty()) {
+                    runCatching {
+                        builder.addRoute("0.0.0.0", 0)
+                        r4Count = 1
+                    }
                 }
 
-                var addedV6Route = false
                 val r6 = tunOptions.inet6RouteAddress
                 while (r6.hasNext()) {
                     val p = r6.next()
                     runCatching {
                         builder.addRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
-                        addedV6Route = true
+                        r6Count++
                     }
                 }
-                if (!addedV6Route && hasV6Addr) {
-                    runCatching { builder.addRoute("::", 0) }
+                if (r6Count == 0 && v6Addrs.isNotEmpty()) {
+                    runCatching {
+                        builder.addRoute("::", 0)
+                        r6Count = 1
+                    }
                 }
 
                 val e4 = tunOptions.inet4RouteExcludeAddress
@@ -166,6 +177,7 @@ internal class LanternPlatformAdapter(
                     val p = e4.next()
                     runCatching {
                         builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                        e4Count++
                     }
                 }
                 val e6 = tunOptions.inet6RouteExcludeAddress
@@ -173,16 +185,16 @@ internal class LanternPlatformAdapter(
                     val p = e6.next()
                     runCatching {
                         builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                        e6Count++
                     }
                 }
             } else {
-                var addedAny = false
                 val r4 = tunOptions.inet4RouteRange
                 while (r4.hasNext()) {
                     val p = r4.next()
                     runCatching {
                         builder.addRoute(p.address(), p.prefix())
-                        addedAny = true
+                        r4Count++
                     }
                 }
                 val r6 = tunOptions.inet6RouteRange
@@ -190,14 +202,21 @@ internal class LanternPlatformAdapter(
                     val p = r6.next()
                     runCatching {
                         builder.addRoute(p.address(), p.prefix())
-                        addedAny = true
+                        r6Count++
                     }
                 }
-                if (!addedAny && hasV4Addr) {
-                    runCatching { builder.addRoute("0.0.0.0", 0) }
+                if (r4Count == 0 && r6Count == 0 && v4Addrs.isNotEmpty()) {
+                    runCatching {
+                        builder.addRoute("0.0.0.0", 0)
+                        r4Count = 1
+                    }
                 }
             }
         }
+        ConnectTrace.record(
+            "openTun(reqMtu=$rawMtu mtu=$mtu v4=${v4Addrs.size} v6=${v6Addrs.size} " +
+                "dns=${dnsServers.joinToString(",")} r4=$r4Count r6=$r6Count e4=$e4Count e6=$e6Count)"
+        )
 
         // Prevent routing loops by keeping Aimobix itself outside the tunnel.
         runCatching { builder.addDisallowedApplication(vpnService.packageName) }

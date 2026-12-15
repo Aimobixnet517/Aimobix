@@ -57,8 +57,11 @@ class AimobixUnitTest {
         assertEquals(SpeedConfigProfile.FALLBACK_DNS, fallback)
 
         assertEquals(SpeedConfigProfile.OPTIMAL_LOCAL_MTU, SpeedConfigProfile.resolveTunMtu(0))
-        assertEquals(SpeedConfigProfile.OPTIMAL_LOCAL_MTU, SpeedConfigProfile.resolveTunMtu(9000))
+        assertEquals(9000, SpeedConfigProfile.resolveTunMtu(9000))
         assertEquals(1420, SpeedConfigProfile.resolveTunMtu(1420))
+        assertEquals("fa_IR", SpeedConfigProfile.resolveEngineLocale("en", "US", "Asia/Tehran"))
+        assertEquals("fa_IR", SpeedConfigProfile.resolveEngineLocale("fa", "IR", "Asia/Tehran"))
+        assertEquals("en_US", SpeedConfigProfile.resolveEngineLocale("en", "US", "Europe/Berlin"))
     }
 
     @Test
@@ -126,18 +129,27 @@ class AimobixUnitTest {
         try {
             val logDir = java.io.File(tmpRoot, ".lantern/logs").apply { mkdirs() }
             java.io.File(logDir, "lantern.log").writeText(
-                listOf(
-                    "INFO startup ok",
-                    "WARN kindling smart dialer timeout host=df.getiantem.org",
-                    "ERROR Failed to create new user status=403",
-                    "INFO heartbeat",
-                ).joinToString("\n")
+                buildString {
+                    appendLine("time=1 level=INFO msg=\"startup ok\"")
+                    appendLine("time=2 level=WARN msg=\"kindling smart dialer timeout host=df.getiantem.org\"")
+                    appendLine("time=3 level=ERROR msg=\"Failed to dial outbound/vless status=403\"")
+                    repeat(20) {
+                        appendLine("time=4 level=INFO msg=\"failed to search process: Connection owner not found\" tag=router")
+                        appendLine("time=4 level=INFO msg=\"inbound connection to 1.2.3.4:443\" tag=inbound/mixed[bypass-in]")
+                    }
+                    appendLine("time=5 level=WARN msg=\"User-message fetch failed\" service=user_messages http_status=429")
+                    appendLine("time=6 level=INFO msg=\"outbound connection to example.com:443\" tag=outbound/hysteria2[srv-1]")
+                }
             )
             ConnectTrace.attachStorage(tmpRoot, tmpRoot)
             val highlights = ConnectTrace.refreshErrorDiagnostics()
             assertTrue(highlights.contains("lantern.log"))
+            assertTrue(highlights.contains("err=1 warn=2"))
             assertTrue(highlights.contains("df.getiantem.org"))
             assertTrue(highlights.contains("403"))
+            assertTrue(highlights.contains("outbound/hysteria2"))
+            assertFalse(highlights.contains("Connection owner not found"))
+            assertFalse(highlights.contains("user_messages"))
         } finally {
             tmpRoot.deleteRecursively()
         }
