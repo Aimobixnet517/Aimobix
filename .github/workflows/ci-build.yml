@@ -40,12 +40,13 @@ jobs:
       - name: Check persistent release signing secrets
         id: signing
         env:
-          HAS_KS: ${{ secrets.AIMOBIX_KEYSTORE_BASE64 != '' }}
-          HAS_KS_PWD: ${{ secrets.AIMOBIX_KEYSTORE_PASSWORD != '' }}
-          HAS_ALIAS: ${{ secrets.AIMOBIX_KEY_ALIAS != '' }}
-          HAS_KEY_PWD: ${{ secrets.AIMOBIX_KEY_PASSWORD != '' }}
+          HAS_KS: ${{ (secrets.ANDROID_KEYSTORE_BASE64 || secrets.AIMOBIX_KEYSTORE_BASE64) != '' }}
+          HAS_KS_PWD: ${{ (secrets.ANDROID_KEYSTORE_PASSWORD || secrets.AIMOBIX_KEYSTORE_PASSWORD) != '' }}
+          HAS_ALIAS: ${{ (secrets.ANDROID_KEY_ALIAS || secrets.AIMOBIX_KEY_ALIAS) != '' }}
+          HAS_KEY_PWD: ${{ (secrets.ANDROID_KEY_PASSWORD || secrets.AIMOBIX_KEY_PASSWORD) != '' }}
+          SRC_ANDROID: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         run: |
-          echo "::notice title=Signing Secrets::AIMOBIX_KEYSTORE_BASE64=${HAS_KS}, AIMOBIX_KEYSTORE_PASSWORD=${HAS_KS_PWD}, AIMOBIX_KEY_ALIAS=${HAS_ALIAS}, AIMOBIX_KEY_PASSWORD=${HAS_KEY_PWD}"
+          echo "::notice title=Signing Secrets::KEYSTORE_BASE64=${HAS_KS}, KEYSTORE_PASSWORD=${HAS_KS_PWD}, KEY_ALIAS=${HAS_ALIAS}, KEY_PASSWORD=${HAS_KEY_PWD}, source=$( [[ "${SRC_ANDROID}" == "true" ]] && echo ANDROID_ || echo AIMOBIX_ )"
           if [[ "${HAS_KS}" == "true" && "${HAS_KS_PWD}" == "true" && "${HAS_ALIAS}" == "true" && "${HAS_KEY_PWD}" == "true" ]]; then
             echo "configured=true" >> "${GITHUB_OUTPUT}"
           else
@@ -97,12 +98,23 @@ jobs:
       - name: Decode persistent release keystore (if configured)
         if: ${{ steps.signing.outputs.configured == 'true' }}
         env:
-          KEYSTORE_BASE64: ${{ secrets.AIMOBIX_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.AIMOBIX_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.AIMOBIX_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.AIMOBIX_KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.AIMOBIX_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.AIMOBIX_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.AIMOBIX_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.AIMOBIX_KEY_PASSWORD }}
         run: |
-          echo "${KEYSTORE_BASE64}" | base64 --decode > "${RUNNER_TEMP}/aimobix-release.jks"
+          if ! printf '%s' "${KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/aimobix-release.jks"; then
+            echo "::error title=Keystore::Failed to base64-decode release keystore secret"
+            exit 1
+          fi
+          if ! keytool -list -v -keystore "${RUNNER_TEMP}/aimobix-release.jks" -storepass:env KEYSTORE_PASSWORD -alias "${KEY_ALIAS}" > /tmp/ks_info.txt 2>&1; then
+            echo "::error title=Keystore::keytool failed to open keystore/alias (check keystore format, password, or alias)"
+            exit 1
+          fi
+          SHA256_FP=$(grep -m1 'SHA256:' /tmp/ks_info.txt | sed 's/^[[:space:]]*//' || true)
+          VALIDITY=$(grep -m1 'Valid from:' /tmp/ks_info.txt | sed 's/^[[:space:]]*//' || true)
+          rm -f /tmp/ks_info.txt
+          echo "::notice title=Keystore Validated::${SHA256_FP} | ${VALIDITY}"
           {
             echo "AIMOBIX_KEYSTORE_PATH=${RUNNER_TEMP}/aimobix-release.jks"
             echo "AIMOBIX_KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}"
@@ -140,12 +152,21 @@ jobs:
             exit 1
           fi
 
-      - name: Collect APKs & SHA-256 checksums
+      - name: Collect APKs, verify release signature & SHA-256 checksums
         run: |
           mkdir -p dist-apks
           cp app/build/outputs/apk/debug/*.apk dist-apks/ || true
           cp app/build/outputs/apk/release/*.apk dist-apks/ || true
           cp engine/lantern-manifest.json dist-apks/
+          if [[ "${{ steps.signing.outputs.configured }}" == "true" && -f dist-apks/app-release.apk ]]; then
+            APKSIGNER="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0/apksigner"
+            VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs dist-apks/app-release.apk)
+            V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
+            V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
+            CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
+            echo "::notice title=Release APK Verified::${V2} | ${V3} | ${CERT_SHA}"
+            printf '%s\n%s\n%s\n' "${V2}" "${V3}" "${CERT_SHA}" > dist-apks/SIGNATURE_INFO.txt
+          fi
           (cd dist-apks && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
           echo "::notice title=Build Output::signed=${{ steps.signing.outputs.configured }} | $(ls -1 dist-apks/*.apk | tr '\n' ' ')"
           cat dist-apks/SHA256SUMS.txt

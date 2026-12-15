@@ -60,13 +60,13 @@ jobs:
       - name: Decode persistent release keystore (if configured)
         id: signing
         env:
-          KEYSTORE_BASE64: ${{ secrets.AIMOBIX_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.AIMOBIX_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.AIMOBIX_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.AIMOBIX_KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.AIMOBIX_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.AIMOBIX_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.AIMOBIX_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.AIMOBIX_KEY_PASSWORD }}
         run: |
           if [[ -n "${KEYSTORE_BASE64}" && -n "${KEYSTORE_PASSWORD}" && -n "${KEY_ALIAS}" && -n "${KEY_PASSWORD}" ]]; then
-            echo "${KEYSTORE_BASE64}" | base64 --decode > "${RUNNER_TEMP}/aimobix-release.jks"
+            printf '%s' "${KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/aimobix-release.jks"
             {
               echo "AIMOBIX_KEYSTORE_PATH=${RUNNER_TEMP}/aimobix-release.jks"
               echo "AIMOBIX_KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}"

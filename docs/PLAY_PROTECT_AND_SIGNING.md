@@ -27,11 +27,11 @@ keytool -genkeypair -v -keystore aimobix-release.jks -keyalg RSA -keysize 4096 \
    ```bash
    base64 -w 0 aimobix-release.jks
    ```
-2. در مخزن GitHub → **Settings → Secrets and variables → Actions** این ۴ Secret را اضافه کنید:
-   - `AIMOBIX_KEYSTORE_BASE64`
-   - `AIMOBIX_KEYSTORE_PASSWORD`
-   - `AIMOBIX_KEY_ALIAS`
-   - `AIMOBIX_KEY_PASSWORD`
+2. در مخزن GitHub → **Settings → Secrets and variables → Actions** این ۴ Secret را اضافه کنید (پیشوند `ANDROID_` یا `AIMOBIX_` هر دو توسط Workflow پشتیبانی می‌شوند؛ پیشوند `ANDROID_` در اولویت است):
+   - `ANDROID_KEYSTORE_BASE64` (یا `AIMOBIX_KEYSTORE_BASE64`)
+   - `ANDROID_KEYSTORE_PASSWORD` (یا `AIMOBIX_KEYSTORE_PASSWORD`)
+   - `ANDROID_KEY_ALIAS` (یا `AIMOBIX_KEY_ALIAS`)
+   - `ANDROID_KEY_PASSWORD` (یا `AIMOBIX_KEY_PASSWORD`)
 
 برای بیلد محلی، فایل `keystore.properties.example` را به `keystore.properties` کپی کرده و مقادیر را وارد کنید (در `.gitignore` محافظت شده است).
 
