@@ -54,6 +54,7 @@ import kotlin.coroutines.suspendCoroutine
 class LanternPlatformAdapter(
     private val vpnService: VpnService,
     private val createBuilder: () -> VpnService.Builder,
+    private val socketGuard: SocketGuard,
     private val onRestartRequested: () -> Unit,
     private val onClosedByCore: () -> Unit,
 ) : PlatformInterface {
@@ -77,14 +78,21 @@ class LanternPlatformAdapter(
     override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
 
     override fun autoDetectInterfaceControl(fd: Int) {
-        runCatching { vpnService.protect(fd) }
-            .onFailure { t -> Log.w(TAG, "protect($fd) failed", t) }
+        runCatching {
+            socketGuard.protectOrBind(
+                fd = fd,
+                protectFd = { target -> vpnService.protect(target) },
+                physicalNetwork = { DefaultNetworkMonitor.physicalNetwork() },
+            )
+        }.onFailure { t ->
+            Log.w(TAG, "autoDetectInterfaceControl($fd) failed", t)
+        }
     }
 
     override fun openTun(tunOptions: TunOptions): Int {
         val builder = createBuilder()
             .setSession("Aimobix")
-            .setMtu(tunOptions.mtu)
+            .setMtu(SpeedConfigProfile.resolveTunMtu(tunOptions.mtu))
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { builder.setMetered(false) }
@@ -108,12 +116,13 @@ class LanternPlatformAdapter(
 
         if (tunOptions.autoRoute) {
             if (tunOptions.dnsMode.value != Libbox.DNSModeDisabled) {
+                val dnsList = mutableListOf<String>()
                 val dns = tunOptions.dnsServerAddress
                 while (dns.hasNext()) {
-                    val server = dns.next()
-                    if (server.isNotBlank()) {
-                        runCatching { builder.addDnsServer(server) }
-                    }
+                    dnsList.add(dns.next())
+                }
+                for (server in SpeedConfigProfile.sanitizeDnsServers(dnsList)) {
+                    runCatching { builder.addDnsServer(server) }
                 }
             }
 
@@ -185,8 +194,13 @@ class LanternPlatformAdapter(
         // Prevent routing loops by keeping Aimobix itself outside the tunnel.
         runCatching { builder.addDisallowedApplication(vpnService.packageName) }
 
-        closeTun()
-        val pfd = builder.establish() ?: error("VPN permission is not prepared or was revoked")
+        val pfd = socketGuard.establishWithProtectedSockets(
+            protectFd = { fd -> vpnService.protect(fd) },
+            establish = {
+                closeTun()
+                builder.establish() ?: error("VPN permission is not prepared or was revoked")
+            },
+        )
         tunFd = pfd
         return pfd.fd
     }
@@ -370,7 +384,7 @@ private object AimobixLocalResolver : LocalDNSTransport {
 
     @RequiresApi(Build.VERSION_CODES.Q)
     override fun exchange(ctx: ExchangeContext, message: ByteArray) {
-        val network = DefaultNetworkMonitor.defaultNetwork
+        val network = DefaultNetworkMonitor.physicalNetwork()
         if (network == null) {
             runCatching { ctx.errorCode(RCODE_SERVFAIL) }
             return
@@ -423,7 +437,7 @@ private object AimobixLocalResolver : LocalDNSTransport {
     }
 
     override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
-        val activeNetwork = DefaultNetworkMonitor.defaultNetwork
+        val activeNetwork = DefaultNetworkMonitor.physicalNetwork()
         if (activeNetwork == null) {
             runCatching { ctx.errorCode(RCODE_SERVFAIL) }
             return

@@ -50,8 +50,8 @@ class MainActivity : ComponentActivity() {
                     publicIpService = app.publicIpService,
                     engineUpdateRepository = app.engineUpdateRepository,
                     onSplashFinished = {
-                        // Prompt notification permission only after splash completes so the system dialog
-                        // never overlaps or interrupts the vector intro animation.
+                        // Warm up native core & request notification permission only after splash completes.
+                        AimobixVpnService.warmUp(this)
                         maybeRequestNotificationPermission()
                     },
                     onRequestConnect = { methodId, smartRouting ->
@@ -87,6 +87,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun safeStartVpn(methodId: String, smartRouting: Boolean) {
+        VpnStateBus.setConnecting(methodId)
         runCatching {
             AimobixVpnService.start(this, methodId, smartRouting)
         }.onFailure { t ->

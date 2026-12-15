@@ -1,10 +1,16 @@
 package io.aimobix.vpn
 
+import io.aimobix.vpn.engine.EngineStartGate
 import io.aimobix.vpn.engine.LanternEngine
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.SpeedConfigProfile
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.service.VpnStateBus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,5 +43,62 @@ class AimobixUnitTest {
         VpnStateBus.setDisconnected()
         assertEquals(ConnectionPhase.DISCONNECTED, VpnStateBus.state.value.phase)
         assertEquals(before + 2L, VpnStateBus.ipRefreshSignal.value)
+    }
+
+    @Test
+    fun speedConfigProfile_sanitizesDnsServersAndMtu() {
+        val cleaned = SpeedConfigProfile.sanitizeDnsServers(
+            listOf("", "127.0.0.1", "::1", "fe80::1%wlan0", "fe80::2", "1.1.1.1", "1.1.1.1", "8.8.4.4")
+        )
+        assertEquals(listOf("1.1.1.1", "8.8.4.4"), cleaned)
+
+        val fallback = SpeedConfigProfile.sanitizeDnsServers(listOf("127.0.0.53", "fe80::1%rmnet0"))
+        assertEquals(SpeedConfigProfile.FALLBACK_DNS, fallback)
+
+        assertEquals(SpeedConfigProfile.OPTIMAL_LOCAL_MTU, SpeedConfigProfile.resolveTunMtu(0))
+        assertEquals(SpeedConfigProfile.OPTIMAL_LOCAL_MTU, SpeedConfigProfile.resolveTunMtu(9000))
+        assertEquals(1420, SpeedConfigProfile.resolveTunMtu(1420))
+    }
+
+    @Test
+    fun speedConfigProfile_upgradeResetOnlyAfterUpdate() {
+        assertFalse(SpeedConfigProfile.needsUpgradeReset(1000L, 1000L, Long.MIN_VALUE))
+        assertTrue(SpeedConfigProfile.needsUpgradeReset(1000L, 2000L, 1000L))
+        assertFalse(SpeedConfigProfile.needsUpgradeReset(1000L, 2000L, 2000L))
+    }
+
+    @Test
+    fun engineStartGate_stopPreventsStalePublishAndRejectsDuplicateStart() = runBlocking {
+        val gate = EngineStartGate(Dispatchers.Default)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var stalePublished = false
+        var duplicateDeclined: EngineStartGate.DeclineReason? = null
+
+        val first = launch {
+            gate.runStart { session ->
+                entered.complete(Unit)
+                release.await()
+                stalePublished = session.publishIfCurrent { }
+            }
+        }
+        entered.await()
+
+        val secondAccepted = gate.runStart(
+            onDeclined = { duplicateDeclined = it },
+        ) { }
+        assertFalse(secondAccepted)
+        assertEquals(EngineStartGate.DeclineReason.BUSY, duplicateDeclined)
+
+        var stopped = false
+        val stopper = launch {
+            gate.runStop { stopped = true }
+        }
+        release.complete(Unit)
+        first.join()
+        stopper.join()
+
+        assertFalse(stalePublished)
+        assertTrue(stopped)
     }
 }

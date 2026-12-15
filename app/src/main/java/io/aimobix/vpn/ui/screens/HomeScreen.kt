@@ -63,7 +63,6 @@ fun HomeScreen(
 ) {
     val haptic = LocalHapticFeedback.current
     val isConnected = vpnState.phase == ConnectionPhase.CONNECTED
-    val isError = vpnState.phase == ConnectionPhase.ERROR
 
     val ipColor by animateColorAsState(
         targetValue = when {
@@ -147,26 +146,31 @@ fun HomeScreen(
             )
         }
 
-        // Discreet error banner only if a real connection error occurs
-        if (isError && !vpnState.errorMessage.isNullOrBlank()) {
+        // Discreet error banner shown whenever an error message exists (tap to dismiss)
+        if (!vpnState.errorMessage.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = vpnState.errorMessage,
                 fontSize = 11.sp,
                 color = AimobixColors.ErrorRed,
                 textAlign = TextAlign.Center,
-                maxLines = 3,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
                     .glassSurface(
                         shape = RoundedCornerShape(16.dp),
-                        topAlpha = 0.10f,
-                        bottomAlpha = 0.04f,
-                        borderTopAlpha = 0.35f,
+                        topAlpha = 0.12f,
+                        bottomAlpha = 0.05f,
+                        borderTopAlpha = 0.40f,
                         accentTint = AimobixColors.ErrorRed,
-                        tintColor = Color(0xFF280808),
-                        tintAlpha = 0.55f,
+                        tintColor = Color(0xFF2C0909),
+                        tintAlpha = 0.64f,
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { io.aimobix.vpn.service.VpnStateBus.setDisconnected() },
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )

@@ -25,6 +25,10 @@ class LanternEngine(
     override val isCoreBundled: Boolean
         get() = bridge.isBundled
 
+    override suspend fun warmUp(context: android.content.Context) {
+        bridge.warmUp(context)
+    }
+
     override suspend fun start(
         vpnService: VpnService,
         createBuilder: () -> VpnService.Builder,

@@ -1,0 +1,62 @@
+package io.aimobix.vpn.engine
+
+/**
+ * Pure policy & tuning constants for Aimobix's Lantern tunnel engine.
+ * Distilled from real-world Android TUN + Go/sing-box proxy behavior:
+ *  - Userspace-terminated TUN never puts raw inner IP frames onto the carrier wire,
+ *    so a full 1500-byte local buffer maximizes throughput with minimal syscall overhead.
+ *  - Physical DNS resolvers are filtered to avoid link-local IPv6 zone-ID issues and
+ *    prevent Go from falling back to 127.0.0.1:53 (blackhole on Android).
+ *  - Warm config caches stay intact across restarts; only stale tunnel state resets once
+ *    after an APK upgrade.
+ */
+object SpeedConfigProfile {
+    const val OPTIMAL_LOCAL_MTU = 1500
+    const val MIN_VALID_MTU = 1280
+    const val CONNECT_TIMEOUT_MS = 45_000L
+    const val UPGRADE_SETTLE_MS = 250L
+    const val DATA_DIR_NAME = ".lantern"
+    const val LOGS_DIR_NAME = "logs"
+    const val PREFS_NAME = "aimobix_engine_runtime"
+    const val KEY_LAST_RESET_UPDATE_TIME = "last_reset_apk_update_time"
+
+    const val HEALTH_CHECK_INTERVAL_MS = 35_000L
+    const val HEALTH_PROBE_TIMEOUT_MS = 6_000
+    const val HEALTH_FAILURE_THRESHOLD = 3
+    const val CONFIG_REFRESH_COOLDOWN_MS = 90_000L
+
+    val FALLBACK_DNS: List<String> = listOf("1.1.1.1", "8.8.8.8")
+    val PROBE_HOSTS: List<String> = listOf("www.cloudflare.com", "1.1.1.1")
+
+    /**
+     * Sanitizes OS-reported DNS addresses for a Go/sing-box runtime.
+     * Drops blanks, loopback, and zone-scoped IPv6 link-local addresses (`fe80::...%wlan0`)
+     * that fail to dial cleanly from Go without interface zone plumbing.
+     */
+    fun sanitizeDnsServers(raw: List<String>): List<String> {
+        val cleaned = LinkedHashSet<String>()
+        for (entry in raw) {
+            val addr = entry.trim()
+            if (addr.isEmpty()) continue
+            if (addr.startsWith("127.") || addr == "::1") continue
+            if (addr.contains('%')) continue
+            if (addr.lowercase().startsWith("fe80:")) continue
+            cleaned.add(addr)
+        }
+        return if (cleaned.isEmpty()) FALLBACK_DNS else cleaned.toList()
+    }
+
+    /** Returns clamped MTU suitable for local userspace TUN termination. */
+    fun resolveTunMtu(requested: Int): Int =
+        if (requested in MIN_VALID_MTU..OPTIMAL_LOCAL_MTU) requested else OPTIMAL_LOCAL_MTU
+
+    /** True only once after an APK upgrade (never on fresh initial install). */
+    fun needsUpgradeReset(
+        firstInstallTime: Long,
+        lastUpdateTime: Long,
+        storedLastResetTime: Long,
+    ): Boolean {
+        if (lastUpdateTime <= firstInstallTime) return false
+        return lastUpdateTime != storedLastResetTime
+    }
+}

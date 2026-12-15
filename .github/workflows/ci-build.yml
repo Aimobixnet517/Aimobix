@@ -92,34 +92,99 @@ jobs:
           path: app/libs/liblantern.aar
           key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'scripts/build-lantern-aar.sh') }}
 
-      - name: Inspect liblantern.aar native dependencies & symbols
+      - name: Inspect liblantern.aar native dependencies, 16KB alignment & hardening (pure ELF)
         run: |
           ls -lh app/libs/
-          LLVM_READELF="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/ndk" -name llvm-readelf -type f 2>/dev/null | head -n 1 || true)"
-          LLVM_NM="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/ndk" -name llvm-nm -type f 2>/dev/null | head -n 1 || true)"
-          TMP=$(mktemp -d)
-          python3 -c "import zipfile; zipfile.ZipFile('app/libs/liblantern.aar').extractall('${TMP}')"
-          for so in $(find "${TMP}/jni" -name "libgojni.so" | sort); do
-            ABI=$(basename "$(dirname "${so}")")
-            NEEDED=""
-            LOAD=""
-            SYMS=""
-            if [[ -n "${LLVM_READELF}" ]]; then
-              NEEDED=$("${LLVM_READELF}" -d "${so}" | awk '/NEEDED/{print $NF}' | tr -d '[]' | paste -sd ',' -)
-              LOAD=$("${LLVM_READELF}" -lW "${so}" | awk '/LOAD/{print $NF}' | sort -u | paste -sd ',' -)
-            fi
-            if [[ -n "${LLVM_NM}" ]]; then
-              HAS_INIT=$("${LLVM_NM}" -D "${so}" 2>/dev/null | grep -c "JNI_OnLoad" || true)
-              HAS_OPTS=$("${LLVM_NM}" -D "${so}" 2>/dev/null | grep -c "lantern_io_utils_Opts" || true)
-              SYMS="JNI_OnLoad=${HAS_INIT},Opts=${HAS_OPTS}"
-            fi
-            echo "::notice title=AAR ${ABI}::NEEDED=${NEEDED} | LOAD=${LOAD} | ${SYMS}"
-            if [[ "${NEEDED}" == *"libc++_shared.so"* ]]; then
-              echo "::error title=AAR ${ABI}::libgojni.so links against libc++_shared.so!"
-              exit 1
-            fi
-          done
-          rm -rf "${TMP}"
+          python3 - <<'PY'
+          import struct, sys, zipfile
+
+          PT_LOAD, PT_GNU_RELRO = 1, 0x6474E552
+          SHT_DYNAMIC, SHT_DYNSYM = 6, 11
+          DT_NEEDED, DT_BIND_NOW, DT_FLAGS, DT_FLAGS_1 = 1, 24, 30, 0x6FFFFFFB
+          DF_BIND_NOW, DF_1_NOW = 0x8, 0x1
+
+          def cstr(blob, off):
+              end = blob.index(b"\0", off)
+              return blob[off:end].decode("utf-8", errors="replace")
+
+          def inspect_elf(data):
+              assert data[:4] == b"\x7fELF" and data[5] == 1, "not little-endian ELF"
+              is64 = data[4] == 2
+              if is64:
+                  phoff, shoff = struct.unpack_from("<QQ", data, 32)
+                  phentsize, phnum, shentsize, shnum = struct.unpack_from("<HHHH", data, 54)
+              else:
+                  phoff, shoff = struct.unpack_from("<II", data, 28)
+                  phentsize, phnum, shentsize, shnum = struct.unpack_from("<HHHH", data, 42)
+              load_aligns = set()
+              relro = False
+              for i in range(phnum):
+                  base = phoff + i * phentsize
+                  p_type = struct.unpack_from("<I", data, base)[0]
+                  if p_type == PT_LOAD:
+                      p_align = struct.unpack_from("<Q", data, base + 48)[0] if is64 else struct.unpack_from("<I", data, base + 28)[0]
+                      load_aligns.add(hex(p_align))
+                  elif p_type == PT_GNU_RELRO:
+                      memsz = struct.unpack_from("<Q", data, base + 40)[0] if is64 else struct.unpack_from("<I", data, base + 20)[0]
+                      if memsz > 0:
+                          relro = True
+              sections = []
+              for i in range(shnum):
+                  base = shoff + i * shentsize
+                  if is64:
+                      _, kind, _, _, offset, size, link, _, _, entsize = struct.unpack_from("<IIQQQQIIQQ", data, base)
+                  else:
+                      _, kind, _, _, offset, size, link, _, _, entsize = struct.unpack_from("<IIIIIIIIII", data, base)
+                  sections.append((kind, offset, size, link, entsize))
+              def strtab(link):
+                  _, off, sz, _, _ = sections[link]
+                  return data[off:off + sz]
+              needed, bind_now, has_jni, opts_syms, has_canary = [], False, False, 0, False
+              for kind, offset, size, link, entsize in sections:
+                  if kind == SHT_DYNSYM and entsize:
+                      names = strtab(link)
+                      for b in range(offset, offset + size, entsize):
+                          nm = cstr(names, struct.unpack_from("<I", data, b)[0])
+                          if nm == "JNI_OnLoad":
+                              has_jni = True
+                          if "lantern_io_utils_Opts" in nm:
+                              opts_syms += 1
+                          if nm == "__stack_chk_fail":
+                              has_canary = True
+                  elif kind == SHT_DYNAMIC and entsize:
+                      names = strtab(link)
+                      fmt = "<qQ" if is64 else "<iI"
+                      for b in range(offset, offset + size, entsize):
+                          tag, val = struct.unpack_from(fmt, data, b)
+                          if tag == DT_NEEDED:
+                              needed.append(cstr(names, val))
+                          elif tag == DT_BIND_NOW:
+                              bind_now = True
+                          elif tag == DT_FLAGS and (val & DF_BIND_NOW):
+                              bind_now = True
+                          elif tag == DT_FLAGS_1 and (val & DF_1_NOW):
+                              bind_now = True
+              return needed, sorted(load_aligns), relro, bind_now, has_jni, opts_syms, has_canary
+
+          with zipfile.ZipFile("app/libs/liblantern.aar") as z:
+              sos = sorted(n for n in z.namelist() if n.endswith("libgojni.so"))
+              assert sos, "No libgojni.so inside liblantern.aar!"
+              for name in sos:
+                  abi = name.split("/")[1]
+                  needed, aligns, relro, bind_now, has_jni, opts_syms, canary = inspect_elf(z.read(name))
+                  msg = (
+                      f"NEEDED={','.join(needed)} | LOAD={','.join(aligns)} | "
+                      f"RELRO={relro} | BIND_NOW={bind_now} | CANARY={canary} | "
+                      f"JNI_OnLoad={has_jni} | Opts={opts_syms}"
+                  )
+                  print(f"::notice title=ELF {abi}::{msg}")
+                  if "libc++_shared.so" in needed:
+                      print(f"::error title=ELF {abi}::libgojni.so links dynamically against libc++_shared.so!")
+                      sys.exit(1)
+                  if not (has_jni and opts_syms > 0):
+                      print(f"::error title=ELF {abi}::Missing JNI_OnLoad or Opts symbols!")
+                      sys.exit(1)
+          PY
 
       - name: Decode persistent release keystore (if configured)
         if: ${{ steps.signing.outputs.configured == 'true' }}

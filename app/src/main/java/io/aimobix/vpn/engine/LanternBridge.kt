@@ -1,5 +1,6 @@
 package io.aimobix.vpn.engine
 
+import android.content.Context
 import android.net.VpnService
 
 /**
@@ -9,6 +10,9 @@ import android.net.VpnService
  */
 interface LanternBridge {
     val isBundled: Boolean
+
+    /** Optional background pre-warm of native library & Radiance config cache. */
+    suspend fun warmUp(context: Context) {}
 
     suspend fun start(
         vpnService: VpnService,

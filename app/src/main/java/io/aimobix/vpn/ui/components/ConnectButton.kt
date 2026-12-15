@@ -148,6 +148,7 @@ fun ConnectButton(
             val accentGlow = when {
                 isConnected -> AimobixColors.ConnectedGreen
                 isError -> AimobixColors.ErrorRed
+                isConnecting -> AimobixColors.AmberGold
                 else -> AimobixColors.FlameOrange
             }
 
@@ -155,14 +156,20 @@ fun ConnectButton(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        accentGlow.copy(alpha = (if (isConnected) 0.24f else 0.18f) + b * 0.09f),
-                        AimobixColors.AmberMid.copy(alpha = 0.04f + b * 0.03f),
+                        accentGlow.copy(
+                            alpha = when {
+                                isConnecting -> 0.30f + b * 0.16f
+                                isConnected -> 0.24f + b * 0.10f
+                                else -> 0.18f + b * 0.09f
+                            }
+                        ),
+                        AimobixColors.AmberMid.copy(alpha = (if (isConnecting) 0.09f else 0.04f) + b * 0.04f),
                         Color.Transparent,
                     ),
                     center = center,
-                    radius = minDim * 0.48f,
+                    radius = minDim * 0.49f,
                 ),
-                radius = minDim * 0.48f,
+                radius = minDim * 0.49f,
                 center = center,
             )
 
