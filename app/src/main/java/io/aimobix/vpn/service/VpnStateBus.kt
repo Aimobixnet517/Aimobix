@@ -22,12 +22,21 @@ object VpnStateBus {
     private val _ipRefreshSignal = MutableStateFlow(0L)
     val ipRefreshSignal: StateFlow<Long> = _ipRefreshSignal.asStateFlow()
 
+    /** Timestamp of the most recent user-initiated connect transition (guards accidental rapid self-cancel). */
+    @Volatile
+    var lastConnectAttemptMs: Long = 0L
+        private set
+
     fun setConnecting(methodId: String, detail: String = "") {
+        val wasConnecting = _state.value.phase == ConnectionPhase.CONNECTING
+        if (!wasConnecting) {
+            lastConnectAttemptMs = System.currentTimeMillis()
+        }
         _state.update {
             it.copy(
                 phase = ConnectionPhase.CONNECTING,
                 activeMethodId = methodId,
-                statusDetail = detail,
+                statusDetail = detail.ifBlank { it.statusDetail },
                 errorMessage = null,
             )
         }

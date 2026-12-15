@@ -15,6 +15,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import androidx.annotation.RequiresApi
+import io.aimobix.vpn.service.ConnectTrace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.runBlocking
@@ -65,6 +66,8 @@ internal class LanternPlatformAdapter(
     @Volatile
     private var tunFd: ParcelFileDescriptor? = null
 
+    private val loggedSocketFailure = AtomicBoolean(false)
+
     @Synchronized
     fun closeTun() {
         runCatching { tunFd?.close() }
@@ -86,13 +89,18 @@ internal class LanternPlatformAdapter(
             )
         }.onFailure { t ->
             Log.w(TAG, "autoDetectInterfaceControl($fd) failed", t)
+            if (loggedSocketFailure.compareAndSet(false, true)) {
+                ConnectTrace.record("protect/bind($fd) failed: ${t::class.java.simpleName}: ${t.message}")
+            }
         }
     }
 
     override fun openTun(tunOptions: TunOptions): Int {
+        val mtu = SpeedConfigProfile.resolveTunMtu(tunOptions.mtu)
+        ConnectTrace.record("openTun(mtu=$mtu, autoRoute=${tunOptions.autoRoute})")
         val builder = createBuilder()
             .setSession("Aimobix")
-            .setMtu(SpeedConfigProfile.resolveTunMtu(tunOptions.mtu))
+            .setMtu(mtu)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { builder.setMetered(false) }
@@ -194,14 +202,20 @@ internal class LanternPlatformAdapter(
         // Prevent routing loops by keeping Aimobix itself outside the tunnel.
         runCatching { builder.addDisallowedApplication(vpnService.packageName) }
 
-        val pfd = socketGuard.establishWithProtectedSockets(
-            protectFd = { fd -> vpnService.protect(fd) },
-            establish = {
-                closeTun()
-                builder.establish() ?: error("VPN permission is not prepared or was revoked")
-            },
-        )
+        val pfd = try {
+            socketGuard.establishWithProtectedSockets(
+                protectFd = { fd -> vpnService.protect(fd) },
+                establish = {
+                    closeTun()
+                    builder.establish() ?: error("VPN permission is not prepared or was revoked")
+                },
+            )
+        } catch (t: Throwable) {
+            ConnectTrace.record("openTun establish FAILED: ${t::class.java.simpleName}: ${t.message}")
+            throw t
+        }
         tunFd = pfd
+        ConnectTrace.record("openTun established fd=${pfd.fd}")
         return pfd.fd
     }
 

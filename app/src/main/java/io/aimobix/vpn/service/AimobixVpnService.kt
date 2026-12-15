@@ -30,14 +30,16 @@ import kotlinx.coroutines.launch
 
 /**
  * Foreground Android VpnService driving Aimobix's pluggable engines.
- * Uses [EngineStartGate] (non-deadlocking cancel/timeout gate) plus a process-lifetime
- * teardown scope so native stop calls never block the UI thread or ANR in `onDestroy()`.
+ * Uses [EngineStartGate] (non-deadlocking cancel/timeout gate), [ConnectTrace] step logging,
+ * and a process-lifetime teardown scope so native stop calls never block the UI thread or ANR.
  */
 class AimobixVpnService : VpnService() {
 
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
-        Log.e(TAG, "Uncaught exception in VPN service coroutine", throwable)
-        VpnStateBus.setError(describeThrowable(throwable))
+        val desc = describeThrowable(throwable)
+        Log.e(TAG, "Uncaught exception in VPN service coroutine: $desc", throwable)
+        ConnectTrace.record("Uncaught service error: $desc")
+        VpnStateBus.setError(desc)
         runCatching { stopForegroundCompat() }
         runCatching { refreshQuickTile() }
         runCatching { stopSelf() }
@@ -48,15 +50,24 @@ class AimobixVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        val dataRoot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) dataDir else filesDir
+        ConnectTrace.attachStorage(filesDir, dataRoot)
         ensureNotificationChannel(this)
+        ConnectTrace.record("Service.onCreate()")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action ?: "(null)"
+        ConnectTrace.record("Service.onStartCommand(action=$action, id=$startId)")
         when (intent?.action) {
             ACTION_WARM_UP -> {
                 serviceScope.launch {
                     runCatching { MethodRegistry.engineFor(activeMethodId).warmUp(this@AimobixVpnService) }
-                        .onFailure { t -> Log.w(TAG, "warmUp skipped", t) }
+                        .onFailure { t ->
+                            val msg = describeThrowable(t)
+                            Log.w(TAG, "warmUp skipped: $msg")
+                            ConnectTrace.record("warmUp skipped: $msg")
+                        }
                 }
             }
             ACTION_STOP -> {
@@ -75,7 +86,9 @@ class AimobixVpnService : VpnService() {
                 // Always promote immediately on startForegroundService intent to avoid ForegroundServiceDidNotStartInTimeException.
                 val promoted = promoteForeground(getString(R.string.vpn_notification_connecting))
                 if (!promoted) {
-                    VpnStateBus.setError("Could not start VPN foreground service")
+                    val msg = "Could not start VPN foreground service"
+                    ConnectTrace.record(msg)
+                    VpnStateBus.setError(msg)
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -88,16 +101,19 @@ class AimobixVpnService : VpnService() {
     private suspend fun startTunnel(methodId: String, smartRouting: Boolean) {
         val accepted = startGate.runStart(
             onDeclined = { reason ->
+                ConnectTrace.record("startGate declined: $reason")
                 Log.i(TAG, "VPN start declined: $reason")
                 if (reason == EngineStartGate.DeclineReason.STOPPING) {
                     stopForegroundCompat()
                 }
             },
         ) { session ->
-            if (runCatching { prepare(this@AimobixVpnService) }.getOrNull() != null) {
-                session.publishIfCurrent {
-                    VpnStateBus.setError("VPN permission is not granted")
-                }
+            ConnectTrace.record("startGate admitted ($methodId)")
+            val prep = runCatching { prepare(this@AimobixVpnService) }.getOrNull()
+            if (prep != null) {
+                val msg = "VPN permission is not granted (service check)"
+                ConnectTrace.record(msg)
+                session.publishIfCurrent { VpnStateBus.setError(msg) }
                 stopForegroundCompat()
                 refreshQuickTile()
                 stopSelf()
@@ -105,13 +121,16 @@ class AimobixVpnService : VpnService() {
             }
 
             val engine = MethodRegistry.engineFor(methodId)
-            session.publishIfCurrent { VpnStateBus.setConnecting(methodId) }
+            session.publishIfCurrent { VpnStateBus.setConnecting(methodId, "Starting engine…") }
             try {
                 // Run blocking native startup under a strict deadline so the Connect button never hangs.
                 session.executeWithDeadline(
                     timeoutMs = SpeedConfigProfile.CONNECT_TIMEOUT_MS,
                     onDeadline = {
-                        VpnStateBus.setError("Connection timed out after ${SpeedConfigProfile.CONNECT_TIMEOUT_MS / 1000}s")
+                        val last = ConnectTrace.lastStep.value.ifBlank { "startup" }
+                        val msg = "Timed out after ${SpeedConfigProfile.CONNECT_TIMEOUT_MS / 1000}s at: $last"
+                        ConnectTrace.record("TIMEOUT: $msg")
+                        VpnStateBus.setError(msg)
                     },
                 ) {
                     engine.start(
@@ -122,20 +141,25 @@ class AimobixVpnService : VpnService() {
                 }
                 val location = runCatching { engine.currentLocation() }.getOrDefault("")
                 val published = session.publishIfCurrent {
+                    ConnectTrace.record("CONNECTED${if (location.isNotBlank()) " ($location)" else ""}")
                     VpnStateBus.setConnected(methodId, location)
                     promoteForeground(getString(R.string.vpn_notification_connected))
                     refreshQuickTile()
                 }
                 if (!published) {
+                    ConnectTrace.record("Start finished after cancel; stopping engine")
                     runCatching { engine.stop() }
                 }
             } catch (ce: CancellationException) {
+                ConnectTrace.record("Start cancelled")
                 runCatching { engine.stop() }
                 throw ce
             } catch (t: Throwable) {
-                Log.e(TAG, "Failed to start VPN engine ($methodId)", t)
+                val desc = describeThrowable(t)
+                Log.e(TAG, "Failed to start VPN engine ($methodId): $desc", t)
+                ConnectTrace.record("ERROR: $desc")
                 session.publishIfCurrent {
-                    VpnStateBus.setError(describeThrowable(t))
+                    VpnStateBus.setError(desc)
                 }
                 runCatching { engine.stop() }
                 stopForegroundCompat()
@@ -151,6 +175,7 @@ class AimobixVpnService : VpnService() {
     private suspend fun stopTunnel(stopServiceAfter: Boolean) {
         startGate.runStop(
             onMarkStopping = {
+                ConnectTrace.record("Stopping tunnel…")
                 VpnStateBus.setDisconnecting()
             },
         ) {
@@ -158,7 +183,9 @@ class AimobixVpnService : VpnService() {
                 MethodRegistry.engineFor(activeMethodId).stop()
             } catch (t: Throwable) {
                 Log.w(TAG, "Error stopping engine", t)
+                ConnectTrace.record("Stop warning: ${describeThrowable(t)}")
             }
+            ConnectTrace.record("Disconnected")
             VpnStateBus.setDisconnected()
             stopForegroundCompat()
             refreshQuickTile()
@@ -169,6 +196,7 @@ class AimobixVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        ConnectTrace.record("Service.onRevoke() (another VPN took over)")
         val currentMethod = activeMethodId
         teardownScope.launch {
             startGate.runStop(onMarkStopping = { VpnStateBus.setDisconnecting() }) {
@@ -181,6 +209,7 @@ class AimobixVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        ConnectTrace.record("Service.onDestroy()")
         val currentMethod = activeMethodId
         teardownScope.launch {
             startGate.runStop {
@@ -204,17 +233,22 @@ class AimobixVpnService : VpnService() {
                     notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED,
                 )
+                ConnectTrace.record("promoteForeground(SYSTEM_EXEMPTED) OK")
             } else {
                 startForeground(NOTIFICATION_ID, notification)
+                ConnectTrace.record("promoteForeground() OK")
             }
             true
         } catch (t: Throwable) {
             Log.e(TAG, "startForeground(SYSTEM_EXEMPTED) failed; trying fallback", t)
+            ConnectTrace.record("promoteForeground typed failed: ${t::class.java.simpleName}")
             try {
                 startForeground(NOTIFICATION_ID, notification)
+                ConnectTrace.record("promoteForeground fallback OK")
                 true
             } catch (fallback: Throwable) {
                 Log.e(TAG, "startForeground fallback failed", fallback)
+                ConnectTrace.record("promoteForeground fallback failed: ${describeThrowable(fallback)}")
                 false
             }
         }
@@ -318,6 +352,8 @@ class AimobixVpnService : VpnService() {
                 context.startService(
                     Intent(context, AimobixVpnService::class.java).apply { action = ACTION_WARM_UP }
                 )
+            }.onFailure { t ->
+                ConnectTrace.record("warmUp startService ignored: ${t::class.java.simpleName}")
             }
         }
 
@@ -339,7 +375,10 @@ class AimobixVpnService : VpnService() {
                 action = ACTION_STOP
             }
             runCatching { context.startService(intent) }
-                .onFailure { t -> Log.w(TAG, "Failed to dispatch ACTION_STOP", t) }
+                .onFailure { t ->
+                    Log.w(TAG, "Failed to dispatch ACTION_STOP", t)
+                    ConnectTrace.record("ACTION_STOP failed: ${t::class.java.simpleName}")
+                }
         }
     }
 }

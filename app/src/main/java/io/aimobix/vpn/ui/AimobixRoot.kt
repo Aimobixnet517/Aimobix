@@ -34,6 +34,7 @@ import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.model.AppScreen
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
+import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
 import io.aimobix.vpn.ui.components.CircularBottomDock
@@ -147,14 +148,25 @@ fun AimobixRoot(
                         language = settings.language,
                         copy = copy,
                         onConnectToggle = {
-                            if (vpnState.phase == ConnectionPhase.CONNECTED ||
-                                vpnState.phase == ConnectionPhase.CONNECTING
-                            ) {
-                                onRequestDisconnect()
-                            } else {
-                                onRequestConnect(settings.selectedMethodId, settings.smartRouting)
+                            when (vpnState.phase) {
+                                ConnectionPhase.CONNECTED -> onRequestDisconnect()
+                                ConnectionPhase.CONNECTING -> {
+                                    val elapsed = System.currentTimeMillis() - VpnStateBus.lastConnectAttemptMs
+                                    if (elapsed >= 1_500L) {
+                                        onRequestDisconnect()
+                                    } else {
+                                        ConnectTrace.record("Ignored rapid double-tap (${elapsed}ms)")
+                                    }
+                                }
+                                ConnectionPhase.DISCONNECTING -> {
+                                    ConnectTrace.record("Disconnect already in progress")
+                                }
+                                else -> {
+                                    onRequestConnect(settings.selectedMethodId, settings.smartRouting)
+                                }
                             }
                         },
+                        onForceStop = onRequestDisconnect,
                         onRefreshIp = { refreshIpNow() },
                         onOpenMethods = { methodsOpen = true },
                     )

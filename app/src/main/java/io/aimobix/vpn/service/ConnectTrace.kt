@@ -1,0 +1,141 @@
+package io.aimobix.vpn.service
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Lightweight, zero-permission local step-by-step trace recorder for VPN connection attempts.
+ * Keeps the last [MAX_LINES] timestamped steps in memory (for the live on-screen glass trace pill)
+ * and persists a rolling copy to `filesDir/connect_trace.txt` (capped at [MAX_FILE_BYTES]).
+ */
+object ConnectTrace {
+
+    private const val MAX_LINES = 36
+    private const val MAX_FILE_BYTES = 24 * 1024
+    private const val TRACE_FILE_NAME = "connect_trace.txt"
+    private const val LOG_TAIL_LINES = 6
+
+    private val lock = Any()
+    private val lines = ArrayDeque<String>(MAX_LINES + 4)
+    private val attemptStartMs = AtomicLong(0L)
+
+    @Volatile
+    private var traceFile: File? = null
+
+    @Volatile
+    private var lanternLogDir: File? = null
+
+    private val _entries = MutableStateFlow<List<String>>(emptyList())
+    val entries: StateFlow<List<String>> = _entries.asStateFlow()
+
+    private val _lastStep = MutableStateFlow("")
+    val lastStep: StateFlow<String> = _lastStep.asStateFlow()
+
+    private val _attemptStartEpochMs = MutableStateFlow(0L)
+    val attemptStartEpochMs: StateFlow<Long> = _attemptStartEpochMs.asStateFlow()
+
+    fun attachStorage(filesDir: File, dataDir: File?) {
+        traceFile = File(filesDir, TRACE_FILE_NAME)
+        if (dataDir != null) {
+            lanternLogDir = File(dataDir, ".lantern/logs")
+        }
+    }
+
+    fun startAttempt(label: String) {
+        val now = System.currentTimeMillis()
+        attemptStartMs.set(now)
+        _attemptStartEpochMs.value = now
+        synchronized(lock) {
+            lines.clear()
+            appendLocked(label, now)
+        }
+    }
+
+    fun record(step: String) {
+        val now = System.currentTimeMillis()
+        if (attemptStartMs.get() == 0L) {
+            attemptStartMs.set(now)
+            _attemptStartEpochMs.value = now
+        }
+        synchronized(lock) {
+            appendLocked(step, now)
+        }
+    }
+
+    fun clear() {
+        attemptStartMs.set(0L)
+        _attemptStartEpochMs.value = 0L
+        synchronized(lock) {
+            lines.clear()
+            _entries.value = emptyList()
+            _lastStep.value = ""
+        }
+        val f = traceFile
+        if (f != null) {
+            runCatching { if (f.exists()) f.delete() }
+        }
+    }
+
+    fun formattedReport(includeLanternLogs: Boolean = true): String {
+        val snapshot = synchronized(lock) { lines.toList() }
+        val sb = StringBuilder()
+        if (snapshot.isEmpty()) {
+            sb.append("(no trace entries)")
+        } else {
+            snapshot.forEach { sb.appendLine(it) }
+        }
+        if (includeLanternLogs) {
+            val tail = readLanternLogTail()
+            if (tail.isNotBlank()) {
+                sb.appendLine("--- .lantern/logs ---")
+                sb.append(tail)
+            }
+        }
+        return sb.toString().trimEnd()
+    }
+
+    fun readLanternLogTail(maxLines: Int = LOG_TAIL_LINES): String {
+        val dir = lanternLogDir ?: return ""
+        return runCatching {
+            if (!dir.exists() || !dir.isDirectory) return@runCatching ""
+            val newest = dir.listFiles()
+                ?.filter { it.isFile && it.length() > 0L }
+                ?.maxByOrNull { it.lastModified() }
+                ?: return@runCatching ""
+            val all = newest.readLines(Charsets.UTF_8)
+            all.takeLast(maxLines)
+                .map { it.take(220) }
+                .joinToString("\n")
+        }.getOrDefault("")
+    }
+
+    private fun appendLocked(step: String, nowMs: Long) {
+        val clean = step.replace('\n', ' ').trim().take(240)
+        if (clean.isEmpty()) return
+        val elapsed = (nowMs - attemptStartMs.get()).coerceAtLeast(0L)
+        val entry = "+${elapsed}ms $clean"
+        if (lines.size >= MAX_LINES) {
+            lines.removeFirst()
+        }
+        lines.addLast(entry)
+        _entries.value = lines.toList()
+        _lastStep.value = clean
+        persistLocked()
+    }
+
+    private fun persistLocked() {
+        val f = traceFile ?: return
+        runCatching {
+            val content = lines.joinToString("\n")
+            val trimmed = if (content.length > MAX_FILE_BYTES) {
+                content.takeLast(MAX_FILE_BYTES)
+            } else {
+                content
+            }
+            f.writeText(trimmed, Charsets.UTF_8)
+        }
+    }
+}

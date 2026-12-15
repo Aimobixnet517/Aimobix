@@ -6,6 +6,7 @@ import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.SpeedConfigProfile
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
+import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -100,5 +101,22 @@ class AimobixUnitTest {
 
         assertFalse(stalePublished)
         assertTrue(stopped)
+    }
+
+    @Test
+    fun connectTraceRecordsCapsAndFormatsSteps() {
+        ConnectTrace.clear()
+        ConnectTrace.startAttempt("Tap A")
+        for (i in 1..45) {
+            ConnectTrace.record("step-$i")
+        }
+        val list = ConnectTrace.entries.value
+        assertEquals(36, list.size)
+        assertTrue(list.last().endsWith("step-45"))
+        assertTrue(list.first().contains("ms "))
+        assertEquals("step-45", ConnectTrace.lastStep.value)
+        assertTrue(ConnectTrace.formattedReport(includeLanternLogs = false).contains("step-45"))
+        ConnectTrace.clear()
+        assertTrue(ConnectTrace.entries.value.isEmpty())
     }
 }

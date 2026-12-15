@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import io.aimobix.vpn.service.AimobixVpnService
+import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.AimobixRoot
 import io.aimobix.vpn.ui.theme.AimobixTheme
@@ -29,7 +30,12 @@ class MainActivity : ComponentActivity() {
         val method = pendingMethodId
         pendingMethodId = null
         if (result.resultCode == RESULT_OK && method != null) {
+            ConnectTrace.record("VPN permission granted (RESULT_OK)")
             safeStartVpn(method, pendingSmartRouting)
+        } else {
+            val msg = "VPN permission canceled or denied (code=${result.resultCode})"
+            ConnectTrace.record(msg)
+            VpnStateBus.setError(msg)
         }
     }
 
@@ -41,6 +47,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        val dataRoot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) dataDir else filesDir
+        ConnectTrace.attachStorage(filesDir, dataRoot)
+
         val app = application as AimobixApp
 
         setContent {
@@ -51,30 +60,52 @@ class MainActivity : ComponentActivity() {
                     engineUpdateRepository = app.engineUpdateRepository,
                     onSplashFinished = {
                         // Warm up native core & request notification permission only after splash completes.
+                        ConnectTrace.record("Splash finished; scheduling warm-up")
                         AimobixVpnService.warmUp(this)
                         maybeRequestNotificationPermission()
                     },
                     onRequestConnect = { methodId, smartRouting ->
-                        val prepareIntent = runCatching { VpnService.prepare(this) }
-                            .onFailure { t ->
-                                VpnStateBus.setError(t.message ?: t::class.java.simpleName)
-                            }
-                            .getOrNull()
+                        ConnectTrace.startAttempt(
+                            "Tap A (method=$methodId, smart=$smartRouting, sdk=${Build.VERSION.SDK_INT})"
+                        )
+                        VpnStateBus.setConnecting(methodId, "Preparing VPN…")
+
+                        val prepareResult = runCatching { VpnService.prepare(this) }
+                        if (prepareResult.isFailure) {
+                            val err = prepareResult.exceptionOrNull()!!
+                            val msg = "VpnService.prepare failed: ${err::class.java.simpleName}: ${err.message}"
+                            ConnectTrace.record(msg)
+                            VpnStateBus.setError(msg)
+                            return@AimobixRoot
+                        }
+
+                        val prepareIntent = prepareResult.getOrNull()
                         if (prepareIntent != null) {
+                            ConnectTrace.record("VpnService.prepare -> consent dialog")
+                            VpnStateBus.updateDetail("Waiting for VPN permission…")
                             pendingMethodId = methodId
                             pendingSmartRouting = smartRouting
                             runCatching { vpnPermissionLauncher.launch(prepareIntent) }
                                 .onFailure { t ->
                                     pendingMethodId = null
-                                    VpnStateBus.setError(t.message ?: t::class.java.simpleName)
+                                    val msg = "Cannot open VPN dialog: ${t::class.java.simpleName}: ${t.message}"
+                                    ConnectTrace.record(msg)
+                                    VpnStateBus.setError(msg)
                                 }
                         } else {
+                            ConnectTrace.record("VpnService.prepare -> already granted")
                             safeStartVpn(methodId, smartRouting)
                         }
                     },
                     onRequestDisconnect = {
+                        ConnectTrace.record("Disconnect requested")
+                        VpnStateBus.setDisconnecting()
                         runCatching { AimobixVpnService.stop(this) }
-                            .onFailure { t -> VpnStateBus.setError(t.message ?: t::class.java.simpleName) }
+                            .onFailure { t ->
+                                val msg = "Stop dispatch failed: ${t::class.java.simpleName}: ${t.message}"
+                                ConnectTrace.record(msg)
+                                VpnStateBus.setError(msg)
+                            }
                     },
                     onOpenExternalUrl = { url ->
                         runCatching {
@@ -87,11 +118,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun safeStartVpn(methodId: String, smartRouting: Boolean) {
-        VpnStateBus.setConnecting(methodId)
+        VpnStateBus.setConnecting(methodId, "Starting VPN service…")
+        ConnectTrace.record("Dispatching AimobixVpnService.start")
         runCatching {
             AimobixVpnService.start(this, methodId, smartRouting)
         }.onFailure { t ->
-            VpnStateBus.setError(t.message ?: t::class.java.simpleName)
+            val msg = "Service start failed: ${t::class.java.simpleName}: ${t.message}"
+            ConnectTrace.record(msg)
+            VpnStateBus.setError(msg)
         }
     }
 
