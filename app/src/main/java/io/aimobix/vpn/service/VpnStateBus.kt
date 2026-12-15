@@ -1,0 +1,90 @@
+package io.aimobix.vpn.service
+
+import io.aimobix.vpn.BuildConfig
+import io.aimobix.vpn.model.ConnectionPhase
+import io.aimobix.vpn.model.VpnRuntimeState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/**
+ * Process-wide reactive VPN state shared by AimobixVpnService, Quick Settings tile, and Compose UI.
+ */
+object VpnStateBus {
+
+    private val _state = MutableStateFlow(
+        VpnRuntimeState(coreBundled = BuildConfig.LANTERN_CORE_BUNDLED)
+    )
+    val state: StateFlow<VpnRuntimeState> = _state.asStateFlow()
+
+    /** Monotonic counter incremented on Connected/Disconnected so the IP pill refreshes immediately. */
+    private val _ipRefreshSignal = MutableStateFlow(0L)
+    val ipRefreshSignal: StateFlow<Long> = _ipRefreshSignal.asStateFlow()
+
+    fun setConnecting(methodId: String, detail: String = "") {
+        _state.update {
+            it.copy(
+                phase = ConnectionPhase.CONNECTING,
+                activeMethodId = methodId,
+                statusDetail = detail,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun setConnected(methodId: String, location: String = "") {
+        _state.update {
+            it.copy(
+                phase = ConnectionPhase.CONNECTED,
+                activeMethodId = methodId,
+                connectedAtEpochMs = System.currentTimeMillis(),
+                serverLocation = location.ifBlank { it.serverLocation },
+                statusDetail = "",
+                errorMessage = null,
+            )
+        }
+        _ipRefreshSignal.update { it + 1L }
+    }
+
+    fun setDisconnecting() {
+        _state.update {
+            it.copy(
+                phase = ConnectionPhase.DISCONNECTING,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun setDisconnected() {
+        _state.update {
+            it.copy(
+                phase = ConnectionPhase.DISCONNECTED,
+                connectedAtEpochMs = null,
+                serverLocation = "",
+                statusDetail = "",
+                errorMessage = null,
+            )
+        }
+        _ipRefreshSignal.update { it + 1L }
+    }
+
+    fun setError(message: String) {
+        _state.update {
+            it.copy(
+                phase = ConnectionPhase.ERROR,
+                connectedAtEpochMs = null,
+                statusDetail = "",
+                errorMessage = message,
+            )
+        }
+    }
+
+    fun updateDetail(detail: String) {
+        _state.update { it.copy(statusDetail = detail) }
+    }
+
+    fun updateLocation(location: String) {
+        _state.update { it.copy(serverLocation = location) }
+    }
+}

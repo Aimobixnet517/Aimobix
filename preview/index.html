@@ -1,0 +1,1083 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Aimobix v1.0.0 (Draft) — Interactive UI Preview</title>
+<style>
+  :root {
+    --obsidian: #050507;
+    --deep: #0b0b10;
+    --card: #121219;
+    --border: #232330;
+    --amber-gold: #ffe047;
+    --amber-mid: #ffa90b;
+    --flame: #ff6d00;
+    --ember: #f83902;
+    --green: #34d399;
+    --text: #f7f7fa;
+    --text-sec: #9c9cad;
+    --text-muted: #666678;
+    --spring: cubic-bezier(0.22, 1.35, 0.36, 1);
+    --smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+  body {
+    min-height: 100vh;
+    background: radial-gradient(circle at 50% 25%, #1d0c02 0%, #060608 55%, #020203 100%);
+    color: var(--text);
+    font-family: "Vazirmatn", "SF Pro Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px 16px;
+    gap: 14px;
+    overflow-x: hidden;
+  }
+
+  .meta-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+    font-size: 12px;
+    color: var(--text-sec);
+  }
+
+  .meta-pill {
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .meta-btn {
+    cursor: pointer;
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 169, 11, 0.45);
+    background: rgba(255, 109, 0, 0.14);
+    color: var(--amber-gold);
+    font-size: 12px;
+    font-weight: 600;
+    transition: transform 0.25s var(--spring), background 0.25s ease;
+  }
+  .meta-btn:hover { background: rgba(255, 109, 0, 0.25); transform: translateY(-1px); }
+  .meta-btn:active { transform: scale(0.95); }
+
+  /* Phone viewport mirroring Android Compose screen */
+  .phone {
+    position: relative;
+    width: 390px;
+    max-width: 100%;
+    height: 812px;
+    max-height: calc(100vh - 86px);
+    border-radius: 44px;
+    background: linear-gradient(180deg, #0e0804 0%, var(--obsidian) 42%, #030305 100%);
+    border: 1.5px solid rgba(255, 255, 255, 0.12);
+    box-shadow:
+      0 30px 90px rgba(0, 0, 0, 0.85),
+      0 0 80px rgba(255, 109, 0, 0.12),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+    user-select: none;
+  }
+
+  .status-bar {
+    position: relative;
+    z-index: 4;
+    height: 36px;
+    padding: 12px 26px 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 600;
+    color: rgba(247, 247, 250, 0.82);
+    direction: ltr;
+  }
+
+  .screen-wrap {
+    position: absolute;
+    inset: 36px 0 0 0;
+    overflow: hidden;
+  }
+
+  .screen {
+    position: absolute;
+    inset: 0;
+    padding: 14px 22px 118px;
+    display: flex;
+    flex-direction: column;
+    transition: opacity 0.34s var(--smooth), transform 0.42s var(--smooth);
+  }
+
+  .screen.home {
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .screen.settings {
+    overflow-y: auto;
+    gap: 14px;
+    padding-bottom: 128px;
+    scrollbar-width: none;
+  }
+  .screen.settings::-webkit-scrollbar { display: none; }
+
+  .screen.hidden-left { opacity: 0; transform: translateX(-34px); pointer-events: none; }
+  .screen.hidden-right { opacity: 0; transform: translateX(34px); pointer-events: none; }
+  .screen.active { opacity: 1; transform: translateX(0); pointer-events: auto; }
+
+  /* Top header */
+  .home-header {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-top: 6px;
+  }
+  .brand-title { font-size: 22px; font-weight: 700; letter-spacing: 0.5px; }
+  .draft-tag { font-size: 10px; font-weight: 600; letter-spacing: 1px; color: var(--amber-mid); margin-top: 2px; }
+
+  .method-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 13px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.25s var(--spring), border-color 0.25s ease;
+  }
+  .method-chip:active { transform: scale(0.94); }
+  .method-chip:hover { border-color: rgba(255, 169, 11, 0.55); }
+  .method-chip svg { width: 14px; height: 14px; color: var(--amber-gold); }
+
+  /* Circular IP tab */
+  .ip-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .ip-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 16px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(18, 18, 25, 0.96), rgba(23, 23, 34, 0.96));
+    border: 1.2px solid var(--border);
+    cursor: pointer;
+    transition: transform 0.3s var(--spring), border-color 0.35s ease, box-shadow 0.35s ease;
+  }
+  .ip-pill:active { transform: scale(0.95); }
+  .ip-pill.refreshing {
+    border-color: rgba(255, 169, 11, 0.85);
+    box-shadow: 0 0 22px rgba(255, 140, 0, 0.2);
+  }
+  .ip-pill.connected {
+    border-color: rgba(52, 211, 153, 0.55);
+    box-shadow: 0 0 24px rgba(52, 211, 153, 0.14);
+  }
+  .ip-globe {
+    width: 34px; height: 34px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: rgba(255, 109, 0, 0.14);
+    border: 1px solid rgba(255, 109, 0, 0.38);
+    color: var(--flame);
+    transition: all 0.35s ease;
+  }
+  .ip-pill.connected .ip-globe {
+    background: rgba(52, 211, 153, 0.14);
+    border-color: rgba(52, 211, 153, 0.42);
+    color: var(--green);
+  }
+  .ip-pill.refreshing .ip-globe {
+    background: rgba(255, 224, 71, 0.14);
+    border-color: rgba(255, 224, 71, 0.45);
+    color: var(--amber-gold);
+    animation: pulseAlpha 0.65s ease-in-out infinite alternate;
+  }
+  .ip-info { display: flex; flex-direction: column; align-items: flex-start; min-width: 132px; }
+  .ip-top { display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--text-muted); font-weight: 600; }
+  .ip-cc {
+    padding: 1px 6px; border-radius: 6px;
+    background: rgba(255, 109, 0, 0.16); color: var(--flame);
+    font-weight: 700; font-size: 10px;
+  }
+  .ip-pill.connected .ip-cc { background: rgba(52, 211, 153, 0.16); color: var(--green); }
+  .ip-addr {
+    font-size: 15px; font-weight: 600;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    direction: ltr;
+    transition: opacity 0.25s ease, transform 0.25s var(--smooth);
+  }
+  .ip-pill.refreshing .ip-addr { color: var(--amber-gold); font-family: inherit; font-size: 13px; }
+  .ip-refresh-icon {
+    width: 28px; height: 28px; border-radius: 50%;
+    background: rgba(255, 255, 255, 0.05);
+    display: grid; place-items: center;
+    color: var(--text-sec);
+  }
+  .ip-pill.refreshing .ip-refresh-icon svg {
+    color: var(--amber-mid);
+    animation: spin 0.85s linear infinite;
+  }
+  .ip-hint { font-size: 10px; color: var(--text-muted); }
+
+  /* Centerpiece Vector A Connect Button */
+  .connect-area { display: flex; flex-direction: column; align-items: center; }
+  .connect-btn {
+    position: relative;
+    width: 256px; height: 256px;
+    display: grid; place-items: center;
+    cursor: pointer;
+    border: none;
+    background: transparent;
+    transition: transform 0.42s var(--spring);
+    animation: idleBreath 3.2s ease-in-out infinite;
+  }
+  .connect-btn:active { transform: scale(0.90) !important; }
+  .connect-btn.connected { transform: scale(1.04); animation: connectedBreath 2.1s ease-in-out infinite; }
+  .connect-btn.connecting { transform: scale(0.98); }
+
+  .aura {
+    position: absolute; inset: 0; border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 109, 0, 0.24) 0%, rgba(255, 109, 0, 0.06) 46%, transparent 72%);
+    transition: background 0.5s ease;
+    pointer-events: none;
+  }
+  .connect-btn.connected .aura {
+    background: radial-gradient(circle, rgba(52, 211, 153, 0.34) 0%, rgba(255, 169, 11, 0.10) 48%, transparent 74%);
+  }
+
+  .pulse-ring {
+    position: absolute;
+    width: 214px; height: 214px;
+    border-radius: 50%;
+    border: 2px solid var(--flame);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .connect-btn.connecting .pulse-ring { animation: shockwave 1.15s var(--smooth) infinite; border-color: var(--amber-gold); }
+  .connect-btn.connected .pulse-ring { animation: shockwave 2.4s var(--smooth) infinite; border-color: var(--green); }
+  .pulse-ring.delay { animation-delay: 0.58s !important; }
+
+  .orbit-svg {
+    position: absolute;
+    width: 228px; height: 228px;
+    pointer-events: none;
+    animation: spin 6s linear infinite;
+  }
+  .connect-btn.connecting .orbit-svg { animation: spin 1.25s linear infinite; }
+  .orbit-inner {
+    position: absolute;
+    width: 204px; height: 204px;
+    pointer-events: none;
+    opacity: 0;
+    animation: spinReverse 1.6s linear infinite;
+    transition: opacity 0.3s ease;
+  }
+  .connect-btn.connecting .orbit-inner { opacity: 0.85; }
+
+  .hero-a {
+    position: relative;
+    width: 156px; height: 156px;
+    margin-top: 4px;
+    filter: drop-shadow(0 0 18px rgba(255, 120, 0, 0.55));
+    transition: filter 0.45s ease;
+  }
+  .connect-btn.connected .hero-a {
+    filter: drop-shadow(0 0 26px rgba(255, 175, 25, 0.85)) drop-shadow(0 0 42px rgba(52, 211, 153, 0.35));
+  }
+  .connect-btn.connecting .hero-a {
+    filter: drop-shadow(0 0 24px rgba(255, 210, 60, 0.8));
+  }
+
+  .status-line {
+    margin-top: 10px;
+    display: flex; align-items: center; gap: 8px;
+    font-size: 17px; font-weight: 600;
+    color: var(--text-sec);
+    transition: color 0.35s ease;
+  }
+  .status-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--text-sec);
+    transition: background 0.35s ease, box-shadow 0.35s ease;
+  }
+  .status-line.connected { color: var(--green); }
+  .status-line.connected .status-dot { background: var(--green); box-shadow: 0 0 10px var(--green); }
+  .status-line.connecting { color: var(--amber-gold); }
+  .status-line.connecting .status-dot { background: var(--amber-gold); box-shadow: 0 0 10px var(--amber-gold); }
+
+  .status-sub {
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--text-sec);
+    direction: ltr;
+    font-family: inherit;
+  }
+  .status-sub.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+  /* Settings */
+  .settings-title { font-size: 26px; font-weight: 700; padding-top: 4px; }
+  .s-card {
+    border-radius: 24px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .s-card-title { font-size: 12px; font-weight: 600; color: var(--amber-mid); letter-spacing: 0.3px; }
+  .s-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .s-row-title { font-size: 14px; font-weight: 500; }
+  .s-row-sub { font-size: 11px; color: var(--text-sec); line-height: 1.55; margin-top: 2px; }
+
+  .toggle {
+    position: relative;
+    width: 46px; height: 26px; flex-shrink: 0;
+    border-radius: 999px;
+    background: var(--obsidian);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: background 0.25s ease, border-color 0.25s ease;
+  }
+  .toggle::after {
+    content: "";
+    position: absolute; top: 3px; left: 3px;
+    width: 18px; height: 18px; border-radius: 50%;
+    background: var(--text-sec);
+    transition: transform 0.3s var(--spring), background 0.25s ease;
+  }
+  .toggle.on { background: var(--amber-mid); border-color: var(--amber-mid); }
+  .toggle.on::after { transform: translateX(20px); background: #000; }
+
+  .engine-box {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 12px; border-radius: 14px;
+    background: rgba(5, 5, 7, 0.72);
+    border: 1px solid var(--border);
+    gap: 10px;
+  }
+  .check-btn {
+    cursor: pointer;
+    padding: 8px 12px; border-radius: 999px;
+    background: rgba(255, 109, 0, 0.18);
+    border: 1px solid rgba(255, 169, 11, 0.55);
+    color: var(--amber-gold);
+    font-size: 11px; font-weight: 600;
+    white-space: nowrap;
+    transition: transform 0.25s var(--spring);
+  }
+  .check-btn:active { transform: scale(0.94); }
+
+  .lang-switch {
+    display: inline-flex; padding: 3px; border-radius: 999px;
+    background: var(--obsidian); border: 1px solid var(--border); gap: 4px;
+  }
+  .lang-chip {
+    cursor: pointer; padding: 5px 12px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; color: var(--text-sec);
+    transition: all 0.25s var(--smooth);
+  }
+  .lang-chip.active { background: var(--amber-mid); color: #000; }
+
+  /* Left-anchored Linear Methods Ribbon (always LTR!) */
+  .ribbon-scrim {
+    position: absolute; inset: 0; z-index: 12;
+    background: rgba(0, 0, 0, 0.56);
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.26s ease;
+  }
+  .ribbon-scrim.open { opacity: 1; pointer-events: auto; }
+
+  .methods-ribbon {
+    position: absolute;
+    z-index: 14;
+    top: 76px;
+    left: 14px;
+    width: 306px;
+    max-width: calc(100% - 44px);
+    direction: ltr;
+    text-align: left;
+    border-radius: 28px;
+    background: linear-gradient(180deg, rgba(20, 20, 29, 0.96), rgba(11, 11, 17, 0.96));
+    border: 1px solid rgba(255, 169, 11, 0.42);
+    padding: 16px;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72), 0 0 36px rgba(255, 109, 0, 0.14);
+    transform: translateX(-115%);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.42s var(--spring), opacity 0.24s ease;
+  }
+  .methods-ribbon.open { transform: translateX(0); opacity: 1; pointer-events: auto; }
+
+  .ribbon-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .ribbon-title { font-size: 15px; font-weight: 700; }
+  .ribbon-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+  .ribbon-close {
+    width: 30px; height: 30px; border-radius: 50%;
+    border: none; cursor: pointer;
+    background: rgba(255, 255, 255, 0.07); color: var(--text-sec);
+    display: grid; place-items: center;
+  }
+
+  .ribbon-item {
+    display: flex; align-items: flex-start; gap: 10px;
+    transition: transform 0.4s var(--spring), opacity 0.3s ease;
+  }
+  .methods-ribbon:not(.open) .ribbon-item { opacity: 0; transform: translateX(-14px); }
+  .methods-ribbon.open .ribbon-item { opacity: 1; transform: translateX(0); transition-delay: 0.08s; }
+
+  .rail { width: 20px; display: flex; flex-direction: column; align-items: center; }
+  .rail-dot {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: var(--amber-mid); border: 2px solid var(--amber-gold);
+    box-shadow: 0 0 12px rgba(255, 169, 11, 0.7);
+  }
+  .rail-line {
+    width: 2px; height: 70px;
+    background: linear-gradient(180deg, rgba(255, 109, 0, 0.75), rgba(35, 35, 48, 0.35));
+  }
+  .rail-dot.empty { background: transparent; border: 1.5px solid var(--border); box-shadow: none; width: 10px; height: 10px; }
+
+  .method-card {
+    flex: 1;
+    border-radius: 18px;
+    padding: 12px 14px;
+    background: linear-gradient(90deg, rgba(255, 109, 0, 0.2), var(--card));
+    border: 1px solid rgba(255, 169, 11, 0.65);
+    cursor: pointer;
+    transition: transform 0.25s var(--spring);
+  }
+  .method-card:active { transform: scale(0.96); }
+  .method-card-top { display: flex; justify-content: space-between; align-items: center; }
+  .method-name-row { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
+  .method-icon {
+    width: 26px; height: 26px; border-radius: 50%;
+    background: rgba(255, 109, 0, 0.2); color: var(--amber-gold);
+    display: grid; place-items: center;
+  }
+  .method-check {
+    width: 20px; height: 20px; border-radius: 50%;
+    background: var(--flame); color: #000;
+    display: grid; place-items: center; font-size: 12px; font-weight: 900;
+  }
+  .method-desc { font-size: 11px; color: var(--text-sec); margin: 6px 0 8px; }
+  .chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .mini-chip {
+    font-size: 10px; font-weight: 600;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(255, 169, 11, 0.14); color: var(--amber-mid);
+  }
+  .mini-chip.green { background: rgba(52, 211, 153, 0.14); color: var(--green); font-family: ui-monospace, monospace; }
+
+  .future-slot {
+    flex: 1;
+    border-radius: 16px;
+    padding: 10px 12px;
+    border: 1px dashed rgba(255, 255, 255, 0.14);
+    color: var(--text-muted);
+    font-size: 11px;
+    display: flex; align-items: center; gap: 8px;
+  }
+
+  /* Floating Circular Bottom Dock */
+  .dock-wrap {
+    position: absolute;
+    z-index: 20;
+    left: 24px; right: 24px; bottom: 18px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .dock {
+    width: 100%; height: 66px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(20, 20, 29, 0.92), rgba(27, 21, 18, 0.94), rgba(20, 20, 29, 0.92));
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.6), inset 0 -1px 0 rgba(255, 109, 0, 0.22);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 18px;
+  }
+  .dock-item {
+    border: none; background: transparent; cursor: pointer;
+    padding: 7px 18px; border-radius: 999px;
+    color: var(--text-muted);
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+    font-size: 10px; font-weight: 600;
+    transition: all 0.28s var(--spring);
+  }
+  .dock-item svg { width: 20px; height: 20px; }
+  .dock-item.active {
+    background: rgba(255, 109, 0, 0.15);
+    color: var(--amber-gold);
+    transform: scale(1.06);
+  }
+  .dock-spacer { width: 68px; }
+
+  .dock-center-a {
+    position: absolute;
+    top: -15px;
+    width: 64px; height: 64px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 169, 11, 0.85);
+    background: radial-gradient(circle, #1f1208 0%, #09090d 100%);
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.72), 0 0 22px rgba(255, 109, 0, 0.28);
+    display: grid; place-items: center;
+    cursor: pointer;
+    transition: transform 0.36s var(--spring), border-color 0.25s ease, box-shadow 0.3s ease;
+  }
+  .dock-center-a svg { width: 34px; height: 34px; filter: drop-shadow(0 0 8px rgba(255, 130, 0, 0.6)); }
+  .dock-center-a.open {
+    transform: scale(1.09) rotate(10deg);
+    border: 2px solid var(--amber-gold);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.8), 0 0 32px rgba(255, 150, 0, 0.55);
+  }
+  .dock-center-a:active { transform: scale(0.92); }
+
+  /* Vector Splash Intro Overlay (zero profile image!) */
+  .splash {
+    position: absolute; inset: 0; z-index: 40;
+    background: radial-gradient(circle at 50% 46%, #240f03 0%, var(--obsidian) 54%, #000 100%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    transition: opacity 0.45s var(--smooth), visibility 0.45s ease;
+  }
+  .splash.gone { opacity: 0; visibility: hidden; pointer-events: none; }
+  .splash-stage { position: relative; width: 196px; height: 196px; display: grid; place-items: center; }
+  .splash-ring {
+    position: absolute; width: 96px; height: 96px; border-radius: 50%;
+    border: 2px solid rgba(255, 109, 0, 0.45);
+    opacity: 0;
+  }
+  .splash.play .splash-ring { animation: shockwave 1.45s var(--smooth) forwards; }
+  .splash.play .splash-ring.r2 { animation-delay: 0.28s; }
+  .splash-svg { width: 162px; height: 162px; transform: scale(0.76); transition: transform 0.7s var(--spring); }
+  .splash.play .splash-svg { transform: scale(1); transition-delay: 0.55s; }
+  .splash-stroke {
+    fill: none;
+    stroke: url(#aimobixGrad);
+    stroke-width: 2.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 420;
+    stroke-dashoffset: 420;
+  }
+  .splash.play .splash-stroke { animation: drawStroke 0.85s var(--smooth) forwards; }
+  .splash-fill { opacity: 0; filter: drop-shadow(0 0 20px rgba(255, 120, 0, 0.7)); }
+  .splash.play .splash-fill { animation: bloomFill 0.5s var(--smooth) 0.65s forwards; }
+  .splash-word {
+    margin-top: 20px; font-size: 30px; font-weight: 700; letter-spacing: 2.5px;
+    opacity: 0; transform: translateY(14px);
+  }
+  .splash.play .splash-word { animation: riseIn 0.45s var(--smooth) 0.82s forwards; }
+  .splash-draft {
+    margin-top: 8px; font-size: 11px; font-weight: 600; letter-spacing: 1.6px; color: var(--amber-mid);
+    opacity: 0; transform: translateY(10px);
+  }
+  .splash.play .splash-draft { animation: riseIn 0.42s var(--smooth) 0.96s forwards; }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes spinReverse { to { transform: rotate(-360deg); } }
+  @keyframes pulseAlpha { from { opacity: 0.45; } to { opacity: 1; } }
+  @keyframes shockwave {
+    0% { transform: scale(0.84); opacity: 0.62; }
+    100% { transform: scale(1.36); opacity: 0; }
+  }
+  @keyframes idleBreath {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.018); }
+  }
+  @keyframes connectedBreath {
+    0%, 100% { transform: scale(1.035); }
+    50% { transform: scale(1.055); }
+  }
+  @keyframes drawStroke { to { stroke-dashoffset: 0; } }
+  @keyframes bloomFill { to { opacity: 1; } }
+  @keyframes riseIn { to { opacity: 1; transform: translateY(0); } }
+</style>
+</head>
+<body>
+
+  <div class="meta-bar">
+    <span class="meta-pill">Aimobix v1.0.0 (Draft) • پیش‌نمایش تعاملی رابط کاربری و انیمیشن‌های اپ اندروید</span>
+    <button class="meta-btn" id="replaySplashBtn">↻ پخش دوباره انیمیشن ورود</button>
+  </div>
+
+  <!-- Shared canonical Aimobix SVG gradient & exact vector paths -->
+  <svg width="0" height="0" style="position:absolute">
+    <defs>
+      <linearGradient id="aimobixGrad" x1="24%" y1="12%" x2="82%" y2="90%">
+        <stop offset="0%" stop-color="#FFE047"/>
+        <stop offset="34%" stop-color="#FFA90B"/>
+        <stop offset="68%" stop-color="#FF6D00"/>
+        <stop offset="100%" stop-color="#F83902"/>
+      </linearGradient>
+      <path id="aimobixOuter" d="M 46.69,11.97 L 46.69,21.43 Q 47.69,21.65 49.25,20.38 C 51.35,18.95 54.65,19.10 56.60,21.05 L 90.02,81.75 Q 93.65,87.37 88.69,88.23 Q 86.05,88.49 83.40,87.04 L 53.31,73.15 Q 50.00,71.50 46.69,73.15 L 16.60,87.04 Q 13.95,88.49 11.31,88.23 Q 6.35,87.37 9.98,81.75 Z"/>
+      <path id="aimobixInner" d="M 48.81,42.06 L 31.28,69.05 Q 29.30,71.96 33.00,70.77 L 47.69,65.41 Q 50.00,64.42 52.31,65.41 L 67.00,70.77 Q 70.70,71.96 68.72,69.05 L 50.79,42.06 Q 49.80,40.08 48.81,42.06 Z"/>
+      <path id="aimobixFull" fill-rule="evenodd" d="M 46.69,11.97 L 46.69,21.43 Q 47.69,21.65 49.25,20.38 C 51.35,18.95 54.65,19.10 56.60,21.05 L 90.02,81.75 Q 93.65,87.37 88.69,88.23 Q 86.05,88.49 83.40,87.04 L 53.31,73.15 Q 50.00,71.50 46.69,73.15 L 16.60,87.04 Q 13.95,88.49 11.31,88.23 Q 6.35,87.37 9.98,81.75 Z M 48.81,42.06 L 31.28,69.05 Q 29.30,71.96 33.00,70.77 L 47.69,65.41 Q 50.00,64.42 52.31,65.41 L 67.00,70.77 Q 70.70,71.96 68.72,69.05 L 50.79,42.06 Q 49.80,40.08 48.81,42.06 Z"/>
+    </defs>
+  </svg>
+
+  <div class="phone" id="phone">
+    <div class="status-bar">
+      <span id="clockTxt">22:16</span>
+      <span>Aimobix • 5G</span>
+    </div>
+
+    <div class="screen-wrap">
+      <!-- HOME SCREEN -->
+      <section class="screen home active" id="homeScreen">
+        <div class="home-header">
+          <div>
+            <div class="brand-title">Aimobix</div>
+            <div class="draft-tag" data-i18n="draftBadge">v1.0 • پیش‌نویس</div>
+          </div>
+          <button class="method-chip" id="headerMethodBtn">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2z"/></svg>
+            <span data-i18n="activeMethodName">لنترن</span>
+          </button>
+        </div>
+
+        <!-- Circular IP Tab -->
+        <div class="ip-wrap">
+          <div class="ip-pill" id="ipPill" role="button" tabindex="0">
+            <div class="ip-globe">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>
+              </svg>
+            </div>
+            <div class="ip-info">
+              <div class="ip-top">
+                <span data-i18n="yourIp">آی‌پی فعلی</span>
+                <span class="ip-cc" id="ipCc">IR</span>
+                <span id="ipLatency">48ms</span>
+              </div>
+              <div class="ip-addr" id="ipAddr">185.143.234.12</div>
+            </div>
+            <div class="ip-refresh-icon">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+              </svg>
+            </div>
+          </div>
+          <div class="ip-hint" data-i18n="tapToRefresh">برای رفرش لمس کن (دموی بصری)</div>
+        </div>
+
+        <!-- Hero Exact A Connect Button -->
+        <div class="connect-area">
+          <button class="connect-btn" id="connectBtn" aria-label="Connect VPN">
+            <div class="aura"></div>
+            <div class="pulse-ring"></div>
+            <div class="pulse-ring delay"></div>
+            <svg class="orbit-svg" viewBox="0 0 100 100">
+              <circle cx="50" cy="50" r="46" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="0.7"/>
+              <path id="orbitArc" d="M 50 4 A 46 46 0 0 1 92 31" fill="none" stroke="url(#aimobixGrad)" stroke-width="2.2" stroke-linecap="round"/>
+            </svg>
+            <svg class="orbit-inner" viewBox="0 0 100 100">
+              <path d="M 20 80 A 42 42 0 0 1 12 36" fill="none" stroke="#FFE047" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+            <svg class="hero-a" viewBox="0 0 100 100">
+              <use href="#aimobixFull" fill="url(#aimobixGrad)"/>
+            </svg>
+          </button>
+
+          <div class="status-line" id="statusLine">
+            <span class="status-dot"></span>
+            <span id="statusText" data-i18n="statusReady">آماده اتصال</span>
+          </div>
+          <div class="status-sub" id="statusSub" data-i18n="tapToConnect">برای اتصال روی A بزن</div>
+        </div>
+
+        <div style="height:8px"></div>
+      </section>
+
+      <!-- SETTINGS SCREEN -->
+      <section class="screen settings hidden-right" id="settingsScreen">
+        <div class="settings-title" data-i18n="settings">تنظیمات</div>
+
+        <div class="s-card">
+          <div class="s-card-title" data-i18n="engineTitle">موتور لنترن و آپدیت روزانه</div>
+          <div class="s-row">
+            <div>
+              <div class="s-row-title" data-i18n="dailySync">همگام‌سازی روزانه موتور</div>
+              <div class="s-row-sub" data-i18n="dailySyncDesc">بررسی ۲۴ ساعته متادیتای رسمی Lantern از گیت‌هاب روی HTTPS</div>
+            </div>
+            <div class="toggle on" data-toggle></div>
+          </div>
+          <div class="engine-box">
+            <div>
+              <div style="font-size:12px;font-weight:600">Upstream: v11.0.1-beta.4</div>
+              <div style="font-size:11px;color:var(--text-sec);font-family:ui-monospace,monospace">commit: e310039e80</div>
+              <div style="font-size:10px;color:var(--green);margin-top:3px">✓ SHA-256 verified</div>
+            </div>
+            <button class="check-btn" id="checkEngineBtn" data-i18n="checkNow">بررسی الان</button>
+          </div>
+        </div>
+
+        <div class="s-card">
+          <div class="s-card-title" data-i18n="generalTitle">تنظیمات اتصال</div>
+          <div class="s-row">
+            <div>
+              <div class="s-row-title" data-i18n="smartRouting">مسیریابی هوشمند</div>
+              <div class="s-row-sub" data-i18n="smartRoutingDesc">ارسال هوشمند ترافیک از مسیر بهینه در هسته Lantern</div>
+            </div>
+            <div class="toggle on" data-toggle></div>
+          </div>
+          <div class="s-row">
+            <div>
+              <div class="s-row-title" data-i18n="autoIp">رفرش خودکار آی‌پی</div>
+              <div class="s-row-sub" data-i18n="autoIpDesc">به‌روزرسانی لحظه‌ای آی‌پی پس از اتصال یا قطع VPN</div>
+            </div>
+            <div class="toggle on" id="autoIpToggle"></div>
+          </div>
+          <div class="s-row">
+            <div class="s-row-title" data-i18n="language">زبان برنامه</div>
+            <div class="lang-switch">
+              <div class="lang-chip active" data-lang="fa">فارسی</div>
+              <div class="lang-chip" data-lang="en">EN</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="s-card">
+          <div class="s-card-title" data-i18n="securityTitle">امنیت و Play Protect</div>
+          <div style="font-size:12px;color:var(--text-sec);line-height:1.65" data-i18n="securityBody">
+            بدون دسترسی SMS، Accessibility، Notification Listener، QUERY_ALL_PACKAGES و REQUEST_INSTALL_PACKAGES. ترافیک کاملاً HTTPS و پکیج‌نیم اختصاصی io.aimobix.vpn.
+          </div>
+        </div>
+
+        <div class="s-card">
+          <div class="s-card-title" data-i18n="aboutTitle">درباره Aimobix</div>
+          <div style="font-size:14px;font-weight:600;color:var(--amber-gold)" data-i18n="version">نسخه ۱.۰.۰ (پیش‌نویس)</div>
+          <div style="font-size:11px;color:var(--text-muted);line-height:1.6">
+            Aimobix • Lantern core (getlantern/lantern, GPLv3) • architectural reference: mlmvpn/mlmvpn_android
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Left-anchored Linear Methods Ribbon (strictly LTR!) -->
+    <div class="ribbon-scrim" id="ribbonScrim"></div>
+    <aside class="methods-ribbon" id="methodsRibbon" aria-label="Methods">
+      <div class="ribbon-head">
+        <div>
+          <div class="ribbon-title" data-i18n="methodsTitle">متودهای اتصال</div>
+          <div class="ribbon-sub" data-i18n="methodsSub">نوار خطی موتورها (چپ ← پایین)</div>
+        </div>
+        <button class="ribbon-close" id="ribbonClose">✕</button>
+      </div>
+
+      <div class="ribbon-item">
+        <div class="rail">
+          <div class="rail-dot"></div>
+          <div class="rail-line"></div>
+        </div>
+        <div class="method-card" id="selectLantern">
+          <div class="method-card-top">
+            <div class="method-name-row">
+              <span class="method-icon">✦</span>
+              <span>Lantern • لنترن</span>
+            </div>
+            <span class="method-check">✓</span>
+          </div>
+          <div class="method-desc" data-i18n="lanternDesc">هسته اصلی Lantern • آپدیت روزانه</div>
+          <div class="chip-row">
+            <span class="mini-chip">Radiance</span>
+            <span class="mini-chip green">v11.0.1-beta.4</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="ribbon-item" style="margin-top:4px;align-items:center">
+        <div class="rail"><div class="rail-dot empty"></div></div>
+        <div class="future-slot">+ <span data-i18n="futureSlot">آماده افزودن متودهای بعدی</span></div>
+      </div>
+    </aside>
+
+    <!-- Floating Circular Bottom Dock -->
+    <nav class="dock-wrap">
+      <div class="dock">
+        <button class="dock-item active" id="navHome">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3l9-8z"/></svg>
+          <span data-i18n="home">خانه</span>
+        </button>
+        <div class="dock-spacer"></div>
+        <button class="dock-item" id="navSettings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="currentColor"/>
+            <circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="11" cy="18" r="2" fill="currentColor"/>
+          </svg>
+          <span data-i18n="settings">تنظیمات</span>
+        </button>
+      </div>
+      <button class="dock-center-a" id="centerABtn" aria-label="Methods">
+        <svg viewBox="0 0 100 100"><use href="#aimobixFull" fill="url(#aimobixGrad)"/></svg>
+      </button>
+    </nav>
+
+    <!-- Pure-vector Splash Entry Animation -->
+    <div class="splash" id="splash">
+      <div class="splash-stage">
+        <div class="splash-ring"></div>
+        <div class="splash-ring r2"></div>
+        <svg class="splash-svg" viewBox="0 0 100 100">
+          <use class="splash-stroke" href="#aimobixOuter"/>
+          <use class="splash-stroke" href="#aimobixInner"/>
+          <use class="splash-fill" href="#aimobixFull" fill="url(#aimobixGrad)"/>
+        </svg>
+      </div>
+      <div class="splash-word">Aimobix</div>
+      <div class="splash-draft" data-i18n="draftBadge">v1.0 • پیش‌نویس</div>
+    </div>
+  </div>
+
+<script>
+const I18N = {
+  fa: {
+    dir: 'rtl',
+    draftBadge: 'v1.0 • پیش‌نویس',
+    activeMethodName: 'لنترن',
+    yourIp: 'آی‌پی فعلی',
+    checkingIp: 'در حال بررسی…',
+    tapToRefresh: 'برای رفرش لمس کن (دموی بصری)',
+    statusReady: 'آماده اتصال',
+    statusConnecting: 'در حال اتصال…',
+    statusConnected: 'متصل و ایمن',
+    tapToConnect: 'برای اتصال روی A بزن',
+    home: 'خانه',
+    settings: 'تنظیمات',
+    methodsTitle: 'متودهای اتصال',
+    methodsSub: 'نوار خطی موتورها (چپ ← پایین)',
+    lanternDesc: 'هسته اصلی Lantern • آپدیت روزانه',
+    futureSlot: 'آماده افزودن متودهای بعدی',
+    engineTitle: 'موتور لنترن و آپدیت روزانه',
+    dailySync: 'همگام‌سازی روزانه موتور',
+    dailySyncDesc: 'بررسی ۲۴ ساعته متادیتای رسمی Lantern از گیت‌هاب روی HTTPS',
+    checkNow: 'بررسی الان',
+    checking: 'در حال بررسی…',
+    synced: 'همگام شد ✓',
+    generalTitle: 'تنظیمات اتصال',
+    smartRouting: 'مسیریابی هوشمند',
+    smartRoutingDesc: 'ارسال هوشمند ترافیک از مسیر بهینه در هسته Lantern',
+    autoIp: 'رفرش خودکار آی‌پی',
+    autoIpDesc: 'به‌روزرسانی لحظه‌ای آی‌پی پس از اتصال یا قطع VPN',
+    language: 'زبان برنامه',
+    securityTitle: 'امنیت و Play Protect',
+    securityBody: 'بدون دسترسی SMS، Accessibility، Notification Listener، QUERY_ALL_PACKAGES و REQUEST_INSTALL_PACKAGES. ترافیک کاملاً HTTPS و پکیج‌نیم اختصاصی io.aimobix.vpn.',
+    aboutTitle: 'درباره Aimobix',
+    version: 'نسخه ۱.۰.۰ (پیش‌نویس)',
+  },
+  en: {
+    dir: 'ltr',
+    draftBadge: 'v1.0 • DRAFT',
+    activeMethodName: 'Lantern',
+    yourIp: 'Current IP',
+    checkingIp: 'Checking IP…',
+    tapToRefresh: 'Tap to refresh (visual demo)',
+    statusReady: 'Ready to connect',
+    statusConnecting: 'Connecting…',
+    statusConnected: 'Connected & Protected',
+    tapToConnect: 'Tap A to connect',
+    home: 'Home',
+    settings: 'Settings',
+    methodsTitle: 'Connection Methods',
+    methodsSub: 'Linear engine strip (left → down)',
+    lanternDesc: 'Native Lantern core • Daily sync',
+    futureSlot: 'Ready for additional methods',
+    engineTitle: 'Lantern Engine & Daily Sync',
+    dailySync: 'Daily engine sync',
+    dailySyncDesc: 'Checks verified Lantern metadata over HTTPS every 24h',
+    checkNow: 'Check now',
+    checking: 'Checking…',
+    synced: 'Synced ✓',
+    generalTitle: 'Connection Settings',
+    smartRouting: 'Smart routing',
+    smartRoutingDesc: 'Route traffic intelligently through Lantern core',
+    autoIp: 'Auto-refresh IP',
+    autoIpDesc: 'Refresh public IP immediately on connect/disconnect',
+    language: 'Language',
+    securityTitle: 'Security & Play Protect',
+    securityBody: 'Zero SMS, Accessibility, Notification Listener, QUERY_ALL_PACKAGES, or REQUEST_INSTALL_PACKAGES. HTTPS-only with permanent package io.aimobix.vpn.',
+    aboutTitle: 'About Aimobix',
+    version: 'Version 1.0.0 (Draft)',
+  }
+};
+
+let lang = 'fa';
+let phase = 'idle'; // idle | connecting | connected
+let ribbonOpen = false;
+let currentScreen = 'home';
+let timerId = null;
+let elapsed = 0;
+let autoIpEnabled = true;
+
+const homeScreen = document.getElementById('homeScreen');
+const settingsScreen = document.getElementById('settingsScreen');
+const navHome = document.getElementById('navHome');
+const navSettings = document.getElementById('navSettings');
+const centerABtn = document.getElementById('centerABtn');
+const methodsRibbon = document.getElementById('methodsRibbon');
+const ribbonScrim = document.getElementById('ribbonScrim');
+const connectBtn = document.getElementById('connectBtn');
+const statusLine = document.getElementById('statusLine');
+const statusText = document.getElementById('statusText');
+const statusSub = document.getElementById('statusSub');
+const ipPill = document.getElementById('ipPill');
+const ipAddr = document.getElementById('ipAddr');
+const ipCc = document.getElementById('ipCc');
+const ipLatency = document.getElementById('ipLatency');
+const orbitArc = document.getElementById('orbitArc');
+const splash = document.getElementById('splash');
+
+const baseIp = { ip: '185.143.234.12', cc: 'IR', ms: '48ms' };
+const vpnIps = [
+  { ip: '185.220.101.44', cc: 'DE', ms: '34ms', loc: 'Frankfurt — DE' },
+  { ip: '146.70.118.92', cc: 'NL', ms: '41ms', loc: 'Amsterdam — NL' },
+  { ip: '198.54.132.19', cc: 'SE', ms: '52ms', loc: 'Stockholm — SE' },
+];
+let activeExit = vpnIps[0];
+
+function applyLang(l) {
+  lang = l;
+  document.documentElement.lang = l;
+  document.documentElement.dir = I18N[l].dir;
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.dataset.i18n;
+    if (I18N[l][key]) el.textContent = I18N[l][key];
+  });
+  document.querySelectorAll('.lang-chip').forEach(c => c.classList.toggle('active', c.dataset.lang === l));
+  updateStatusCopy();
+}
+
+function updateStatusCopy() {
+  const t = I18N[lang];
+  if (phase === 'idle') {
+    statusText.textContent = t.statusReady;
+    statusSub.textContent = t.tapToConnect;
+    statusSub.classList.remove('mono');
+  } else if (phase === 'connecting') {
+    statusText.textContent = t.statusConnecting;
+    statusSub.textContent = 'Lantern • Radiance';
+    statusSub.classList.remove('mono');
+  } else {
+    statusText.textContent = t.statusConnected;
+    const m = String(Math.floor(elapsed / 60)).padStart(2, '0');
+    const s = String(elapsed % 60).padStart(2, '0');
+    statusSub.textContent = `${m}:${s}  •  ${activeExit.loc}`;
+    statusSub.classList.add('mono');
+  }
+}
+
+function triggerIpRefresh(targetObj) {
+  ipPill.classList.add('refreshing');
+  ipAddr.textContent = I18N[lang].checkingIp;
+  setTimeout(() => {
+    ipPill.classList.remove('refreshing');
+    const src = targetObj || (phase === 'connected' ? activeExit : baseIp);
+    ipAddr.textContent = src.ip;
+    ipCc.textContent = src.cc;
+    ipLatency.textContent = src.ms;
+  }, 620);
+}
+
+function setScreen(name) {
+  currentScreen = name;
+  setRibbon(false);
+  const isHome = name === 'home';
+  homeScreen.className = 'screen home ' + (isHome ? 'active' : 'hidden-left');
+  settingsScreen.className = 'screen settings ' + (isHome ? 'hidden-right' : 'active');
+  navHome.classList.toggle('active', isHome);
+  navSettings.classList.toggle('active', !isHome);
+}
+
+function setRibbon(open) {
+  ribbonOpen = open;
+  methodsRibbon.classList.toggle('open', open);
+  ribbonScrim.classList.toggle('open', open);
+  centerABtn.classList.toggle('open', open);
+  navHome.classList.toggle('active', !open && currentScreen === 'home');
+  navSettings.classList.toggle('active', !open && currentScreen === 'settings');
+}
+
+function playSplash() {
+  splash.classList.remove('gone', 'play');
+  void splash.offsetWidth;
+  splash.classList.add('play');
+  setTimeout(() => splash.classList.add('gone'), 1850);
+}
+
+connectBtn.addEventListener('click', () => {
+  if (phase === 'connecting') return;
+  if (phase === 'idle') {
+    phase = 'connecting';
+    connectBtn.classList.add('connecting');
+    statusLine.className = 'status-line connecting';
+    orbitArc.setAttribute('stroke', 'url(#aimobixGrad)');
+    updateStatusCopy();
+    activeExit = vpnIps[Math.floor(Math.random() * vpnIps.length)];
+    setTimeout(() => {
+      phase = 'connected';
+      elapsed = 0;
+      connectBtn.classList.remove('connecting');
+      connectBtn.classList.add('connected');
+      ipPill.classList.add('connected');
+      statusLine.className = 'status-line connected';
+      orbitArc.setAttribute('stroke', '#34D399');
+      orbitArc.setAttribute('d', 'M 50 4 A 46 46 0 1 1 8 68');
+      updateStatusCopy();
+      if (autoIpEnabled) triggerIpRefresh(activeExit);
+      timerId = setInterval(() => { elapsed++; updateStatusCopy(); }, 1000);
+    }, 1150);
+  } else {
+    clearInterval(timerId);
+    phase = 'idle';
+    connectBtn.classList.remove('connected');
+    ipPill.classList.remove('connected');
+    statusLine.className = 'status-line';
+    orbitArc.setAttribute('stroke', 'url(#aimobixGrad)');
+    orbitArc.setAttribute('d', 'M 50 4 A 46 46 0 0 1 92 31');
+    updateStatusCopy();
+    if (autoIpEnabled) triggerIpRefresh(baseIp);
+  }
+});
+
+ipPill.addEventListener('click', () => triggerIpRefresh());
+navHome.addEventListener('click', () => setScreen('home'));
+navSettings.addEventListener('click', () => setScreen('settings'));
+centerABtn.addEventListener('click', () => setRibbon(!ribbonOpen));
+document.getElementById('headerMethodBtn').addEventListener('click', () => setRibbon(true));
+document.getElementById('ribbonClose').addEventListener('click', () => setRibbon(false));
+ribbonScrim.addEventListener('click', () => setRibbon(false));
+document.getElementById('selectLantern').addEventListener('click', () => setRibbon(false));
+document.getElementById('replaySplashBtn').addEventListener('click', playSplash);
+
+document.querySelectorAll('[data-toggle]').forEach(t => {
+  t.addEventListener('click', () => t.classList.toggle('on'));
+});
+document.getElementById('autoIpToggle').addEventListener('click', function () {
+  this.classList.toggle('on');
+  autoIpEnabled = this.classList.contains('on');
+});
+document.querySelectorAll('.lang-chip').forEach(c => {
+  c.addEventListener('click', () => applyLang(c.dataset.lang));
+});
+document.getElementById('checkEngineBtn').addEventListener('click', function () {
+  this.textContent = I18N[lang].checking;
+  setTimeout(() => {
+    this.textContent = I18N[lang].synced;
+    setTimeout(() => { this.textContent = I18N[lang].checkNow; }, 1600);
+  }, 800);
+});
+
+playSplash();
+</script>
+</body>
+</html>
