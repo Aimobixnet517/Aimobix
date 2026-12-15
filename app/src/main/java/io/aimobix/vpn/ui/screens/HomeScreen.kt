@@ -83,6 +83,8 @@ import java.util.Locale
  * - Frosted glass top bar with brand wordmark & active method selector pill.
  * - Floating top glass live status/trace pill (visible only while connecting, connected briefly,
  *   expanded by tap, or on error — zero clutter when idle).
+ * - Automatically shows `.lantern/logs` highlights inside the error card so bootstrap/network
+ *   failures can be diagnosed immediately without adb/logcat.
  * - Pure animated letter "A" connect button positioned higher up on screen to leave
  *   generous clean space underneath for future features.
  * - Directly beneath "A": ONLY the bare public IP text (zero icon, zero pill, zero border, zero label).
@@ -110,6 +112,7 @@ fun HomeScreen(
     val traceEntries by ConnectTrace.entries.collectAsState()
     val traceLastStep by ConnectTrace.lastStep.collectAsState()
     val traceStartMs by ConnectTrace.attemptStartEpochMs.collectAsState()
+    val errorDiagnostics by ConnectTrace.errorDiagnostics.collectAsState()
 
     var traceExpanded by remember { mutableStateOf(false) }
     var copiedFlash by remember { mutableStateOf(false) }
@@ -147,6 +150,18 @@ fun HomeScreen(
     }
 
     val showStatusPill = isTransitioning || hasError || showConnectedToast || traceExpanded
+    val isNoConfigError = hasError &&
+        vpnState.errorMessage.orEmpty().contains("no config to connect with", ignoreCase = true)
+
+    val friendlyErrorHint = if (isNoConfigError) {
+        if (language == AppLanguage.FA) {
+            "لیست سرورهای Lantern هنوز دریافت نشد (اتصال اولیه به سرورهای config)."
+        } else {
+            "Lantern server list could not be fetched yet (initial bootstrap config)."
+        }
+    } else {
+        null
+    }
 
     val ipColor by animateColorAsState(
         targetValue = when {
@@ -287,11 +302,12 @@ fun HomeScreen(
         ) {
             LiveStatusTraceCard(
                 phase = if (hasError) ConnectionPhase.ERROR else vpnState.phase,
+                friendlyHint = friendlyErrorHint,
                 headline = when {
                     hasError -> vpnState.errorMessage ?: copy.statusError
                     vpnState.phase == ConnectionPhase.DISCONNECTING -> copy.statusDisconnecting
                     vpnState.phase == ConnectionPhase.CONNECTING ->
-                        vpnState.statusDetail.ifBlank { traceLastStep.ifBlank { copy.statusConnecting } }
+                        localizeStep(vpnState.statusDetail.ifBlank { traceLastStep.ifBlank { copy.statusConnecting } }, language)
                     vpnState.phase == ConnectionPhase.CONNECTED ->
                         vpnState.serverLocation.ifBlank { copy.statusConnected }
                     else -> traceLastStep.ifBlank { copy.statusReady }
@@ -302,6 +318,7 @@ fun HomeScreen(
                     ""
                 },
                 traceEntries = traceEntries,
+                errorDiagnostics = errorDiagnostics,
                 expanded = traceExpanded,
                 copied = copiedFlash,
                 canStop = isTransitioning,
@@ -343,12 +360,33 @@ fun HomeScreen(
     }
 }
 
+private fun localizeStep(raw: String, language: AppLanguage): String {
+    if (language != AppLanguage.FA) return raw
+    return when {
+        raw.startsWith("Fetching server list") -> raw
+            .replace("Fetching server list (first run)…", "در حال دریافت لیست سرورها (اجرای اول)…")
+            .replace("Fetching server list", "در حال دریافت لیست سرورها")
+        raw.startsWith("Preparing VPN") -> "آماده‌سازی VPN…"
+        raw.startsWith("Waiting for VPN permission") -> "در انتظار تایید مجوز VPN…"
+        raw.startsWith("Starting VPN service") -> "راه‌اندازی سرویس VPN…"
+        raw.startsWith("Loading Lantern core") -> "بارگذاری هسته لنترن…"
+        raw.startsWith("Connecting to Radiance") -> "اتصال به Radiance…"
+        raw.startsWith("Starting IPC server") -> "راه‌اندازی IPC…"
+        raw.startsWith("Initializing Radiance") -> "مقداردهی Radiance…"
+        raw.startsWith("Establishing tunnel") -> "در حال برقراری تونل…"
+        raw.startsWith("Verifying tunnel") -> "بررسی وضعیت تونل…"
+        else -> raw
+    }
+}
+
 @Composable
 private fun LiveStatusTraceCard(
     phase: ConnectionPhase,
+    friendlyHint: String?,
     headline: String,
     elapsedText: String,
     traceEntries: List<String>,
+    errorDiagnostics: String,
     expanded: Boolean,
     copied: Boolean,
     canStop: Boolean,
@@ -399,7 +437,7 @@ private fun LiveStatusTraceCard(
                 borderBottomAlpha = 0.14f,
                 accentTint = accent,
                 tintColor = tint,
-                tintAlpha = 0.84f,
+                tintAlpha = 0.86f,
             )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -408,6 +446,18 @@ private fun LiveStatusTraceCard(
             )
             .padding(horizontal = 12.dp, vertical = 9.dp),
     ) {
+        if (!friendlyHint.isNullOrBlank()) {
+            Text(
+                text = friendlyHint,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFFFD0D2),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 4.dp),
+            )
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -420,15 +470,31 @@ private fun LiveStatusTraceCard(
                     .background(accent),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = headline,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (isError) Color(0xFFFFB4B7) else AimobixColors.TextPrimary,
-                maxLines = if (expanded) 4 else 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            if (isError) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(
+                        text = headline,
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFFFB4B7),
+                        textAlign = TextAlign.Start,
+                        maxLines = if (expanded) 5 else 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                Text(
+                    text = headline,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = AimobixColors.TextPrimary,
+                    maxLines = if (expanded) 4 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             if (elapsedText.isNotEmpty()) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
@@ -447,26 +513,37 @@ private fun LiveStatusTraceCard(
             )
         }
 
+        val showLogBox = (expanded && traceEntries.isNotEmpty()) || (isError && errorDiagnostics.isNotBlank())
         AnimatedVisibility(visible = expanded || isError) {
             Column(modifier = Modifier.padding(top = 8.dp)) {
-                if (expanded && traceEntries.isNotEmpty()) {
+                if (showLogBox) {
                     val scrollState = rememberScrollState()
-                    LaunchedEffect(traceEntries.size) {
+                    val combinedLog = buildString {
+                        if (expanded && traceEntries.isNotEmpty()) {
+                            append(traceEntries.joinToString("\n"))
+                        }
+                        if (errorDiagnostics.isNotBlank()) {
+                            if (isNotEmpty()) append("\n--- .lantern/logs ---\n")
+                            append(errorDiagnostics)
+                        }
+                    }
+                    LaunchedEffect(combinedLog.length) {
                         scrollState.animateScrollTo(scrollState.maxValue)
                     }
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Text(
-                            text = traceEntries.joinToString("\n"),
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
+                            text = combinedLog,
+                            fontSize = 9.5.sp,
+                            lineHeight = 13.5.sp,
                             fontFamily = FontFamily.Monospace,
+                            textAlign = TextAlign.Start,
                             color = Color(0xFFD7D7E2),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 180.dp)
+                                .heightIn(max = if (expanded) 210.dp else 130.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black.copy(alpha = 0.42f))
-                                .border(0.6.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.48f))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
                                 .verticalScroll(scrollState)
                                 .padding(8.dp),
                         )

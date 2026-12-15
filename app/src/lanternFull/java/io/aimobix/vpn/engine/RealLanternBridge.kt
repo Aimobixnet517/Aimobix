@@ -11,27 +11,50 @@ import android.util.Log
 import go.Seq
 import io.aimobix.vpn.BuildConfig
 import io.aimobix.vpn.service.ConnectTrace
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import lantern.io.libbox.BridgeOptions
+import lantern.io.libbox.BridgeSession
+import lantern.io.libbox.ConnectionOwner
+import lantern.io.libbox.InterfaceUpdateListener
+import lantern.io.libbox.LocalDNSTransport
+import lantern.io.libbox.NeighborUpdateListener
+import lantern.io.libbox.NetworkInterface
+import lantern.io.libbox.NetworkInterfaceIterator
+import lantern.io.libbox.Notification
+import lantern.io.libbox.PlatformUser
+import lantern.io.libbox.ShellSession
+import lantern.io.libbox.StringIterator
+import lantern.io.libbox.TunOptions
+import lantern.io.libbox.WIFIState
 import lantern.io.mobile.Mobile
 import lantern.io.utils.FlutterEvent
 import lantern.io.utils.FlutterEventEmitter
 import lantern.io.utils.Opts
+import lantern.io.utils.PlatformInterface
 import java.io.File
 import java.util.Locale
 import java.util.TimeZone
 
 /**
  * Production Lantern bridge engineered for Aimobix:
- *  - Separate `nativeMutex` vs `setupMutex` so warm-up never blocks tunnel startup unnecessarily.
+ *  - Pre-starts Radiance IPC + config bootstrap during app launch warm-up (matching official
+ *    getlantern/lantern) via [MutablePlatformDelegate], so `kindling` / `user-create` /
+ *    `POST /config-new` run in the background before the user even taps Connect.
+ *  - Separate `nativeMutex` vs `setupMutex` so warm-up never blocks native init unnecessarily.
  *  - Explicit `gojni` load + `go.Seq.setContext` + `Mobile.initLogging` with step-by-step tracing.
  *  - Persistent `.lantern` cache in `dataDir` (API 24+) so warm connects reuse cached servers.
+ *  - Polls for initial server config with live status updates & attaches `.lantern/logs`
+ *    highlights automatically when bootstrap cannot reach Lantern's config servers.
  *  - Physical-first `DefaultNetworkMonitor` + `SocketGuard` pre-consent socket protection.
- *  - One-time APK upgrade tunnel reset so stale OS/native state never wedges connections.
- *  - Polled `Mobile.isVPNConnected()` confirmation after `Mobile.startVPN()`.
  *  - Unconditional `Mobile.stopVPN()` when Radiance is up (avoids Restarting-state deadlock).
  *  - Background `TunnelHealthWatchdog` requests fresh server lists on uplink/path stalls.
  */
@@ -46,6 +69,8 @@ private class RealLanternBridge : LanternBridge {
     private val nativeMutex = Mutex()
     private val setupMutex = Mutex()
     private val socketGuard = SocketGuard()
+    private val bgScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val platformDelegate = MutablePlatformDelegate()
 
     @Volatile
     private var nativeReady: Boolean = false
@@ -61,6 +86,9 @@ private class RealLanternBridge : LanternBridge {
 
     @Volatile
     private var cachedLocation: String = ""
+
+    @Volatile
+    private var lastConfigNudgeMs: Long = 0L
 
     private fun resolveDataDir(context: Context): File {
         val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -129,7 +157,7 @@ private class RealLanternBridge : LanternBridge {
 
     private fun buildOpts(
         context: Context,
-        platform: LanternPlatformAdapter?,
+        platform: PlatformInterface,
     ): Opts {
         val dataDir = resolveDataDir(context)
         val logDir = resolveLogDir(dataDir)
@@ -158,25 +186,24 @@ private class RealLanternBridge : LanternBridge {
 
     private fun ensureRadianceReady(
         context: Context,
-        platform: LanternPlatformAdapter,
-        onStatus: (String) -> Unit,
-        onLocation: (String) -> Unit,
+        onStatus: ((String) -> Unit)?,
+        onLocation: ((String) -> Unit)?,
     ) {
         val alreadyReady = runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)
         ConnectTrace.record("Mobile.isRadianceConnected() -> $alreadyReady")
         if (alreadyReady) return
 
-        onStatus("Starting IPC server…")
+        onStatus?.invoke("Starting IPC server…")
         val tIpc = SystemClock.elapsedRealtime()
         ConnectTrace.record("Mobile.startIPCServer…")
-        Mobile.startIPCServer(platform, buildOpts(context, platform))
+        Mobile.startIPCServer(platformDelegate, buildOpts(context, platformDelegate))
         ConnectTrace.record("Mobile.startIPCServer OK (${SystemClock.elapsedRealtime() - tIpc}ms)")
 
-        onStatus("Initializing Radiance…")
+        onStatus?.invoke("Initializing Radiance…")
         val tRad = SystemClock.elapsedRealtime()
         ConnectTrace.record("Mobile.setupRadiance…")
         Mobile.setupRadiance(
-            buildOpts(context, platform),
+            buildOpts(context, platformDelegate),
             object : FlutterEventEmitter {
                 override fun sendEvent(event: FlutterEvent?) {
                     val type = event?.type.orEmpty()
@@ -194,7 +221,7 @@ private class RealLanternBridge : LanternBridge {
                             ?.takeIf { it.isNotBlank() }
                             ?.let { loc ->
                                 cachedLocation = loc
-                                onLocation(loc)
+                                onLocation?.invoke(loc)
                             }
                     }
                 }
@@ -203,16 +230,109 @@ private class RealLanternBridge : LanternBridge {
         ConnectTrace.record("Mobile.setupRadiance OK (${SystemClock.elapsedRealtime() - tRad}ms)")
     }
 
+    private fun serverCount(): Int {
+        if (!nativeReady) return 0
+        val raw = runCatching { Mobile.getAvailableServers() }.getOrNull().orEmpty().trim()
+        if (raw.isEmpty() || raw == "[]" || raw == "null" || raw == "{}") return 0
+        // Count JSON object tags cheaply without adding a JSON library dependency.
+        val tagMatches = Regex("\"tag\"\\s*:").findAll(raw).count()
+        return if (tagMatches > 0) tagMatches else 1
+    }
+
+    private fun hasCachedConfigFile(context: Context): Boolean {
+        val cfg = File(resolveDataDir(context), "config.json")
+        return cfg.exists() && cfg.length() > 16L
+    }
+
+    private fun hasUsableConfig(context: Context): Boolean =
+        hasCachedConfigFile(context) || serverCount() > 0
+
+    private fun nudgeConfigFetchAsync(reason: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastConfigNudgeMs < CONFIG_NUDGE_COOLDOWN_MS) return
+        lastConfigNudgeMs = now
+        ConnectTrace.record("Triggering SendConfigRequest ($reason)")
+        bgScope.launch {
+            runCatching {
+                if (nativeReady && Mobile.isRadianceConnected()) {
+                    Mobile.sendConfigRequest()
+                    ConnectTrace.record("SendConfigRequest finished")
+                }
+            }.onFailure { t ->
+                ConnectTrace.record("SendConfigRequest err: ${describeChain(t)}")
+            }
+        }
+    }
+
+    private suspend fun awaitInitialConfig(
+        context: Context,
+        onStatus: (String) -> Unit,
+    ) {
+        if (hasUsableConfig(context)) {
+            ConnectTrace.record("Config ready (cached=${hasCachedConfigFile(context)}, servers=${serverCount()})")
+            return
+        }
+
+        ConnectTrace.record("No cached config.json yet; waiting for Lantern bootstrap…")
+        onStatus("Fetching server list (first run)…")
+        nudgeConfigFetchAsync("cold start")
+
+        val startMs = SystemClock.elapsedRealtime()
+        val deadlineMs = startMs + SpeedConfigProfile.CONFIG_WAIT_TIMEOUT_MS
+        var lastLogBeat = 0L
+        while (SystemClock.elapsedRealtime() < deadlineMs) {
+            currentCoroutineContext().ensureActive()
+            if (hasUsableConfig(context)) {
+                val waited = SystemClock.elapsedRealtime() - startMs
+                ConnectTrace.record("Config arrived after ${waited}ms (servers=${serverCount()})")
+                return
+            }
+            val elapsed = SystemClock.elapsedRealtime() - startMs
+            if (elapsed - lastLogBeat >= 8_000L) {
+                lastLogBeat = elapsed
+                val s = elapsed / 1000L
+                ConnectTrace.record("Still waiting for config (${s}s)…")
+                onStatus("Fetching server list (${s}s)…")
+                if (s >= 20L) {
+                    nudgeConfigFetchAsync("retry @${s}s")
+                }
+            }
+            delay(SpeedConfigProfile.CONFIG_POLL_INTERVAL_MS)
+        }
+
+        val diag = ConnectTrace.refreshErrorDiagnostics()
+        ConnectTrace.record("Config did not arrive in ${SpeedConfigProfile.CONFIG_WAIT_TIMEOUT_MS / 1000}s")
+        if (diag.isNotBlank()) {
+            Log.w(TAG, "Bootstrap log highlights:\n$diag")
+        }
+        throw IllegalStateException(
+            "no config to connect with: timed out waiting for Lantern server list (${SpeedConfigProfile.CONFIG_WAIT_TIMEOUT_MS / 1000}s)"
+        )
+    }
+
     override suspend fun warmUp(context: Context) {
         withContext(Dispatchers.IO) {
+            val appCtx = context.applicationContext
             ConnectTrace.record("warmUp started")
             runCatching {
-                ensureNativeAndLogging(context)
-            }.onSuccess {
-                ConnectTrace.record("warmUp complete")
+                ensureNativeAndLogging(appCtx)
+                DefaultNetworkMonitor.start(appCtx)
+                setupMutex.withLock {
+                    ensureRadianceReady(appCtx, onStatus = null, onLocation = null)
+                }
+                val cached = hasCachedConfigFile(appCtx)
+                val count = serverCount()
+                val summary = "radiance=ready cachedConfig=$cached servers=$count"
+                ConnectTrace.setWarmUpSummary(summary)
+                ConnectTrace.record("warmUp complete ($summary)")
+                if (!cached && count == 0) {
+                    // Kick off immediate bootstrap fetch so config lands while user is on Home.
+                    nudgeConfigFetchAsync("warmUp")
+                }
             }.onFailure { t ->
                 val msg = describeChain(t)
                 Log.w(TAG, "Warm-up deferred: $msg")
+                ConnectTrace.setWarmUpSummary("deferred: $msg")
                 ConnectTrace.record("warmUp deferred: $msg")
             }
         }
@@ -243,7 +363,7 @@ private class RealLanternBridge : LanternBridge {
                     .getOrDefault(emptyList())
                 ConnectTrace.record("netMonitor phys=${physNet != null} dns=${dns.joinToString(",")}")
 
-                val platform = LanternPlatformAdapter(
+                val liveAdapter = LanternPlatformAdapter(
                     vpnService = vpnService,
                     createBuilder = createBuilder,
                     socketGuard = socketGuard,
@@ -265,10 +385,14 @@ private class RealLanternBridge : LanternBridge {
                         watchdog?.stop()
                     },
                 )
-                adapter = platform
+                adapter = liveAdapter
+                platformDelegate.attach(liveAdapter)
 
                 onStatus("Connecting to Radiance…")
-                ensureRadianceReady(vpnService, platform, onStatus, onLocation)
+                ensureRadianceReady(vpnService, onStatus, onLocation)
+
+                // Wait explicitly for the first server config before burning startVPN()'s 60s timeout.
+                awaitInitialConfig(vpnService, onStatus)
 
                 if (consumeUpgradeResetIfNeeded(vpnService)) {
                     onStatus("Resetting stale state…")
@@ -321,6 +445,7 @@ private class RealLanternBridge : LanternBridge {
             watchdog?.stop()
             watchdog = null
             adapter?.closeTun()
+            platformDelegate.detach()
             socketGuard.clear()
             // Never gate stopVPN() on isVPNConnected(): a tunnel stuck mid-restart must still stop.
             if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
@@ -407,9 +532,135 @@ private class RealLanternBridge : LanternBridge {
         return parts.joinToString(" ← ")
     }
 
+    /**
+     * Long-lived delegate passed once to `Mobile.startIPCServer(...)` so Radiance can
+     * start fetching server configs during app launch warm-up and seamlessly bind to
+     * whichever live `LanternPlatformAdapter` / `VpnService` runs each tunnel session.
+     */
+    private class MutablePlatformDelegate : PlatformInterface {
+
+        @Volatile
+        private var current: LanternPlatformAdapter? = null
+
+        @Volatile
+        private var savedListener: InterfaceUpdateListener? = null
+
+        fun attach(adapter: LanternPlatformAdapter) {
+            current = adapter
+            val listener = savedListener
+            if (listener != null) {
+                runCatching { adapter.startDefaultInterfaceMonitor(listener) }
+            }
+        }
+
+        fun detach() {
+            current = null
+        }
+
+        override fun localDNSTransport(): LocalDNSTransport? =
+            current?.localDNSTransport()
+
+        override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
+
+        override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+
+        override fun autoDetectInterfaceControl(fd: Int) {
+            // During pre-start warm-up there is no TUN yet, so sockets already ride the physical uplink.
+            current?.autoDetectInterfaceControl(fd)
+        }
+
+        override fun openTun(tunOptions: TunOptions): Int =
+            current?.openTun(tunOptions) ?: error("VPN service not attached")
+
+        override fun findConnectionOwner(
+            ipProtocol: Int,
+            sourceAddress: String,
+            sourcePort: Int,
+            destinationAddress: String,
+            destinationPort: Int,
+        ): ConnectionOwner {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                error("findConnectionOwner requires API 29+")
+            }
+            return current?.findConnectionOwner(
+                ipProtocol,
+                sourceAddress,
+                sourcePort,
+                destinationAddress,
+                destinationPort,
+            ) ?: error("VPN service not attached")
+        }
+
+        override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+            savedListener = listener
+            val live = current
+            if (live != null) {
+                live.startDefaultInterfaceMonitor(listener)
+            } else {
+                runCatching { DefaultNetworkMonitor.startInterfaceMonitor(listener) }
+            }
+        }
+
+        override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+            savedListener = null
+            val live = current
+            if (live != null) {
+                live.closeDefaultInterfaceMonitor(listener)
+            } else {
+                runCatching { DefaultNetworkMonitor.stopInterfaceMonitor() }
+            }
+        }
+
+        override fun getInterfaces(): NetworkInterfaceIterator =
+            current?.getInterfaces() ?: EmptyInterfaceIterator
+
+        override fun underNetworkExtension(): Boolean = false
+        override fun includeAllNetworks(): Boolean = false
+        override fun clearDNSCache() { current?.clearDNSCache() }
+        override fun readWIFIState(): WIFIState? = null
+        override fun registerMyInterface(name: String?) { current?.registerMyInterface(name) }
+        override fun sendNotification(notification: Notification?) {}
+        override fun cancelNotification(identifier: String?, typeID: Int) {}
+        override fun restartService() { current?.restartService() }
+        override fun postServiceClose() { current?.postServiceClose() }
+
+        override fun startNeighborMonitor(listener: NeighborUpdateListener?) {
+            throw UnsupportedOperationException("neighbor monitor not supported")
+        }
+        override fun closeNeighborMonitor(listener: NeighborUpdateListener?) {}
+        override fun usePlatformShell(): Boolean = false
+        override fun checkPlatformShell() {
+            throw UnsupportedOperationException("platform shell not supported")
+        }
+        override fun openShellSession(
+            user: PlatformUser?,
+            command: String?,
+            environ: StringIterator?,
+            term: String?,
+            rows: Int,
+            cols: Int,
+        ): ShellSession = throw UnsupportedOperationException("platform shell not supported")
+        override fun lookupUser(username: String?): PlatformUser =
+            throw UnsupportedOperationException("user lookup not supported")
+        override fun lookupSFTPServer(): String =
+            throw UnsupportedOperationException("SFTP server not supported")
+        override fun readSystemSSHHostKey(): String =
+            throw UnsupportedOperationException("SSH host key not supported")
+        override fun tailscaleHostname(): String = ""
+        override fun usePlatformBridge(): Boolean = false
+        override fun createBridge(options: BridgeOptions?): BridgeSession =
+            throw UnsupportedOperationException("platform bridge not supported")
+    }
+
+    private object EmptyInterfaceIterator : NetworkInterfaceIterator {
+        override fun hasNext(): Boolean = false
+        override fun next(): NetworkInterface = throw NoSuchElementException()
+    }
+
     companion object {
         private const val TAG = "RealLanternBridge"
         private const val CONNECTED_POLL_ATTEMPTS = 12
         private const val CONNECTED_POLL_INTERVAL_MS = 250L
+        private const val CONFIG_NUDGE_COOLDOWN_MS = 12_000L
     }
 }

@@ -13,7 +13,10 @@ package io.aimobix.vpn.engine
 object SpeedConfigProfile {
     const val OPTIMAL_LOCAL_MTU = 1500
     const val MIN_VALID_MTU = 1280
-    const val CONNECT_TIMEOUT_MS = 45_000L
+    // Cold first-run config fetches via kindling/domain-fronting on censored networks can exceed 45s.
+    const val CONNECT_TIMEOUT_MS = 95_000L
+    const val CONFIG_WAIT_TIMEOUT_MS = 45_000L
+    const val CONFIG_POLL_INTERVAL_MS = 1_000L
     const val UPGRADE_SETTLE_MS = 250L
     const val DATA_DIR_NAME = ".lantern"
     const val LOGS_DIR_NAME = "logs"

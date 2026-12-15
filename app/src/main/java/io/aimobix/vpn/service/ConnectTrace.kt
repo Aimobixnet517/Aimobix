@@ -8,19 +8,28 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Lightweight, zero-permission local step-by-step trace recorder for VPN connection attempts.
- * Keeps the last [MAX_LINES] timestamped steps in memory (for the live on-screen glass trace pill)
- * and persists a rolling copy to `filesDir/connect_trace.txt` (capped at [MAX_FILE_BYTES]).
+ * Keeps the last [MAX_LINES] timestamped steps in memory (for the live on-screen glass trace pill),
+ * extracts relevant diagnostic highlights from `.lantern/logs`, and persists a rolling copy to
+ * `filesDir/connect_trace.txt` (capped at [MAX_FILE_BYTES]).
  */
 object ConnectTrace {
 
     private const val MAX_LINES = 36
     private const val MAX_FILE_BYTES = 24 * 1024
     private const val TRACE_FILE_NAME = "connect_trace.txt"
-    private const val LOG_TAIL_LINES = 6
+    private const val LOG_TAIL_LINES = 10
+
+    private val HIGHLIGHT_REGEX = Regex(
+        "config|user-create|new.?user|kindling|fronted|domainfront|smart|dial|dns|timeout|deadline|error|warn|fail|403|404|500|502|503|x509|tls|eof|refused|reset|permission|no config",
+        RegexOption.IGNORE_CASE,
+    )
 
     private val lock = Any()
     private val lines = ArrayDeque<String>(MAX_LINES + 4)
     private val attemptStartMs = AtomicLong(0L)
+
+    @Volatile
+    private var warmUpSummary: String = ""
 
     @Volatile
     private var traceFile: File? = null
@@ -37,6 +46,9 @@ object ConnectTrace {
     private val _attemptStartEpochMs = MutableStateFlow(0L)
     val attemptStartEpochMs: StateFlow<Long> = _attemptStartEpochMs.asStateFlow()
 
+    private val _errorDiagnostics = MutableStateFlow("")
+    val errorDiagnostics: StateFlow<String> = _errorDiagnostics.asStateFlow()
+
     fun attachStorage(filesDir: File, dataDir: File?) {
         traceFile = File(filesDir, TRACE_FILE_NAME)
         if (dataDir != null) {
@@ -44,12 +56,20 @@ object ConnectTrace {
         }
     }
 
+    fun setWarmUpSummary(summary: String) {
+        warmUpSummary = summary.replace('\n', ' ').trim().take(180)
+    }
+
     fun startAttempt(label: String) {
         val now = System.currentTimeMillis()
         attemptStartMs.set(now)
         _attemptStartEpochMs.value = now
+        _errorDiagnostics.value = ""
         synchronized(lock) {
             lines.clear()
+            if (warmUpSummary.isNotBlank()) {
+                appendLocked("prev warmUp: $warmUpSummary", now)
+            }
             appendLocked(label, now)
         }
     }
@@ -65,9 +85,16 @@ object ConnectTrace {
         }
     }
 
+    fun refreshErrorDiagnostics(): String {
+        val highlights = readLanternErrorHighlights(maxLines = 12)
+        _errorDiagnostics.value = highlights
+        return highlights
+    }
+
     fun clear() {
         attemptStartMs.set(0L)
         _attemptStartEpochMs.value = 0L
+        _errorDiagnostics.value = ""
         synchronized(lock) {
             lines.clear()
             _entries.value = emptyList()
@@ -88,10 +115,10 @@ object ConnectTrace {
             snapshot.forEach { sb.appendLine(it) }
         }
         if (includeLanternLogs) {
-            val tail = readLanternLogTail()
-            if (tail.isNotBlank()) {
+            val diag = readLanternErrorHighlights(maxLines = 16)
+            if (diag.isNotBlank()) {
                 sb.appendLine("--- .lantern/logs ---")
-                sb.append(tail)
+                sb.append(diag)
             }
         }
         return sb.toString().trimEnd()
@@ -105,10 +132,31 @@ object ConnectTrace {
                 ?.filter { it.isFile && it.length() > 0L }
                 ?.maxByOrNull { it.lastModified() }
                 ?: return@runCatching ""
-            val all = newest.readLines(Charsets.UTF_8)
-            all.takeLast(maxLines)
-                .map { it.take(220) }
-                .joinToString("\n")
+            newest.readLines(Charsets.UTF_8)
+                .takeLast(maxLines)
+                .joinToString("\n") { it.take(240) }
+        }.getOrDefault("")
+    }
+
+    fun readLanternErrorHighlights(maxLines: Int = 12): String {
+        val dir = lanternLogDir ?: return ""
+        return runCatching {
+            if (!dir.exists() || !dir.isDirectory) return@runCatching ""
+            val files = dir.listFiles()
+                ?.filter { it.isFile && it.length() > 0L }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+            val newest = files.firstOrNull() ?: return@runCatching ""
+            val allLines = newest.readLines(Charsets.UTF_8)
+            val tailWindow = allLines.takeLast(140)
+            val matches = tailWindow.filter { HIGHLIGHT_REGEX.containsMatchIn(it) }
+            val picked = if (matches.isNotEmpty()) {
+                (matches.takeLast((maxLines - 3).coerceAtLeast(4)) + tailWindow.takeLast(3)).distinct()
+            } else {
+                tailWindow.takeLast(maxLines)
+            }
+            val header = "[${newest.name} ${newest.length()}B lines=${allLines.size}]"
+            (listOf(header) + picked.takeLast(maxLines).map { it.take(240) }).joinToString("\n")
         }.getOrDefault("")
     }
 

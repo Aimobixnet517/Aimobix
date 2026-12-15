@@ -106,6 +106,7 @@ class AimobixUnitTest {
     @Test
     fun connectTraceRecordsCapsAndFormatsSteps() {
         ConnectTrace.clear()
+        ConnectTrace.setWarmUpSummary("radiance=ready cachedConfig=false servers=0")
         ConnectTrace.startAttempt("Tap A")
         for (i in 1..45) {
             ConnectTrace.record("step-$i")
@@ -116,7 +117,28 @@ class AimobixUnitTest {
         assertTrue(list.first().contains("ms "))
         assertEquals("step-45", ConnectTrace.lastStep.value)
         assertTrue(ConnectTrace.formattedReport(includeLanternLogs = false).contains("step-45"))
+
+        val tmpRoot = java.nio.file.Files.createTempDirectory("aimobix-trace-test").toFile()
+        try {
+            val logDir = java.io.File(tmpRoot, ".lantern/logs").apply { mkdirs() }
+            java.io.File(logDir, "lantern.log").writeText(
+                listOf(
+                    "INFO startup ok",
+                    "WARN kindling smart dialer timeout host=df.getiantem.org",
+                    "ERROR Failed to create new user status=403",
+                    "INFO heartbeat",
+                ).joinToString("\n")
+            )
+            ConnectTrace.attachStorage(tmpRoot, tmpRoot)
+            val highlights = ConnectTrace.refreshErrorDiagnostics()
+            assertTrue(highlights.contains("lantern.log"))
+            assertTrue(highlights.contains("df.getiantem.org"))
+            assertTrue(highlights.contains("403"))
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
         ConnectTrace.clear()
         assertTrue(ConnectTrace.entries.value.isEmpty())
+        assertEquals("", ConnectTrace.errorDiagnostics.value)
     }
 }

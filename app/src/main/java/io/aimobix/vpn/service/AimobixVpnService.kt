@@ -39,6 +39,7 @@ class AimobixVpnService : VpnService() {
         val desc = describeThrowable(throwable)
         Log.e(TAG, "Uncaught exception in VPN service coroutine: $desc", throwable)
         ConnectTrace.record("Uncaught service error: $desc")
+        ConnectTrace.refreshErrorDiagnostics()
         VpnStateBus.setError(desc)
         runCatching { stopForegroundCompat() }
         runCatching { refreshQuickTile() }
@@ -130,6 +131,7 @@ class AimobixVpnService : VpnService() {
                         val last = ConnectTrace.lastStep.value.ifBlank { "startup" }
                         val msg = "Timed out after ${SpeedConfigProfile.CONNECT_TIMEOUT_MS / 1000}s at: $last"
                         ConnectTrace.record("TIMEOUT: $msg")
+                        ConnectTrace.refreshErrorDiagnostics()
                         VpnStateBus.setError(msg)
                     },
                 ) {
@@ -158,6 +160,7 @@ class AimobixVpnService : VpnService() {
                 val desc = describeThrowable(t)
                 Log.e(TAG, "Failed to start VPN engine ($methodId): $desc", t)
                 ConnectTrace.record("ERROR: $desc")
+                ConnectTrace.refreshErrorDiagnostics()
                 session.publishIfCurrent {
                     VpnStateBus.setError(desc)
                 }
