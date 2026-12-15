@@ -51,7 +51,7 @@ import kotlin.coroutines.suspendCoroutine
  * Android's `VpnService`. Zero UI dependency and defensive JNI exception handling so
  * unexpected OEM/Android edge cases never abort the Go runtime with SIGABRT.
  */
-class LanternPlatformAdapter(
+internal class LanternPlatformAdapter(
     private val vpnService: VpnService,
     private val createBuilder: () -> VpnService.Builder,
     private val socketGuard: SocketGuard,
