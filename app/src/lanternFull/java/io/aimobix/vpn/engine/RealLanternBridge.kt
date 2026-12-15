@@ -96,6 +96,9 @@ private class RealLanternBridge : LanternBridge {
     @Volatile
     private var lastOptsSummary: String = ""
 
+    @Volatile
+    private var currentSmartRouting: Boolean = true
+
     private fun resolveDataDir(context: Context): File {
         val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             context.dataDir
@@ -406,6 +409,7 @@ private class RealLanternBridge : LanternBridge {
                     vpnService = vpnService,
                     createBuilder = createBuilder,
                     socketGuard = socketGuard,
+                    isSmartRoutingEnabled = { currentSmartRouting },
                     onRestartRequested = {
                         ConnectTrace.record("platform.restartService()")
                         runCatching {
@@ -413,6 +417,10 @@ private class RealLanternBridge : LanternBridge {
                                 Mobile.stopVPN()
                             }
                             Mobile.startVPN()
+                            val ok = runCatching { Mobile.isVPNConnected() }.getOrDefault(false)
+                            if (!ok) {
+                                throw IllegalStateException("restartService completed without active tunnel")
+                            }
                         }.onFailure { t ->
                             Log.e(TAG, "restartService failed", t)
                             ConnectTrace.record("restartService failed: ${describeChain(t)}")
@@ -446,6 +454,8 @@ private class RealLanternBridge : LanternBridge {
                     delay(SpeedConfigProfile.UPGRADE_SETTLE_MS)
                 }
 
+                currentSmartRouting = smartRouting
+                applyIranBypassRules(smartRouting)
                 runCatching { Mobile.setSmartRoutingEnabled(smartRouting) }
                 onStatus("Establishing tunnel…")
                 val tVpn = SystemClock.elapsedRealtime()
@@ -514,15 +524,50 @@ private class RealLanternBridge : LanternBridge {
 
     override suspend fun setSmartRouting(enabled: Boolean) {
         withContext(Dispatchers.IO) {
+            currentSmartRouting = enabled
             if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
                 runCatching {
+                    val prevSmart = runCatching { Mobile.isSmartRoutingEnabled() }.getOrDefault(!enabled)
+                    applyIranBypassRules(enabled)
+                    // Radiance's maybeRestartVPN restarts the tunnel automatically when smart_routing flips;
+                    // if it already matched, restart explicitly so split-tunnel & excluded Iranian apps apply now.
                     Mobile.setSmartRoutingEnabled(enabled)
-                    Mobile.sendConfigRequest()
-                    ConnectTrace.record("Applied smartRouting=$enabled live")
+                    if (prevSmart == enabled && runCatching { Mobile.isVPNConnected() }.getOrDefault(false)) {
+                        Mobile.restartVPN()
+                    }
+                    ConnectTrace.record("Applied smartRouting=$enabled live (prev=$prevSmart)")
                 }.onFailure { t ->
                     ConnectTrace.record("setSmartRouting($enabled) err: ${describeChain(t)}")
                 }
             }
+        }
+    }
+
+    private fun applyIranBypassRules(enabled: Boolean) {
+        if (!nativeReady || !runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) return
+        var added = 0
+        var failed = 0
+        runCatching {
+            if (enabled) {
+                runCatching { Mobile.switchSplitTunnelPolicy("exclude") }
+                val existing = runCatching { Mobile.getSplitTunnelItems("domainSuffix") }.getOrNull()
+                val missing = IranBypassProfile.missingSuffixes(existing)
+                for (suffix in missing) {
+                    runCatching {
+                        Mobile.addSplitTunnelItem("domainSuffix", suffix)
+                        added++
+                    }.onFailure {
+                        failed++
+                    }
+                }
+            }
+            Mobile.setSplitTunnelingEnabled(enabled)
+            val splitOn = runCatching { Mobile.isSplitTunnelingEnabled() }.getOrDefault(false)
+            ConnectTrace.record(
+                "IranBypass(enabled=$enabled split=$splitOn added=$added failed=$failed total=${IranBypassProfile.DOMAIN_SUFFIXES.size})"
+            )
+        }.onFailure { t ->
+            ConnectTrace.record("IranBypass err: ${describeChain(t)}")
         }
     }
 

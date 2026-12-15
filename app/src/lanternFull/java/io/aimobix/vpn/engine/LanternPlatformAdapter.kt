@@ -56,6 +56,7 @@ internal class LanternPlatformAdapter(
     private val vpnService: VpnService,
     private val createBuilder: () -> VpnService.Builder,
     private val socketGuard: SocketGuard,
+    private val isSmartRoutingEnabled: () -> Boolean,
     private val onRestartRequested: () -> Unit,
     private val onClosedByCore: () -> Unit,
 ) : PlatformInterface {
@@ -213,9 +214,20 @@ internal class LanternPlatformAdapter(
                 }
             }
         }
+        val smartOn = isSmartRoutingEnabled()
+        var excludedApps = 0
+        if (smartOn) {
+            for (pkg in IranBypassProfile.BYPASS_PACKAGES) {
+                runCatching {
+                    builder.addDisallowedApplication(pkg)
+                    excludedApps++
+                }
+            }
+        }
         ConnectTrace.record(
             "openTun(reqMtu=$rawMtu mtu=$mtu v4=${v4Addrs.size} v6=${v6Addrs.size} " +
-                "dns=${dnsServers.joinToString(",")} r4=$r4Count r6=$r6Count e4=$e4Count e6=$e6Count)"
+                "dns=${dnsServers.joinToString(",")} r4=$r4Count r6=$r6Count e4=$e4Count e6=$e6Count " +
+                "smart=$smartOn irApps=$excludedApps)"
         )
 
         // Match official getlantern/lantern: do NOT exclude our own package from the tunnel,

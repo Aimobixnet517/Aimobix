@@ -1,6 +1,7 @@
 package io.aimobix.vpn
 
 import io.aimobix.vpn.engine.EngineStartGate
+import io.aimobix.vpn.engine.IranBypassProfile
 import io.aimobix.vpn.engine.LanternEngine
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.SpeedConfigProfile
@@ -163,5 +164,37 @@ class AimobixUnitTest {
         ConnectTrace.clear()
         assertTrue(ConnectTrace.entries.value.isEmpty())
         assertEquals("", ConnectTrace.errorDiagnostics.value)
+    }
+
+    @Test
+    fun iranBypassProfile_usesValidCanonicalDomainRulesAndUniquePackages() {
+        val suffixes = IranBypassProfile.DOMAIN_SUFFIXES
+        assertTrue(suffixes.contains("*.ir"))
+        assertTrue(suffixes.contains("digikala.com"))
+        assertTrue(suffixes.contains("aparat.com"))
+        assertTrue(suffixes.contains("blubank.com"))
+        assertEquals(suffixes.size, suffixes.toSet().size)
+        for (s in suffixes) {
+            assertFalse("Leading dot rejected by Lantern core: $s", s.startsWith("."))
+            assertFalse("Whitespace not allowed: $s", s.contains(' '))
+            if (s.startsWith("*.")) {
+                assertEquals("*.ir", s)
+            }
+        }
+        assertEquals(".ir", IranBypassProfile.canonicalSuffix("*.ir"))
+        assertEquals("digikala.com", IranBypassProfile.canonicalSuffix("digikala.com"))
+
+        val missing = IranBypassProfile.missingSuffixes("""[".ir","digikala.com"]""")
+        assertFalse(missing.contains("*.ir"))
+        assertFalse(missing.contains("digikala.com"))
+        assertTrue(missing.contains("aparat.com"))
+        assertEquals(suffixes.size - 2, missing.size)
+
+        val pkgs = IranBypassProfile.BYPASS_PACKAGES
+        assertEquals(pkgs.size, pkgs.toSet().size)
+        assertFalse(pkgs.contains("io.aimobix.vpn"))
+        assertTrue(pkgs.contains("cab.snapp.passenger"))
+        assertTrue(pkgs.contains("com.digikala"))
+        assertTrue(pkgs.contains("ir.divar"))
     }
 }
