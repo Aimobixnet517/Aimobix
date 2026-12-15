@@ -45,16 +45,11 @@ jobs:
           HAS_ALIAS: ${{ secrets.AIMOBIX_KEY_ALIAS != '' }}
           HAS_KEY_PWD: ${{ secrets.AIMOBIX_KEY_PASSWORD != '' }}
         run: |
-          echo "AIMOBIX_KEYSTORE_BASE64 set: ${HAS_KS}"
-          echo "AIMOBIX_KEYSTORE_PASSWORD set: ${HAS_KS_PWD}"
-          echo "AIMOBIX_KEY_ALIAS set: ${HAS_ALIAS}"
-          echo "AIMOBIX_KEY_PASSWORD set: ${HAS_KEY_PWD}"
+          echo "::notice title=Signing Secrets::AIMOBIX_KEYSTORE_BASE64=${HAS_KS}, AIMOBIX_KEYSTORE_PASSWORD=${HAS_KS_PWD}, AIMOBIX_KEY_ALIAS=${HAS_ALIAS}, AIMOBIX_KEY_PASSWORD=${HAS_KEY_PWD}"
           if [[ "${HAS_KS}" == "true" && "${HAS_KS_PWD}" == "true" && "${HAS_ALIAS}" == "true" && "${HAS_KEY_PWD}" == "true" ]]; then
             echo "configured=true" >> "${GITHUB_OUTPUT}"
-            echo "SIGNING_STATUS=configured"
           else
             echo "configured=false" >> "${GITHUB_OUTPUT}"
-            echo "SIGNING_STATUS=missing"
           fi
 
       - name: Set up JDK 21
@@ -68,18 +63,28 @@ jobs:
         with:
           packages: "platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358"
 
+      - name: Restore cached liblantern.aar
+        id: lantern-cache
+        uses: actions/cache@v4
+        with:
+          path: app/libs/liblantern.aar
+          key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'scripts/build-lantern-aar.sh') }}
+
       - name: Set up Go
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_lantern_aar }}
+        if: ${{ steps.lantern-cache.outputs.cache-hit != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_lantern_aar) }}
         uses: actions/setup-go@v5
         with:
           go-version: "1.26.x"
           cache: false
 
       - name: Build liblantern.aar from getlantern/lantern
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_lantern_aar }}
+        if: ${{ steps.lantern-cache.outputs.cache-hit != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_lantern_aar) }}
         run: |
           chmod +x scripts/build-lantern-aar.sh
           ./scripts/build-lantern-aar.sh
+
+      - name: Verify liblantern.aar
+        run: ls -lh app/libs/
 
       - name: Decode persistent release keystore (if configured)
         if: ${{ steps.signing.outputs.configured == 'true' }}
@@ -104,7 +109,28 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       - name: Run unit tests & build Aimobix v1.0.0-draft APKs
-        run: gradle --no-daemon testDebugUnitTest assembleDebug assembleRelease
+        run: |
+          set -o pipefail
+          if ! gradle --no-daemon --stacktrace testDebugUnitTest assembleDebug assembleRelease 2>&1 | tee /tmp/gradle.log; then
+            python3 - <<'PY'
+          import re
+          text = open("/tmp/gradle.log", encoding="utf-8", errors="replace").read()
+          lines = text.splitlines()
+          picked = [l for l in lines if any(k in l for k in ["e: ", "ERROR:", "FAILURE:", "What went wrong", "* Try:", "Unresolved reference", "overrides nothing", "is not abstract", "Execution failed", "Could not resolve", "Caused by:", "cannot find symbol", "Manifest merger"])]
+          # Also include context right after "What went wrong"
+          out = []
+          for i, l in enumerate(lines):
+              if "What went wrong:" in l:
+                  out.extend(lines[i:i+6])
+          merged = list(dict.fromkeys(picked + out))[:25]
+          if not merged:
+              merged = lines[-20:]
+          for msg in merged:
+              safe = msg.replace("%", "%25").replace("\r", "").replace("\n", " ")[:350]
+              print(f"::error title=Gradle::{safe}")
+          PY
+            exit 1
+          fi
 
       - name: Collect APKs & SHA-256 checksums
         run: |
@@ -113,7 +139,7 @@ jobs:
           cp app/build/outputs/apk/release/*.apk dist-apks/ || true
           cp engine/lantern-manifest.json dist-apks/
           (cd dist-apks && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
-          echo "=== Signing Configured: ${{ steps.signing.outputs.configured }} ==="
+          echo "::notice title=Build Output::signed=${{ steps.signing.outputs.configured }} | $(ls -1 dist-apks/*.apk | tr '\n' ' ')"
           cat dist-apks/SHA256SUMS.txt
 
       - name: Upload Aimobix v1.0.0-draft build artifacts
