@@ -90,6 +90,9 @@ private class RealLanternBridge : LanternBridge {
     @Volatile
     private var lastConfigNudgeMs: Long = 0L
 
+    @Volatile
+    private var permanentConfigError: String? = null
+
     private fun resolveDataDir(context: Context): File {
         val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             context.dataDir
@@ -171,12 +174,13 @@ private class RealLanternBridge : LanternBridge {
             @Suppress("DEPRECATION")
             context.resources.configuration.locale ?: Locale.getDefault()
         }
+        val engineVersion = SpeedConfigProfile.resolveEngineClientVersion(BuildConfig.LANTERN_CORE_VERSION)
         return Opts().apply {
             this.dataDir = dataDir.absolutePath
             this.logDir = logDir.absolutePath
             this.logLevel = logLevel
             this.deviceid = deviceId
-            this.appVersion = BuildConfig.VERSION_NAME
+            this.appVersion = engineVersion
             this.locale = "${localeObj.language}_${localeObj.country}"
             this.timeZone = TimeZone.getDefault().id
             this.env = "prod"
@@ -193,10 +197,12 @@ private class RealLanternBridge : LanternBridge {
         ConnectTrace.record("Mobile.isRadianceConnected() -> $alreadyReady")
         if (alreadyReady) return
 
+        val optsForIpc = buildOpts(context, platformDelegate)
+        ConnectTrace.record("opts.appVersion=${optsForIpc.appVersion} env=${optsForIpc.env}")
         onStatus?.invoke("Starting IPC server…")
         val tIpc = SystemClock.elapsedRealtime()
         ConnectTrace.record("Mobile.startIPCServer…")
-        Mobile.startIPCServer(platformDelegate, buildOpts(context, platformDelegate))
+        Mobile.startIPCServer(platformDelegate, optsForIpc)
         ConnectTrace.record("Mobile.startIPCServer OK (${SystemClock.elapsedRealtime() - tIpc}ms)")
 
         onStatus?.invoke("Initializing Radiance…")
@@ -256,10 +262,18 @@ private class RealLanternBridge : LanternBridge {
             runCatching {
                 if (nativeReady && Mobile.isRadianceConnected()) {
                     Mobile.sendConfigRequest()
+                    permanentConfigError = null
                     ConnectTrace.record("SendConfigRequest finished")
                 }
             }.onFailure { t ->
-                ConnectTrace.record("SendConfigRequest err: ${describeChain(t)}")
+                val msg = describeChain(t)
+                ConnectTrace.record("SendConfigRequest err: $msg")
+                if (msg.contains("bad client factors", ignoreCase = true) ||
+                    msg.contains("status code: 400", ignoreCase = true) ||
+                    msg.contains("too old", ignoreCase = true)
+                ) {
+                    permanentConfigError = msg
+                }
             }
         }
     }
@@ -268,6 +282,7 @@ private class RealLanternBridge : LanternBridge {
         context: Context,
         onStatus: (String) -> Unit,
     ) {
+        permanentConfigError = null
         if (hasUsableConfig(context)) {
             ConnectTrace.record("Config ready (cached=${hasCachedConfigFile(context)}, servers=${serverCount()})")
             return
@@ -286,6 +301,10 @@ private class RealLanternBridge : LanternBridge {
                 val waited = SystemClock.elapsedRealtime() - startMs
                 ConnectTrace.record("Config arrived after ${waited}ms (servers=${serverCount()})")
                 return
+            }
+            permanentConfigError?.let { fatal ->
+                ConnectTrace.refreshErrorDiagnostics()
+                throw IllegalStateException(fatal)
             }
             val elapsed = SystemClock.elapsedRealtime() - startMs
             if (elapsed - lastLogBeat >= 8_000L) {

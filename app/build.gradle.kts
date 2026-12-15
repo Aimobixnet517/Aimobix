@@ -12,6 +12,21 @@ plugins {
 val lanternAarFile = file("libs/liblantern.aar")
 val hasLanternAar = lanternAarFile.exists()
 
+// Derive the bundled Lantern engine version from engine/lantern-manifest.json so Radiance
+// reports the real upstream engine version (never Aimobix's 1.0.0-draft app tag, which /config-new rejects with HTTP 400).
+val lanternManifestText = rootProject.file("engine/lantern-manifest.json")
+    .takeIf { it.exists() }
+    ?.readText(Charsets.UTF_8)
+    .orEmpty()
+val lanternCoreVersion = Regex("\"upstreamReleaseTag\"\\s*:\\s*\"([^\"]+)\"")
+    .find(lanternManifestText)
+    ?.groupValues
+    ?.getOrNull(1)
+    ?.trim()
+    ?.removePrefix("v")
+    ?.takeIf { it.isNotBlank() }
+    ?: "11.0.0"
+
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) {
@@ -51,6 +66,7 @@ android {
 
         buildConfigField("boolean", "IS_DRAFT", "true")
         buildConfigField("boolean", "LANTERN_CORE_BUNDLED", hasLanternAar.toString())
+        buildConfigField("String", "LANTERN_CORE_VERSION", "\"$lanternCoreVersion\"")
         buildConfigField("String", "ENGINE_CHANNEL", "\"draft\"")
         buildConfigField(
             "String",

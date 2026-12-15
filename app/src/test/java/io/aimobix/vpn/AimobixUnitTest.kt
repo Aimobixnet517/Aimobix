@@ -66,6 +66,10 @@ class AimobixUnitTest {
         assertFalse(SpeedConfigProfile.needsUpgradeReset(1000L, 1000L, Long.MIN_VALUE))
         assertTrue(SpeedConfigProfile.needsUpgradeReset(1000L, 2000L, 1000L))
         assertFalse(SpeedConfigProfile.needsUpgradeReset(1000L, 2000L, 2000L))
+        assertEquals("11.0.1-beta.4", SpeedConfigProfile.resolveEngineClientVersion("v11.0.1-beta.4"))
+        assertEquals("11.0.0", SpeedConfigProfile.resolveEngineClientVersion("11.0.0"))
+        assertEquals("11.0.0", SpeedConfigProfile.resolveEngineClientVersion(""))
+        assertEquals("11.0.0", SpeedConfigProfile.resolveEngineClientVersion("invalid"))
     }
 
     @Test

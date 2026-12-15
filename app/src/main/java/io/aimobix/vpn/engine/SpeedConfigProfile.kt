@@ -13,6 +13,7 @@ package io.aimobix.vpn.engine
 object SpeedConfigProfile {
     const val OPTIMAL_LOCAL_MTU = 1500
     const val MIN_VALID_MTU = 1280
+    const val DEFAULT_ENGINE_CLIENT_VERSION = "11.0.0"
     // Cold first-run config fetches via kindling/domain-fronting on censored networks can exceed 45s.
     const val CONNECT_TIMEOUT_MS = 95_000L
     const val CONFIG_WAIT_TIMEOUT_MS = 45_000L
@@ -61,5 +62,16 @@ object SpeedConfigProfile {
     ): Boolean {
         if (lastUpdateTime <= firstInstallTime) return false
         return lastUpdateTime != storedLastResetTime
+    }
+
+    /**
+     * Normalizes the bundled Lantern core release tag (e.g. "v11.0.1-beta.4" -> "11.0.1-beta.4")
+     * for Radiance's `opts.appVersion` / `X-Lantern-App-Version`.
+     * Rejects empty or non-semver strings so `/v1/config-new` never rejects client factors.
+     */
+    fun resolveEngineClientVersion(rawTag: String?): String {
+        val cleaned = rawTag?.trim()?.removePrefix("v")?.removePrefix("V").orEmpty()
+        val semverMatch = Regex("^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$").matches(cleaned)
+        return if (semverMatch) cleaned else DEFAULT_ENGINE_CLIENT_VERSION
     }
 }
