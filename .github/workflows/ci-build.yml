@@ -65,7 +65,7 @@ jobs:
 
       - name: Restore cached liblantern.aar
         id: lantern-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: app/libs/liblantern.aar
           key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'scripts/build-lantern-aar.sh') }}
@@ -78,10 +78,18 @@ jobs:
           cache: false
 
       - name: Build liblantern.aar from getlantern/lantern
+        id: build-aar
         if: ${{ steps.lantern-cache.outputs.cache-hit != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_lantern_aar) }}
         run: |
           chmod +x scripts/build-lantern-aar.sh
           ./scripts/build-lantern-aar.sh
+
+      - name: Save liblantern.aar to cache
+        if: ${{ steps.lantern-cache.outputs.cache-hit != 'true' && steps.build-aar.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: app/libs/liblantern.aar
+          key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'scripts/build-lantern-aar.sh') }}
 
       - name: Verify liblantern.aar
         run: ls -lh app/libs/
@@ -111,20 +119,20 @@ jobs:
       - name: Run unit tests & build Aimobix v1.0.0-draft APKs
         run: |
           set -o pipefail
+          M_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 10 https://repo.maven.apache.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0.pom || echo "ERR")
+          G_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 10 https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/annotations/13.0/annotations-13.0.pom || echo "ERR")
+          echo "::notice title=Maven Probe::repo.maven.apache.org=${M_CODE}, google-mirror=${G_CODE}"
           if ! gradle --no-daemon --stacktrace testDebugUnitTest assembleDebug assembleRelease 2>&1 | tee /tmp/gradle.log; then
             python3 - <<'PY'
           import re
           text = open("/tmp/gradle.log", encoding="utf-8", errors="replace").read()
           lines = text.splitlines()
-          picked = [l for l in lines if any(k in l for k in ["e: ", "ERROR:", "FAILURE:", "What went wrong", "* Try:", "Unresolved reference", "overrides nothing", "is not abstract", "Execution failed", "Could not resolve", "Caused by:", "cannot find symbol", "Manifest merger"])]
-          # Also include context right after "What went wrong"
-          out = []
-          for i, l in enumerate(lines):
-              if "What went wrong:" in l:
-                  out.extend(lines[i:i+6])
-          merged = list(dict.fromkeys(picked + out))[:25]
+          picked = [l for l in lines if any(k in l for k in ["Caused by:", "Received status code", "Read timed out", "ConnectException", "UnknownHostException", "Unresolved reference", "overrides nothing", "is not abstract", "e: ", "Execution failed", "Manifest merger", "Could not get resource"])]
+          if not picked:
+              picked = [l for l in lines if any(k in l for k in ["Could not resolve", "ERROR:", "FAILURE:"])]
+          merged = list(dict.fromkeys(picked))[:10]
           if not merged:
-              merged = lines[-20:]
+              merged = lines[-10:]
           for msg in merged:
               safe = msg.replace("%", "%25").replace("\r", "").replace("\n", " ")[:350]
               print(f"::error title=Gradle::{safe}")
