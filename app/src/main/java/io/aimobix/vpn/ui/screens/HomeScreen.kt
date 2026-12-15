@@ -9,7 +9,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,12 +16,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -37,14 +38,16 @@ import io.aimobix.vpn.model.IpInfo
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.model.VpnRuntimeState
 import io.aimobix.vpn.ui.components.ConnectButton
+import io.aimobix.vpn.ui.components.glassSurface
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
 
 /**
- * Minimal Aimobix Home screen:
- * - Animated pure-vector "A" connect button dead-center.
- * - Directly beneath it: ONLY the bare public IP text (no icon, no pill, no shape, no label).
- *   Tapping the IP refreshes it immediately; VPN connect/disconnect also refreshes it automatically.
+ * Glassmorphic Aimobix Home screen:
+ * - Frosted glass top bar with brand wordmark & active method selector pill.
+ * - Pure animated letter "A" connect button positioned higher up on screen to leave
+ *   generous clean space underneath for future features.
+ * - Directly beneath "A": ONLY the bare public IP text (zero icon, zero pill, zero border, zero label).
  */
 @Composable
 fun HomeScreen(
@@ -68,7 +71,7 @@ fun HomeScreen(
             isConnected -> AimobixColors.ConnectedGreen
             else -> AimobixColors.TextPrimary
         },
-        animationSpec = tween(320),
+        animationSpec = tween(280),
         label = "bareIpColor",
     )
 
@@ -78,31 +81,42 @@ fun HomeScreen(
         else -> "—"
     }
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Minimal top header: Aimobix wordmark + active method label
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Translucent frosted glass header bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .padding(top = 14.dp),
+                .glassSurface(
+                    shape = RoundedCornerShape(22.dp),
+                    topAlpha = 0.11f,
+                    bottomAlpha = 0.04f,
+                    borderTopAlpha = 0.24f,
+                    borderBottomAlpha = 0.07f,
+                    accentTint = AimobixColors.AmberMid,
+                    tintAlpha = 0.44f,
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
                 Text(
                     text = copy.appName,
-                    fontSize = 22.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.6.sp,
                     color = AimobixColors.TextPrimary,
                 )
                 Text(
                     text = copy.draftBadge,
-                    fontSize = 10.sp,
+                    fontSize = 9.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 1.sp,
                     color = AimobixColors.AmberMid,
@@ -111,73 +125,90 @@ fun HomeScreen(
 
             Text(
                 text = if (language == AppLanguage.FA) activeMethod.nameFa else activeMethod.nameEn,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = AimobixColors.TextSecondary,
+                color = AimobixColors.TextPrimary,
                 modifier = Modifier
+                    .glassSurface(
+                        shape = RoundedCornerShape(percent = 50),
+                        topAlpha = 0.14f,
+                        bottomAlpha = 0.06f,
+                        borderTopAlpha = 0.28f,
+                        borderBottomAlpha = 0.10f,
+                        accentTint = AimobixColors.AmberGold,
+                        tintAlpha = 0.35f,
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = onOpenMethods,
                     )
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }
 
-        // Surface real connection errors discreetly above the center button (never crashes app).
+        // Discreet error banner only if a real connection error occurs
         if (isError && !vpnState.errorMessage.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = vpnState.errorMessage,
                 fontSize = 11.sp,
-                color = AimobixColors.ErrorRed.copy(alpha = 0.92f),
+                color = AimobixColors.ErrorRed,
                 textAlign = TextAlign.Center,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 74.dp, start = 8.dp, end = 8.dp),
+                    .fillMaxWidth()
+                    .glassSurface(
+                        shape = RoundedCornerShape(16.dp),
+                        topAlpha = 0.10f,
+                        bottomAlpha = 0.04f,
+                        borderTopAlpha = 0.35f,
+                        accentTint = AimobixColors.ErrorRed,
+                        tintColor = Color(0xFF280808),
+                        tintAlpha = 0.55f,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
 
-        // Dead-center connect button + ONLY bare IP text directly underneath
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(bottom = 36.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            ConnectButton(
-                phase = vpnState.phase,
-                onClick = onConnectToggle,
+        // Raised placement: ~28% space above, ~72% open glass space below for future additions
+        Spacer(modifier = Modifier.weight(0.28f))
+
+        ConnectButton(
+            phase = vpnState.phase,
+            onClick = onConnectToggle,
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // ONLY bare public IP text directly beneath the letter A
+        AnimatedContent(
+            targetState = bareIpText,
+            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+            label = "bareIpAnim",
+        ) { displayIp ->
+            Text(
+                text = displayIp,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Medium,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 0.8.sp,
+                color = ipColor,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRefreshIp()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
             )
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            AnimatedContent(
-                targetState = bareIpText,
-                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
-                label = "bareIpAnim",
-            ) { displayIp ->
-                Text(
-                    text = displayIp,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 0.8.sp,
-                    color = ipColor,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onRefreshIp()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
         }
+
+        // Reserved clean lower glass space for future controls/widgets
+        Spacer(modifier = Modifier.weight(0.72f))
     }
 }

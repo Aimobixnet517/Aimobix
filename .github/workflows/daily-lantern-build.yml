@@ -84,26 +84,24 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Build Aimobix v1.0.0 release APKs (per-ABI)
+      - name: Build single universal Aimobix v1.0.0 release APK
         run: gradle --no-daemon assembleRelease
 
       - name: Prepare release assets & SHA-256 checksums
         run: |
           mkdir -p release-out
-          cp app/build/outputs/apk/release/*.apk release-out/
+          SRC_APK=$(ls -1 app/build/outputs/apk/release/*.apk | head -n 1)
+          cp "${SRC_APK}" release-out/Aimobix-v1.0.0-draft.apk
           cp engine/lantern-manifest.json release-out/
           if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
             APKSIGNER="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0/apksigner"
-            : > release-out/SIGNATURE_INFO.txt
-            for apk in release-out/*.apk; do
-              VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs "${apk}")
-              V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
-              V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
-              CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
-              printf '%s: %s | %s | %s\n' "$(basename "${apk}")" "${V2}" "${V3}" "${CERT_SHA}" >> release-out/SIGNATURE_INFO.txt
-            done
+            VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs release-out/Aimobix-v1.0.0-draft.apk)
+            V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
+            V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
+            CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
+            printf 'Aimobix-v1.0.0-draft.apk: %s | %s | %s\n' "${V2}" "${V3}" "${CERT_SHA}" > release-out/SIGNATURE_INFO.txt
           fi
-          (cd release-out && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
+          (cd release-out && sha256sum Aimobix-v1.0.0-draft.apk lantern-manifest.json > SHA256SUMS.txt)
           cat release-out/SHA256SUMS.txt
 
       - name: Commit updated engine manifest (if changed)

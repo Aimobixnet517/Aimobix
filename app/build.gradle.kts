@@ -62,21 +62,16 @@ android {
             "RELEASES_URL",
             "\"https://github.com/Aimobixnet517/Aimobix/releases\""
         )
+
+        ndk {
+            // Single universal APK covering modern 64-bit and older 32-bit Android phones.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     androidResources {
-        // Strip unused translations from AndroidX/Material/Compose to keep APKs lean.
+        // Strip unused translations from AndroidX/Material/Compose to keep APK lean.
         localeFilters += listOf("en", "fa")
-    }
-
-    // Build sleek per-ABI APKs instead of one fat universal APK (~50% smaller download per device).
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = false
-        }
     }
 
     sourceSets {

@@ -26,7 +26,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -48,14 +47,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Pure-vector entry splash animation:
- * 1. Expanding ambient ember waves
- * 2. Exact stroke draw-on tracing both outer & inner Aimobix A contours
- * 3. Luminous gradient fill bloom + scale bounce
- * 4. Crisp wordmark & draft tag reveal, then silky fade into Home
- *
- * Explicitly consumes all pointer events so tapping during the intro can never
- * pass through to the Connect button underneath. Zero profile/raster image is used.
+ * Pure-vector splash intro optimized for low-end devices:
+ * - Zero Path / PathMeasure / Brush allocations per frame.
+ * - Absorbs all taps so nothing underneath triggers during launch; tapping skips immediately.
  */
 @Composable
 fun SplashOverlay(
@@ -65,11 +59,30 @@ fun SplashOverlay(
     val scope = rememberCoroutineScope()
     val drawProgress = remember { Animatable(0f) }
     val fillAlpha = remember { Animatable(0f) }
-    val logoScale = remember { Animatable(0.76f) }
+    val logoScale = remember { Animatable(0.80f) }
     val waveProgress = remember { Animatable(0f) }
     val textAlpha = remember { Animatable(0f) }
     val exitAlpha = remember { Animatable(1f) }
     var isExiting by remember { mutableStateOf(false) }
+
+    // Precomputed once for zero GC pressure during launch animation
+    val outerMeasure = remember {
+        PathMeasure().apply { setPath(AimobixLogoVector.unitOuterPath, true) }
+    }
+    val innerMeasure = remember {
+        PathMeasure().apply { setPath(AimobixLogoVector.unitInnerPath, true) }
+    }
+    val segOuter = remember { Path() }
+    val segInner = remember { Path() }
+    val backdropBrush = remember {
+        Brush.radialGradient(
+            colors = listOf(
+                Color(0xFF1F0C02),
+                AimobixColors.Obsidian,
+                Color(0xFF000000),
+            )
+        )
+    }
 
     fun finishGracefully(fast: Boolean) {
         if (isExiting) return
@@ -78,7 +91,7 @@ fun SplashOverlay(
             runCatching {
                 exitAlpha.animateTo(
                     0f,
-                    animationSpec = tween(if (fast) 180 else 360, easing = FastOutSlowInEasing),
+                    animationSpec = tween(if (fast) 150 else 320, easing = FastOutSlowInEasing),
                 )
             }
             onFinished()
@@ -88,24 +101,21 @@ fun SplashOverlay(
     LaunchedEffect(Unit) {
         try {
             launch {
-                waveProgress.animateTo(1f, animationSpec = tween(1450, easing = LinearOutSlowInEasing))
+                waveProgress.animateTo(1f, animationSpec = tween(1250, easing = LinearOutSlowInEasing))
             }
-            drawProgress.animateTo(1f, animationSpec = tween(820, easing = FastOutSlowInEasing))
+            drawProgress.animateTo(1f, animationSpec = tween(680, easing = FastOutSlowInEasing))
             launch {
-                fillAlpha.animateTo(1f, animationSpec = tween(480, easing = FastOutSlowInEasing))
+                fillAlpha.animateTo(1f, animationSpec = tween(380, easing = FastOutSlowInEasing))
             }
             launch {
                 logoScale.animateTo(
                     1f,
-                    animationSpec = spring(
-                        dampingRatio = 0.56f,
-                        stiffness = Spring.StiffnessLow,
-                    ),
+                    animationSpec = spring(dampingRatio = 0.58f, stiffness = Spring.StiffnessMediumLow),
                 )
             }
-            delay(220)
-            textAlpha.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
-            delay(560)
+            delay(160)
+            textAlpha.animateTo(1f, animationSpec = tween(340, easing = FastOutSlowInEasing))
+            delay(420)
             finishGracefully(fast = false)
         } catch (ce: CancellationException) {
             throw ce
@@ -118,20 +128,9 @@ fun SplashOverlay(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { alpha = exitAlpha.value }
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF1F0C02),
-                        AimobixColors.Obsidian,
-                        Color(0xFF000000),
-                    ),
-                )
-            )
-            // Absorb all taps so nothing underneath (like ConnectButton) is triggered during splash.
+            .background(backdropBrush)
             .pointerInput(Unit) {
-                detectTapGestures {
-                    finishGracefully(fast = true)
-                }
+                detectTapGestures { finishGracefully(fast = true) }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -141,67 +140,50 @@ fun SplashOverlay(
         ) {
             Canvas(
                 modifier = Modifier
-                    .size(190.dp)
+                    .size(178.dp)
                     .graphicsLayer {
-                        val s = logoScale.value + (1f - exitAlpha.value) * 0.14f
+                        val s = logoScale.value + (1f - exitAlpha.value) * 0.12f
                         scaleX = s
                         scaleY = s
                     }
             ) {
                 val minDim = size.minDimension
                 val scale = minDim / 100f
-                val center = Offset(size.width / 2f, size.height / 2f)
-
                 val wp = waveProgress.value
-                listOf(0f, 0.25f).forEach { delayOffset ->
-                    val local = ((wp - delayOffset) / (1f - delayOffset)).coerceIn(0f, 1f)
-                    if (local > 0f && local < 1f) {
-                        drawCircle(
-                            color = AimobixColors.FlameOrange.copy(alpha = (1f - local) * 0.35f),
-                            radius = (minDim * 0.24f) + local * minDim * 0.55f,
-                            center = center,
-                            style = Stroke(width = 2.dp.toPx() * (1f - local * 0.6f)),
-                        )
-                    }
-                }
 
-                val outerPath = AimobixLogoVector.buildOuterPath(scale)
-                val innerPath = AimobixLogoVector.buildInnerPath(scale)
-                val outerMeasure = PathMeasure().apply { setPath(outerPath, true) }
-                val innerMeasure = PathMeasure().apply { setPath(innerPath, true) }
-                val segOuter = Path()
-                val segInner = Path()
-                outerMeasure.getSegment(0f, outerMeasure.length * drawProgress.value, segOuter, true)
-                innerMeasure.getSegment(0f, innerMeasure.length * drawProgress.value, segInner, true)
+                if (wp > 0.01f && wp < 0.99f) {
+                    drawCircle(
+                        color = AimobixColors.FlameOrange.copy(alpha = (1f - wp) * 0.30f),
+                        radius = (minDim * 0.24f) + wp * minDim * 0.52f,
+                        center = center,
+                        style = Stroke(width = 2.dp.toPx() * (1f - wp * 0.5f)),
+                    )
+                }
 
                 val strokeFade = (1f - fillAlpha.value * 0.72f).coerceIn(0f, 1f)
                 if (strokeFade > 0.02f) {
-                    val brush = AimobixLogoVector.logoBrush(scale)
+                    segOuter.reset()
+                    segInner.reset()
+                    outerMeasure.getSegment(0f, outerMeasure.length * drawProgress.value, segOuter, true)
+                    innerMeasure.getSegment(0f, innerMeasure.length * drawProgress.value, segInner, true)
                     withTransform({
                         translate(
                             left = (size.width - minDim) / 2f,
                             top = (size.height - minDim) / 2f,
                         )
+                        scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
                     }) {
                         drawPath(
                             path = segOuter,
-                            brush = brush,
+                            brush = AimobixLogoVector.unitBaseBrush,
                             alpha = strokeFade,
-                            style = Stroke(
-                                width = 2.6f * scale,
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                            ),
+                            style = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )
                         drawPath(
                             path = segInner,
-                            brush = brush,
+                            brush = AimobixLogoVector.unitBaseBrush,
                             alpha = strokeFade,
-                            style = Stroke(
-                                width = 2.0f * scale,
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                            ),
+                            style = Stroke(width = 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )
                     }
                 }
@@ -209,40 +191,38 @@ fun SplashOverlay(
                 if (fillAlpha.value > 0.01f) {
                     drawAimobixMark(
                         fillAlpha = fillAlpha.value,
-                        glowIntensity = 0.85f * fillAlpha.value,
+                        glowIntensity = 0.72f * fillAlpha.value,
                         drawRim = true,
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             Text(
                 text = "Aimobix",
-                fontSize = 30.sp,
+                fontSize = 28.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = 2.5.sp,
+                letterSpacing = 2.4.sp,
                 color = AimobixColors.TextPrimary,
-                modifier = Modifier
-                    .alpha(textAlpha.value)
-                    .graphicsLayer {
-                        translationY = (1f - textAlpha.value) * 18f
-                    },
+                modifier = Modifier.graphicsLayer {
+                    alpha = textAlpha.value
+                    translationY = (1f - textAlpha.value) * 16f
+                },
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
                 text = draftBadge,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.6.sp,
+                letterSpacing = 1.5.sp,
                 color = AimobixColors.AmberMid.copy(alpha = 0.88f),
-                modifier = Modifier
-                    .alpha(textAlpha.value * 0.9f)
-                    .graphicsLayer {
-                        translationY = (1f - textAlpha.value) * 12f
-                    },
+                modifier = Modifier.graphicsLayer {
+                    alpha = textAlpha.value * 0.9f
+                    translationY = (1f - textAlpha.value) * 10f
+                },
             )
         }
     }

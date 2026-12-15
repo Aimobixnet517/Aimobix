@@ -21,7 +21,7 @@ on:
         default: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   android-build:
@@ -92,8 +92,34 @@ jobs:
           path: app/libs/liblantern.aar
           key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'scripts/build-lantern-aar.sh') }}
 
-      - name: Verify liblantern.aar
-        run: ls -lh app/libs/
+      - name: Inspect liblantern.aar native dependencies & symbols
+        run: |
+          ls -lh app/libs/
+          LLVM_READELF="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/ndk" -name llvm-readelf -type f 2>/dev/null | head -n 1 || true)"
+          LLVM_NM="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/ndk" -name llvm-nm -type f 2>/dev/null | head -n 1 || true)"
+          TMP=$(mktemp -d)
+          python3 -c "import zipfile; zipfile.ZipFile('app/libs/liblantern.aar').extractall('${TMP}')"
+          for so in $(find "${TMP}/jni" -name "libgojni.so" | sort); do
+            ABI=$(basename "$(dirname "${so}")")
+            NEEDED=""
+            LOAD=""
+            SYMS=""
+            if [[ -n "${LLVM_READELF}" ]]; then
+              NEEDED=$("${LLVM_READELF}" -d "${so}" | awk '/NEEDED/{print $NF}' | tr -d '[]' | paste -sd ',' -)
+              LOAD=$("${LLVM_READELF}" -lW "${so}" | awk '/LOAD/{print $NF}' | sort -u | paste -sd ',' -)
+            fi
+            if [[ -n "${LLVM_NM}" ]]; then
+              HAS_INIT=$("${LLVM_NM}" -D "${so}" 2>/dev/null | grep -c "JNI_OnLoad" || true)
+              HAS_OPTS=$("${LLVM_NM}" -D "${so}" 2>/dev/null | grep -c "lantern_io_utils_Opts" || true)
+              SYMS="JNI_OnLoad=${HAS_INIT},Opts=${HAS_OPTS}"
+            fi
+            echo "::notice title=AAR ${ABI}::NEEDED=${NEEDED} | LOAD=${LOAD} | ${SYMS}"
+            if [[ "${NEEDED}" == *"libc++_shared.so"* ]]; then
+              echo "::error title=AAR ${ABI}::libgojni.so links against libc++_shared.so!"
+              exit 1
+            fi
+          done
+          rm -rf "${TMP}"
 
       - name: Decode persistent release keystore (if configured)
         if: ${{ steps.signing.outputs.configured == 'true' }}
@@ -128,7 +154,7 @@ jobs:
           gradle-version: "8.11.1"
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Run unit tests & build lean per-ABI Aimobix v1.0.0-draft release APKs
+      - name: Run unit tests & build single universal Aimobix v1.0.0-draft APK
         run: |
           set -o pipefail
           M_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 10 https://repo.maven.apache.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0.pom || echo "ERR")
@@ -136,7 +162,6 @@ jobs:
           echo "::notice title=Maven Probe::repo.maven.apache.org=${M_CODE}, google-mirror=${G_CODE}"
           if ! gradle --no-daemon --stacktrace testDebugUnitTest assembleRelease 2>&1 | tee /tmp/gradle.log; then
             python3 - <<'PY'
-          import re
           text = open("/tmp/gradle.log", encoding="utf-8", errors="replace").read()
           lines = text.splitlines()
           picked = [l for l in lines if any(k in l for k in ["Caused by:", "Received status code", "Read timed out", "ConnectException", "UnknownHostException", "Unresolved reference", "overrides nothing", "is not abstract", "e: ", "Execution failed", "Manifest merger", "Could not get resource"])]
@@ -152,43 +177,63 @@ jobs:
             exit 1
           fi
 
-      - name: Collect per-ABI APKs, report size breakdown, verify signatures & SHA-256
+      - name: Package single universal APK, verify dex/native/signature & SHA-256
         run: |
           mkdir -p dist-apks
-          cp app/build/outputs/apk/release/*.apk dist-apks/
+          SRC_APK=$(ls -1 app/build/outputs/apk/release/*.apk | head -n 1)
+          OUT_APK="dist-apks/Aimobix-v1.0.0-draft.apk"
+          cp "${SRC_APK}" "${OUT_APK}"
           cp engine/lantern-manifest.json dist-apks/
-          SIZES=$(ls -lh dist-apks/*.apk | awk '{print $9"="$5}' | tr '\n' ' ')
-          echo "::notice title=APK Sizes::${SIZES}"
-          ARM64_APK=$(ls -1 dist-apks/*arm64-v8a*.apk 2>/dev/null | head -n 1 || true)
-          if [[ -n "${ARM64_APK}" ]]; then
-            TOP5=$(python3 - "${ARM64_APK}" <<'PY'
+          SIZE_H=$(ls -lh "${OUT_APK}" | awk '{print $5}')
+          SIZE_B=$(wc -c < "${OUT_APK}")
+          echo "::notice title=Universal APK::Aimobix-v1.0.0-draft.apk=${SIZE_H} (${SIZE_B} bytes)"
+          CHECK=$(python3 - "${OUT_APK}" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
+              names = set(z.namelist())
+              dex_files = sorted(n for n in names if n.startswith("classes") and n.endswith(".dex"))
+              has_opts = any(b"Llantern/io/utils/Opts;" in z.read(d) for d in dex_files)
+              has_seq = any(b"Lgo/Seq;" in z.read(d) for d in dex_files)
+              has_mob = any(b"Llantern/io/mobile/Mobile;" in z.read(d) for d in dex_files)
+              abis = sorted(n.split("/")[1] for n in names if n.startswith("lib/") and n.endswith("libgojni.so"))
               top = sorted(z.infolist(), key=lambda i: i.compress_size, reverse=True)[:5]
-              print(" | ".join(f"{i.filename}:{i.compress_size/1048576:.2f}MB(raw:{i.file_size/1048576:.2f}MB)" for i in top))
+              top_s = " | ".join(f"{i.filename}:{i.compress_size/1048576:.2f}MB" for i in top)
+              print(f"abis={','.join(abis)} dex={len(dex_files)} Opts={has_opts} Seq={has_seq} Mobile={has_mob} | {top_s}")
+              if not (has_opts and has_seq and has_mob and "arm64-v8a" in abis and "armeabi-v7a" in abis):
+                  sys.exit(2)
           PY
-            )
-            echo "::notice title=arm64 Breakdown::${TOP5}"
-          fi
+          )
+          echo "::notice title=APK Integrity::${CHECK}"
           if [[ "${{ steps.signing.outputs.configured }}" == "true" ]]; then
             APKSIGNER="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0/apksigner"
-            : > dist-apks/SIGNATURE_INFO.txt
-            for apk in dist-apks/*.apk; do
-              VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs "${apk}")
-              V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
-              V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
-              CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
-              printf '%s: %s | %s | %s\n' "$(basename "${apk}")" "${V2}" "${V3}" "${CERT_SHA}" >> dist-apks/SIGNATURE_INFO.txt
-            done
-            echo "::notice title=Release APK Verified::$(head -n 1 dist-apks/SIGNATURE_INFO.txt)"
+            VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs "${OUT_APK}")
+            V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
+            V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
+            CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
+            printf 'Aimobix-v1.0.0-draft.apk: %s | %s | %s\n' "${V2}" "${V3}" "${CERT_SHA}" > dist-apks/SIGNATURE_INFO.txt
+            echo "::notice title=Release APK Verified::$(cat dist-apks/SIGNATURE_INFO.txt)"
           fi
-          (cd dist-apks && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
-          echo "::notice title=Build Output::signed=${{ steps.signing.outputs.configured }} | $(ls -1 dist-apks/*.apk | tr '\n' ' ')"
+          (cd dist-apks && sha256sum Aimobix-v1.0.0-draft.apk lantern-manifest.json > SHA256SUMS.txt)
           cat dist-apks/SHA256SUMS.txt
 
-      - name: Upload Aimobix v1.0.0-draft build artifacts
+      - name: Publish direct .apk on Draft Release v1.0.0-draft
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.0-draft"
+          NOTES="Aimobix v1.0.0 (Draft) — Single universal APK (arm64-v8a + armeabi-v7a), static libc++ Lantern engine fix, full glassmorphism UI, animated letter A connect button. Commit: \`${GITHUB_SHA::7}\`. Signed: ${{ steps.signing.outputs.configured }}."
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --draft --prerelease --title "Aimobix v1.0.0 (Draft)" --notes "${NOTES}"
+            gh release upload "${TAG}" dist-apks/Aimobix-v1.0.0-draft.apk dist-apks/SHA256SUMS.txt --clobber
+          else
+            gh release create "${TAG}" dist-apks/Aimobix-v1.0.0-draft.apk dist-apks/SHA256SUMS.txt --draft --prerelease --target "${GITHUB_SHA}" --title "Aimobix v1.0.0 (Draft)" --notes "${NOTES}"
+          fi
+          echo "::notice title=Direct APK Release::Published Aimobix-v1.0.0-draft.apk to draft release ${TAG}"
+
+      - name: Upload Aimobix v1.0.0-draft build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: aimobix-v1.0.0-draft-apks
-          path: dist-apks/*
+          name: aimobix-v1.0.0-draft-apk
+          path: dist-apks/Aimobix-v1.0.0-draft.apk
           retention-days: 14

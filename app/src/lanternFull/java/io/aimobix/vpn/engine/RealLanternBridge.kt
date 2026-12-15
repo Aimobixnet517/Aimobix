@@ -4,6 +4,7 @@ import android.net.VpnService
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import go.Seq
 import io.aimobix.vpn.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -19,8 +20,8 @@ import java.util.TimeZone
 
 /**
  * Full Lantern engine bridge compiled automatically when `app/libs/liblantern.aar` exists.
- * Uses official getlantern/lantern Radiance + sing-box core directly in-process, following
- * upstream LanternVpnService initialization order (initLogging -> startIPCServer -> setupRadiance -> startVPN).
+ * Explicitly initializes native library + go.Seq context first so any failure surfaces its
+ * real root cause instead of a masked NoClassDefFoundError.
  */
 object LanternBridgeProvider {
     fun create(): LanternBridge = RealLanternBridge()
@@ -33,10 +34,28 @@ private class RealLanternBridge : LanternBridge {
     private val mutex = Mutex()
 
     @Volatile
+    private var nativeReady: Boolean = false
+
+    @Volatile
     private var adapter: LanternPlatformAdapter? = null
 
     @Volatile
     private var cachedLocation: String = ""
+
+    private fun ensureNativeInitialized(vpnService: VpnService) {
+        if (nativeReady) return
+        try {
+            System.loadLibrary("gojni")
+        } catch (t: Throwable) {
+            throw IllegalStateException("Failed to load libgojni.so: ${chain(t)}", t)
+        }
+        try {
+            Seq.setContext(vpnService.applicationContext)
+        } catch (t: Throwable) {
+            throw IllegalStateException("Failed to initialize go.Seq: ${chain(t)}", t)
+        }
+        nativeReady = true
+    }
 
     override suspend fun start(
         vpnService: VpnService,
@@ -47,6 +66,8 @@ private class RealLanternBridge : LanternBridge {
     ) {
         withContext(Dispatchers.IO) {
             mutex.withLock {
+                ensureNativeInitialized(vpnService)
+
                 DefaultNetworkMonitor.start(vpnService) { network ->
                     runCatching {
                         vpnService.setUnderlyingNetworks(
@@ -97,14 +118,10 @@ private class RealLanternBridge : LanternBridge {
                     this.platform = platform
                 }
 
-                // Match upstream Lantern init order: wire slog before any IPC/Radiance call.
-                runCatching {
-                    Mobile.initLogging(dataDir.absolutePath, logDir.absolutePath, logLevel)
-                }.onFailure { t ->
-                    Log.w(TAG, "initLogging failed", t)
-                }
+                // Wire Go slog before IPC/Radiance without swallowing fatal linkage errors.
+                Mobile.initLogging(dataDir.absolutePath, logDir.absolutePath, logLevel)
 
-                if (!runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
+                if (!Mobile.isRadianceConnected()) {
                     Mobile.startIPCServer(platform, newOpts())
                     Mobile.setupRadiance(
                         newOpts(),
@@ -144,7 +161,7 @@ private class RealLanternBridge : LanternBridge {
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 adapter?.closeTun()
-                if (runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
+                if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
                     runCatching { Mobile.stopVPN() }
                 }
                 DefaultNetworkMonitor.stop()
@@ -156,16 +173,30 @@ private class RealLanternBridge : LanternBridge {
 
     override suspend fun refreshConfig() {
         withContext(Dispatchers.IO) {
-            if (runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
+            if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
                 runCatching { Mobile.sendConfigRequest() }
             }
         }
     }
 
     override fun isRunning(): Boolean =
-        runCatching { Mobile.isVPNConnected() }.getOrDefault(false)
+        nativeReady && runCatching { Mobile.isVPNConnected() }.getOrDefault(false)
 
     override fun currentLocation(): String = cachedLocation
+
+    private fun chain(t: Throwable): String {
+        val parts = mutableListOf<String>()
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth < 3) {
+            val name = cur::class.java.simpleName.ifBlank { "Error" }
+            val msg = cur.message?.takeIf { it.isNotBlank() }
+            parts.add(if (msg != null) "$name: $msg" else name)
+            cur = cur.cause
+            depth++
+        }
+        return parts.joinToString(" <- ")
+    }
 
     companion object {
         private const val TAG = "RealLanternBridge"

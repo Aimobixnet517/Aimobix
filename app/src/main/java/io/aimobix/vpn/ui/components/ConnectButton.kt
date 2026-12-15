@@ -22,10 +22,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -33,12 +35,13 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import io.aimobix.vpn.model.ConnectionPhase
-import io.aimobix.vpn.ui.components.AimobixLogoVector.drawAimobixMark
 import io.aimobix.vpn.ui.theme.AimobixColors
 
 /**
- * Hero VPN Connect Button shaped EXACTLY like the Aimobix orange/amber vector "A".
- * Pure vector geometry with rich multi-layered animations for every connection phase.
+ * Pure animated typographic letter "A" connect button — NO circle badge, NO raster image.
+ * Built for buttery 60fps on low-end phones:
+ * - Zero Path/PathMeasure allocations per frame (reused cached buffers).
+ * - Animation values are read only inside graphicsLayer / Canvas draw lambdas (0 recompositions/frame).
  */
 @Composable
 fun ConnectButton(
@@ -54,60 +57,75 @@ fun ConnectButton(
     val isConnected = phase == ConnectionPhase.CONNECTED
     val isError = phase == ConnectionPhase.ERROR
 
-    val targetScale = when {
-        pressed -> 0.91f
-        isConnected -> 1.04f
-        isConnecting -> 0.98f
-        else -> 1f
-    }
-    val springScale by animateFloatAsState(
-        targetValue = targetScale,
-        animationSpec = spring(dampingRatio = 0.50f, stiffness = Spring.StiffnessMediumLow),
-        label = "connectSpringScale",
+    val pressScale = animateFloatAsState(
+        targetValue = when {
+            pressed -> 0.90f
+            isConnected -> 1.05f
+            isConnecting -> 0.98f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.52f, stiffness = Spring.StiffnessMediumLow),
+        label = "aPressScale",
     )
 
-    val connectedBlend by animateFloatAsState(
+    val connectedBlend = animateFloatAsState(
         targetValue = if (isConnected) 1f else 0f,
-        animationSpec = tween(550, easing = FastOutSlowInEasing),
-        label = "connectedBlend",
+        animationSpec = tween(480, easing = FastOutSlowInEasing),
+        label = "aConnectedBlend",
     )
 
-    val infinite = rememberInfiniteTransition(label = "connectMotion")
-    val breath by infinite.animateFloat(
+    val infinite = rememberInfiniteTransition(label = "aLetterAnim")
+    val sheen = infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(if (isConnected) 1800 else 2800, easing = FastOutSlowInEasing),
+            animation = tween(if (isConnecting) 1250 else 3400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "aSheen",
+    )
+    val breath = infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(if (isConnected) 1900 else 3000, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "breath",
+        label = "aBreath",
     )
-    val orbitDeg by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (isConnecting) 1250 else 5800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "orbitDeg",
-    )
-    val pulseWave by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(if (isConnecting) 1100 else 2400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "pulseWave",
-    )
+
+    // Pre-allocate PathMeasure & trace buffers ONCE so draw frames allocate zero memory.
+    val outerMeasure = remember {
+        PathMeasure().apply { setPath(AimobixLogoVector.unitOuterPath, true) }
+    }
+    val innerMeasure = remember {
+        PathMeasure().apply { setPath(AimobixLogoVector.unitInnerPath, true) }
+    }
+    val traceSegment = remember { Path() }
+    val innerTraceSegment = remember { Path() }
+    val idleFill = remember {
+        Brush.linearGradient(
+            colorStops = arrayOf(
+                0.00f to Color(0xFFFFE07A),
+                0.36f to AimobixColors.AmberMid,
+                0.72f to AimobixColors.FlameOrange,
+                1.00f to AimobixColors.EmberRed,
+            ),
+            start = Offset(22f, 10f),
+            end = Offset(82f, 92f),
+        )
+    }
 
     Box(
         modifier = modifier
-            .size(260.dp)
+            .size(196.dp)
             .graphicsLayer {
-                val breathBonus = if (isConnecting) 0.02f * breath else 0.015f * breath
-                scaleX = springScale + breathBonus
-                scaleY = springScale + breathBonus
+                val b = breath.value
+                val lift = if (isConnected) -5f - b * 4f else -b * 3f
+                val pulse = if (isConnecting) 0.032f * b else 0.018f * b
+                scaleX = pressScale.value + pulse
+                scaleY = pressScale.value + pulse
+                translationY = lift
             }
             .clickable(
                 interactionSource = interaction,
@@ -118,122 +136,132 @@ fun ConnectButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.size(260.dp)) {
-            val w = size.width
-            val h = size.height
-            val center = Offset(w / 2f, h / 2f)
-            val baseRadius = size.minDimension * 0.42f
+        Canvas(modifier = Modifier.size(196.dp)) {
+            val minDim = size.minDimension
+            val scale = minDim / 100f
+            val offsetX = (size.width - minDim) / 2f
+            val offsetY = (size.height - minDim) / 2f
+            val b = breath.value
+            val s = sheen.value
+            val cb = connectedBlend.value
 
-            // Ambient radial backdrop aura
-            val auraColor = when {
+            val accentGlow = when {
                 isConnected -> AimobixColors.ConnectedGreen
                 isError -> AimobixColors.ErrorRed
                 else -> AimobixColors.FlameOrange
             }
+
+            // Soft feathered ambient aura floating directly behind the letter A (NO ring/badge border)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        auraColor.copy(alpha = (if (isConnected) 0.34f else 0.22f) + breath * 0.12f),
-                        AimobixColors.FlameOrange.copy(alpha = 0.06f + breath * 0.05f),
+                        accentGlow.copy(alpha = (if (isConnected) 0.24f else 0.18f) + b * 0.09f),
+                        AimobixColors.AmberMid.copy(alpha = 0.04f + b * 0.03f),
                         Color.Transparent,
                     ),
                     center = center,
-                    radius = size.minDimension * 0.50f,
+                    radius = minDim * 0.48f,
                 ),
-                radius = size.minDimension * 0.50f,
+                radius = minDim * 0.48f,
                 center = center,
             )
 
-            // Expanding pulse waves while connecting or connected
-            if (isConnecting || isConnected) {
-                listOf(0f, 0.5f).forEach { shift ->
-                    val t = (pulseWave + shift) % 1f
-                    drawCircle(
-                        color = auraColor.copy(alpha = (1f - t) * (if (isConnecting) 0.52f else 0.28f)),
-                        radius = baseRadius * (0.86f + t * 0.32f),
-                        center = center,
-                        style = Stroke(width = (2.6f - t * 1.6f).dp.toPx()),
+            withTransform({
+                translate(left = offsetX, top = offsetY)
+                scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
+            }) {
+                // Luminous translucent halo hugging ONLY the letter A contour
+                drawPath(
+                    path = AimobixLogoVector.unitFullPath,
+                    color = accentGlow.copy(alpha = 0.12f + b * 0.09f),
+                    style = Stroke(width = 7.5f, join = StrokeJoin.Round),
+                )
+
+                // Pure animated letter A body
+                drawPath(
+                    path = AimobixLogoVector.unitFullPath,
+                    brush = idleFill,
+                    alpha = if (isError) 0.72f else 0.94f,
+                )
+
+                // Subtle emerald luminescence when connected
+                if (cb > 0.02f) {
+                    drawPath(
+                        path = AimobixLogoVector.unitFullPath,
+                        color = AimobixColors.ConnectedGreen.copy(alpha = 0.28f * cb),
                     )
                 }
-            }
 
-            // Minimal orbital hairline ring
-            drawCircle(
-                color = Color.White.copy(alpha = if (isConnected) 0.10f else 0.06f),
-                radius = baseRadius,
-                center = center,
-                style = Stroke(width = 1.dp.toPx()),
-            )
-
-            // Dynamic energy arcs
-            val arcRadius = baseRadius
-            val arcTopLeft = Offset(center.x - arcRadius, center.y - arcRadius)
-            val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
-            val arcSweep = when {
-                isConnecting -> 115f
-                isConnected -> 220f
-                else -> 68f
-            }
-            drawArc(
-                brush = Brush.sweepGradient(
-                    colorStops = if (isConnected) {
-                        arrayOf(
+                // Liquid diagonal shimmer sweeping smoothly across the letter A
+                val sweepStart = -55f + s * 195f
+                drawPath(
+                    path = AimobixLogoVector.unitFullPath,
+                    brush = Brush.linearGradient(
+                        colorStops = arrayOf(
                             0.0f to Color.Transparent,
-                            0.5f to AimobixColors.ConnectedGreen,
-                            0.85f to AimobixColors.AmberGold,
+                            0.42f to Color.White.copy(alpha = if (isConnecting) 0.56f else 0.36f),
+                            0.55f to AimobixColors.AmberGold.copy(alpha = 0.22f),
                             1.0f to Color.Transparent,
-                        )
+                        ),
+                        start = Offset(sweepStart, 8f),
+                        end = Offset(sweepStart + 42f, 92f),
+                    ),
+                )
+
+                // Fine frosted specular outline defining the crisp geometric letter A
+                drawPath(
+                    path = AimobixLogoVector.unitFullPath,
+                    color = Color.White.copy(alpha = if (isConnected) 0.46f else 0.30f),
+                    style = Stroke(width = 1.15f, join = StrokeJoin.Round),
+                )
+
+                // Animated luminous energy spark racing along the A's outer contour
+                val totalLen = outerMeasure.length
+                val segLen = if (isConnecting) totalLen * 0.26f else totalLen * 0.14f
+                val startD = s * totalLen
+                val endD = startD + segLen
+                traceSegment.reset()
+                if (endD <= totalLen) {
+                    outerMeasure.getSegment(startD, endD, traceSegment, true)
+                } else {
+                    outerMeasure.getSegment(startD, totalLen, traceSegment, true)
+                    outerMeasure.getSegment(0f, endD - totalLen, traceSegment, true)
+                }
+                drawPath(
+                    path = traceSegment,
+                    color = if (isConnected) Color(0xFFB8FFE0) else Color(0xFFFFF4C2),
+                    alpha = if (isConnecting) 0.96f else 0.72f,
+                    style = Stroke(
+                        width = if (isConnecting) 2.5f else 1.7f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    ),
+                )
+
+                // Counter-moving inner counter triangle pulse while connecting
+                if (isConnecting || isConnected) {
+                    val iTotal = innerMeasure.length
+                    val iStart = ((1f - s) * iTotal)
+                    val iLen = iTotal * (if (isConnecting) 0.38f else 0.22f)
+                    val iEnd = iStart + iLen
+                    innerTraceSegment.reset()
+                    if (iEnd <= iTotal) {
+                        innerMeasure.getSegment(iStart, iEnd, innerTraceSegment, true)
                     } else {
-                        arrayOf(
-                            0.0f to Color.Transparent,
-                            0.45f to AimobixColors.EmberRed,
-                            0.82f to AimobixColors.AmberGold,
-                            1.0f to Color.Transparent,
-                        )
-                    },
-                    center = center,
-                ),
-                startAngle = orbitDeg,
-                sweepAngle = arcSweep,
-                useCenter = false,
-                topLeft = arcTopLeft,
-                size = arcSize,
-                style = Stroke(
-                    width = (if (isConnecting) 3.5f else 2.2f).dp.toPx(),
-                    cap = StrokeCap.Round,
-                ),
-            )
-
-            if (isConnecting) {
-                drawArc(
-                    color = AimobixColors.AmberGold.copy(alpha = 0.65f),
-                    startAngle = -orbitDeg * 1.35f,
-                    sweepAngle = 62f,
-                    useCenter = false,
-                    topLeft = Offset(arcTopLeft.x + 12f, arcTopLeft.y + 12f),
-                    size = Size(arcSize.width - 24f, arcSize.height - 24f),
-                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
-                )
-            }
-
-            // Hero exact Aimobix "A" vector button centered inside the energy ring
-            val logoScaleRatio = 0.64f
-            val insetX = size.width * (1f - logoScaleRatio) / 2f
-            val insetY = size.height * (1f - logoScaleRatio) / 2f + 2.dp.toPx()
-            withTransform({
-                translate(left = insetX, top = insetY)
-                scale(scaleX = logoScaleRatio, scaleY = logoScaleRatio, pivot = Offset.Zero)
-            }) {
-                drawAimobixMark(
-                    fillAlpha = if (isError) 0.72f else 1f,
-                    glowIntensity = when {
-                        isConnected -> 1.15f + breath * 0.35f
-                        isConnecting -> 0.85f + breath * 0.45f
-                        else -> 0.55f + breath * 0.25f
-                    },
-                    connectedBlend = connectedBlend,
-                    drawRim = true,
-                )
+                        innerMeasure.getSegment(iStart, iTotal, innerTraceSegment, true)
+                        innerMeasure.getSegment(0f, iEnd - iTotal, innerTraceSegment, true)
+                    }
+                    drawPath(
+                        path = innerTraceSegment,
+                        color = accentGlow,
+                        alpha = if (isConnecting) 0.85f else 0.45f,
+                        style = Stroke(
+                            width = 1.9f,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                        ),
+                    )
+                }
             }
         }
     }

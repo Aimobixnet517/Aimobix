@@ -236,9 +236,17 @@ class AimobixVpnService : VpnService() {
     }
 
     private fun describeThrowable(t: Throwable): String {
-        val msg = t.message?.takeIf { it.isNotBlank() }
-        val kind = t::class.java.simpleName.ifBlank { "Error" }
-        return if (msg != null) "$kind: $msg" else kind
+        val parts = mutableListOf<String>()
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth < 3) {
+            val kind = cur::class.java.simpleName.ifBlank { "Error" }
+            val msg = cur.message?.takeIf { it.isNotBlank() }
+            parts.add(if (msg != null) "$kind: $msg" else kind)
+            cur = cur.cause
+            depth++
+        }
+        return parts.joinToString(" ← ")
     }
 
     companion object {

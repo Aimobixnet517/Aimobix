@@ -6,10 +6,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -25,9 +25,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import io.aimobix.vpn.data.EngineUpdateRepository
@@ -38,14 +35,13 @@ import io.aimobix.vpn.model.AppScreen
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
 import io.aimobix.vpn.service.VpnStateBus
+import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
 import io.aimobix.vpn.ui.components.CircularBottomDock
 import io.aimobix.vpn.ui.components.MethodsRibbon
 import io.aimobix.vpn.ui.components.SplashOverlay
 import io.aimobix.vpn.ui.screens.HomeScreen
 import io.aimobix.vpn.ui.screens.SettingsScreen
 import io.aimobix.vpn.ui.strings.copyFor
-import io.aimobix.vpn.ui.theme.AimobixColors
-import io.aimobix.vpn.worker.EngineUpdateWorker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -57,16 +53,14 @@ fun AimobixRoot(
     onSplashFinished: () -> Unit,
     onRequestConnect: (methodId: String, smartRouting: Boolean) -> Unit,
     onRequestDisconnect: () -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onOpenExternalUrl: (String) -> Unit,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val settings by preferencesStore.settings.collectAsState()
     val vpnState by VpnStateBus.state.collectAsState()
     val ipSignal by VpnStateBus.ipRefreshSignal.collectAsState()
     val manifest by engineUpdateRepository.manifest.collectAsState()
-    val isCheckingEngine by engineUpdateRepository.isChecking.collectAsState()
 
     val copy = copyFor(settings.language)
     val layoutDir = if (settings.language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -100,12 +94,10 @@ fun AimobixRoot(
         }
     }
 
-    // Initial public IP check on launch
     LaunchedEffect(Unit) {
         refreshIpNow()
     }
 
-    // Immediately re-fetch public IP whenever VPN connects or disconnects
     LaunchedEffect(ipSignal) {
         if (ipSignal > 0L && settings.autoRefreshIp) {
             refreshIpNow(settleDelayMs = 450L)
@@ -116,33 +108,31 @@ fun AimobixRoot(
         MethodRegistry.descriptorFor(settings.selectedMethodId)
     }
 
+    val isConnected = vpnState.phase == ConnectionPhase.CONNECTED
+
     CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF0E0804),
-                            AimobixColors.Obsidian,
-                            Color(0xFF030305),
-                        )
-                    )
-                ),
-        ) {
-            // Main screens with smooth spring transitions
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Drifting translucent light orbs behind every glass card, dock & popup
+            AmbientGlassBackdrop(isConnected = isConnected)
+
+            // Smooth spring + scale + fade screen transitions
             AnimatedContent(
                 targetState = currentScreen,
                 transitionSpec = {
                     val forward = targetState == AppScreen.SETTINGS
                     val dir = if (forward) 1 else -1
-                    (fadeIn(tween(260)) + slideInHorizontally(
-                        initialOffsetX = { it / 6 * dir },
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
-                    )) togetherWith (fadeOut(tween(180)) + slideOutHorizontally(
-                        targetOffsetX = { -it / 6 * dir },
-                        animationSpec = tween(220),
-                    ))
+                    (fadeIn(tween(240)) +
+                        scaleIn(initialScale = 0.96f, animationSpec = tween(240)) +
+                        slideInHorizontally(
+                            initialOffsetX = { it / 7 * dir },
+                            animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+                        )) togetherWith (
+                        fadeOut(tween(160)) +
+                            slideOutHorizontally(
+                                targetOffsetX = { -it / 7 * dir },
+                                animationSpec = tween(200),
+                            )
+                        )
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -171,26 +161,15 @@ fun AimobixRoot(
 
                     AppScreen.SETTINGS -> SettingsScreen(
                         settings = settings,
-                        manifest = manifest,
-                        isCheckingEngine = isCheckingEngine,
-                        coreBundled = vpnState.coreBundled,
                         copy = copy,
-                        onToggleDailySync = { enabled ->
-                            preferencesStore.setDailyEngineSync(enabled)
-                            if (enabled) EngineUpdateWorker.schedule(context) else EngineUpdateWorker.cancel(context)
-                        },
                         onToggleSmartRouting = { preferencesStore.setSmartRouting(it) },
                         onToggleAutoRefreshIp = { preferencesStore.setAutoRefreshIp(it) },
                         onChangeLanguage = { preferencesStore.setLanguage(it) },
-                        onCheckEngineNow = {
-                            scope.launch { engineUpdateRepository.syncDailyManifest() }
-                        },
-                        onOpenReleases = onOpenExternalUrl,
                     )
                 }
             }
 
-            // Linear left-anchored cascading Methods Ribbon triggered by center "A" button
+            // Interactive swipeable frosted-glass bottom popup (hosts left-to-down Methods Ribbon)
             MethodsRibbon(
                 visible = methodsOpen,
                 methods = MethodRegistry.methods,
@@ -206,7 +185,7 @@ fun AimobixRoot(
                 onDismiss = { methodsOpen = false },
             )
 
-            // Rounded circular floating bottom dock
+            // Frosted-glass bottom dock with sliding liquid pill + swipe-up popup trigger
             CircularBottomDock(
                 currentScreen = currentScreen,
                 methodsOpen = methodsOpen,
@@ -222,12 +201,15 @@ fun AimobixRoot(
                     methodsOpen = false
                     currentScreen = AppScreen.SETTINGS
                 },
+                onSwipeUpPopup = {
+                    methodsOpen = true
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding(),
             )
 
-            // Pure-vector splash intro overlay (no profile image)
+            // Pure-vector splash intro overlay (tap-through guarded, zero per-frame allocations)
             if (showSplash) {
                 SplashOverlay(
                     draftBadge = copy.draftBadge,

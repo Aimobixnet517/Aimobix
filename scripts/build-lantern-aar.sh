@@ -2,15 +2,10 @@
 # Builds the official Lantern core AAR (liblantern.aar) from getlantern/lantern using gomobile.
 # Output: app/libs/liblantern.aar
 #
-# Requirements:
-#   - Go (version auto-detected from upstream getlantern/lantern go.mod)
-#   - Android SDK + NDK (ANDROID_HOME / ANDROID_NDK_HOME set)
-#   - git, python3
+# CRITICAL: Links libc++ statically (matching getlantern/lantern Makefile ANDROID_CGO_ENV)
+# because go-libutp is C++ and gomobile does NOT bundle libc++_shared.so. Omitting this
+# causes UnsatisfiedLinkError -> NoClassDefFoundError: lantern.io.utils.Opts at runtime.
 #
-# Usage:
-#   ./scripts/build-lantern-aar.sh [optional-git-ref]
-#
-# NOTE: Builds arm64-v8a and armeabi-v7a with 16 KB ELF LOAD alignment + symbol stripping.
 # Licensing: getlantern/lantern is GPLv3. See THIRD_PARTY_NOTICES.md.
 
 set -euo pipefail
@@ -65,11 +60,15 @@ gomobile init
 go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VER}"
 
 mkdir -p "${ROOT_DIR}/app/libs"
-echo "==> Binding liblantern.aar (${TARGETS})..."
+echo "==> Binding liblantern.aar (${TARGETS}) with static libc++..."
 (
   cd "${WORK_DIR}"
+  # Match getlantern/lantern Makefile ANDROID_CGO_ENV so libgojni.so never needs libc++_shared.so
+  CGO_CFLAGS="-O2 -fstack-protector-strong" \
+  CGO_CXXFLAGS="-O2 -fstack-protector-strong" \
+  CGO_LDFLAGS="-O2 -static-libstdc++ -Wl,--exclude-libs,libc++_static.a:libc++abi.a" \
   GOOS=android gomobile bind -v \
-    -androidapi=24 \
+    -androidapi=23 \
     -target="${TARGETS}" \
     -javapkg="${JAVAPKG}" \
     -tags="${TAGS}" \
@@ -84,27 +83,40 @@ echo "==> Binding liblantern.aar (${TARGETS})..."
 echo "==> Raw liblantern.aar size:"
 ls -lh "${OUTPUT_AAR}"
 
-# Strip unneeded ELF symbols from embedded .so libs and confirm 16 KB alignment is preserved.
 LLVM_STRIP="$(find "${ANDROID_NDK_HOME:-/nonexistent}" -name llvm-strip -type f 2>/dev/null | head -n 1 || true)"
 LLVM_READELF="$(find "${ANDROID_NDK_HOME:-/nonexistent}" -name llvm-readelf -type f 2>/dev/null | head -n 1 || true)"
-if [[ -n "${LLVM_STRIP}" ]]; then
-  TMP_AAR_DIR="$(mktemp -d)"
-  python3 - "${OUTPUT_AAR}" "${TMP_AAR_DIR}" <<'PY'
+TMP_AAR_DIR="$(mktemp -d)"
+python3 - "${OUTPUT_AAR}" "${TMP_AAR_DIR}" <<'PY'
 import sys, zipfile
 aar, out = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(aar, "r") as z:
     z.extractall(out)
 PY
-  for so in $(find "${TMP_AAR_DIR}/jni" -name "*.so" -type f); do
+
+# Strip debug info safely & verify every libgojni.so has NO libc++_shared.so dependency!
+for so in $(find "${TMP_AAR_DIR}/jni" -name "*.so" -type f | sort); do
+  ABI_NAME="$(basename "$(dirname "${so}")")"
+  if [[ -n "${LLVM_STRIP}" ]]; then
     BEFORE="$(du -h "${so}" | cut -f1)"
     "${LLVM_STRIP}" --strip-debug "${so}"
     AFTER="$(du -h "${so}" | cut -f1)"
-    echo "    stripped $(basename "$(dirname "${so}")")/$(basename "${so}"): ${BEFORE} -> ${AFTER}"
-    if [[ -n "${LLVM_READELF}" ]]; then
-      "${LLVM_READELF}" -lW "${so}" | grep -E "LOAD.*0x4000|LOAD.*0x1000" | head -n 2 || true
+    echo "    stripped ${ABI_NAME}/$(basename "${so}"): ${BEFORE} -> ${AFTER}"
+  fi
+  if [[ -n "${LLVM_READELF}" ]]; then
+    echo "    DT_NEEDED for ${ABI_NAME}/$(basename "${so}"):"
+    NEEDED="$("${LLVM_READELF}" -d "${so}" | grep NEEDED || true)"
+    echo "${NEEDED}"
+    if echo "${NEEDED}" | grep -q "libc++_shared.so"; then
+      echo "ERROR: ${ABI_NAME}/$(basename "${so}") still depends on libc++_shared.so!" >&2
+      exit 1
     fi
-  done
-  python3 - "${OUTPUT_AAR}" "${TMP_AAR_DIR}" <<'PY'
+    echo "    LOAD align for ${ABI_NAME}/$(basename "${so}"):"
+    "${LLVM_READELF}" -lW "${so}" | grep -E "LOAD.*0x4000|LOAD.*0x1000" | head -n 2 || true
+  fi
+done
+
+# Repackage deterministically with max DEFLATE compression
+python3 - "${OUTPUT_AAR}" "${TMP_AAR_DIR}" <<'PY'
 import os, sys, zipfile
 aar, src = sys.argv[1], sys.argv[2]
 tmp = aar + ".tmp"
@@ -116,8 +128,7 @@ with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
             z.write(full, arc)
 os.replace(tmp, aar)
 PY
-  rm -rf "${TMP_AAR_DIR}"
-fi
+rm -rf "${TMP_AAR_DIR}"
 
 echo "==> Final liblantern.aar:"
 ls -lh "${OUTPUT_AAR}"

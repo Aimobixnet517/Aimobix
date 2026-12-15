@@ -11,10 +11,46 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import io.aimobix.vpn.ui.theme.AimobixColors
 
 /**
- * Canonical pure-vector representation of the Aimobix "A" mark (viewBox 0..100).
- * No raster/profile image is used anywhere — crisp at every resolution and fully animatable.
+ * Canonical pure-vector representation of the Aimobix "A" letterform (viewBox 0..100).
+ * All canonical Paths are precomputed once and scaled via GPU matrix transforms so
+ * animations allocate ZERO Paths per frame even on low-end Android phones.
  */
 object AimobixLogoVector {
+
+    val unitOuterPath: Path by lazy { buildOuterPath(1f) }
+    val unitInnerPath: Path by lazy { buildInnerPath(1f) }
+    val unitFullPath: Path by lazy {
+        Path().apply {
+            fillType = PathFillType.EvenOdd
+            addPath(unitOuterPath)
+            addPath(unitInnerPath)
+        }
+    }
+
+    val unitBaseBrush: Brush by lazy {
+        Brush.linearGradient(
+            colorStops = arrayOf(
+                0.00f to AimobixColors.AmberGold,
+                0.35f to AimobixColors.AmberMid,
+                0.70f to AimobixColors.FlameOrange,
+                1.00f to AimobixColors.EmberRed,
+            ),
+            start = Offset(24f, 12f),
+            end = Offset(82f, 90f),
+        )
+    }
+
+    val unitRimBrush: Brush by lazy {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.72f),
+                AimobixColors.AmberGold.copy(alpha = 0.85f),
+                AimobixColors.FlameOrange.copy(alpha = 0.25f),
+            ),
+            start = Offset(18f, 12f),
+            end = Offset(86f, 88f),
+        )
+    }
 
     fun buildOuterPath(scale: Float = 1f): Path = Path().apply {
         moveTo(46.69f * scale, 11.97f * scale)
@@ -49,29 +85,6 @@ object AimobixLogoVector {
         close()
     }
 
-    fun buildFullPath(scale: Float = 1f): Path = Path().apply {
-        fillType = PathFillType.EvenOdd
-        addPath(buildOuterPath(scale))
-        addPath(buildInnerPath(scale))
-    }
-
-    fun logoBrush(scale: Float, connectedBlend: Float = 0f): Brush {
-        val topColor = lerpColor(AimobixColors.AmberGold, Color(0xFFFFF08A), connectedBlend)
-        val midColor = lerpColor(AimobixColors.AmberMid, Color(0xFFFFB52E), connectedBlend)
-        val lowColor = lerpColor(AimobixColors.FlameOrange, Color(0xFFFF7A18), connectedBlend)
-        val endColor = lerpColor(AimobixColors.EmberRed, Color(0xFFFF4508), connectedBlend)
-        return Brush.linearGradient(
-            colorStops = arrayOf(
-                0.00f to topColor,
-                0.34f to midColor,
-                0.68f to lowColor,
-                1.00f to endColor,
-            ),
-            start = Offset(24f * scale, 12f * scale),
-            end = Offset(82f * scale, 90f * scale),
-        )
-    }
-
     fun DrawScope.drawAimobixMark(
         fillAlpha: Float = 1f,
         glowIntensity: Float = 0.55f,
@@ -82,56 +95,45 @@ object AimobixLogoVector {
         val scale = minDim / 100f
         val offsetX = (size.width - minDim) / 2f
         val offsetY = (size.height - minDim) / 2f
-        val full = buildFullPath(scale)
-        val brush = logoBrush(scale, connectedBlend)
 
-        withTransform({ translate(left = offsetX, top = offsetY) }) {
-            // Soft outer neon ember halo
-            if (glowIntensity > 0f) {
+        withTransform({
+            translate(left = offsetX, top = offsetY)
+            scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
+        }) {
+            if (glowIntensity > 0.01f) {
+                val glowColor = if (connectedBlend > 0.5f) {
+                    AimobixColors.ConnectedGreen
+                } else {
+                    AimobixColors.FlameOrange
+                }
                 drawPath(
-                    path = full,
-                    color = AimobixColors.FlameOrange.copy(alpha = 0.14f * glowIntensity * fillAlpha),
-                    style = Stroke(width = 14f * scale),
-                )
-                drawPath(
-                    path = full,
-                    color = AimobixColors.AmberMid.copy(alpha = 0.22f * glowIntensity * fillAlpha),
-                    style = Stroke(width = 6f * scale),
+                    path = unitFullPath,
+                    color = glowColor.copy(alpha = (0.14f * glowIntensity * fillAlpha).coerceIn(0f, 0.45f)),
+                    style = Stroke(width = 10f),
                 )
             }
 
-            // Crisp primary gradient fill
             drawPath(
-                path = full,
-                brush = brush,
+                path = unitFullPath,
+                brush = unitBaseBrush,
                 alpha = fillAlpha,
             )
 
-            // Subtle warm golden inner specular rim matching the luminous edge in the brand mark
+            if (connectedBlend > 0.02f) {
+                drawPath(
+                    path = unitFullPath,
+                    color = AimobixColors.ConnectedGreen.copy(alpha = 0.24f * connectedBlend * fillAlpha),
+                )
+            }
+
             if (drawRim) {
                 drawPath(
-                    path = full,
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            AimobixColors.AmberGold.copy(alpha = 0.75f * fillAlpha),
-                            AimobixColors.EmberRed.copy(alpha = 0.20f * fillAlpha),
-                        ),
-                        start = Offset(18f * scale, 15f * scale),
-                        end = Offset(88f * scale, 88f * scale),
-                    ),
-                    style = Stroke(width = 1.4f * scale),
+                    path = unitFullPath,
+                    brush = unitRimBrush,
+                    alpha = fillAlpha,
+                    style = Stroke(width = 1.6f),
                 )
             }
         }
-    }
-
-    private fun lerpColor(start: Color, stop: Color, fraction: Float): Color {
-        val f = fraction.coerceIn(0f, 1f)
-        return Color(
-            red = start.red + (stop.red - start.red) * f,
-            green = start.green + (stop.green - start.green) * f,
-            blue = start.blue + (stop.blue - start.blue) * f,
-            alpha = start.alpha + (stop.alpha - start.alpha) * f,
-        )
     }
 }
