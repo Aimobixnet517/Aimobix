@@ -246,19 +246,29 @@ jobs:
           fi
 
       - name: Package single universal APK, verify dex/native/signature & SHA-256
+        env:
+          AIMOBIX_VERSION_CODE: ${{ github.run_number }}
         run: |
           mkdir -p dist-apks
           SRC_APK=$(ls -1 app/build/outputs/apk/release/*.apk | head -n 1)
-          OUT_APK="dist-apks/Aimobix-v1.0.0-draft.apk"
+          APK_NAME="Aimobix-v1.0.0-draft-vc${AIMOBIX_VERSION_CODE}.apk"
+          OUT_APK="dist-apks/${APK_NAME}"
           cp "${SRC_APK}" "${OUT_APK}"
           cp engine/lantern-manifest.json dist-apks/
           SIZE_H=$(ls -lh "${OUT_APK}" | awk '{print $5}')
           SIZE_B=$(wc -c < "${OUT_APK}")
-          echo "::notice title=Universal APK::Aimobix-v1.0.0-draft.apk=${SIZE_H} (${SIZE_B} bytes)"
+          echo "APK_NAME=${APK_NAME}" >> "${GITHUB_ENV}"
+          echo "APK_BYTES=${SIZE_B}" >> "${GITHUB_ENV}"
+          echo "::notice title=Universal APK::${APK_NAME}=${SIZE_H} (${SIZE_B} bytes)"
+          unzip -tq "${OUT_APK}" >/dev/null
+          echo "::notice title=ZIP CRC::unzip -tq OK"
           CHECK=$(python3 - "${OUT_APK}" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as z:
               names = set(z.namelist())
+              assert "AndroidManifest.xml" in names, "Missing AndroidManifest.xml!"
+              arsc = z.getinfo("resources.arsc")
+              assert arsc.compress_type == 0, f"resources.arsc must be STORED (got {arsc.compress_type})!"
               dex_files = sorted(n for n in names if n.startswith("classes") and n.endswith(".dex"))
               has_opts = any(b"Llantern/io/utils/Opts;" in z.read(d) for d in dex_files)
               has_seq = any(b"Lgo/Seq;" in z.read(d) for d in dex_files)
@@ -266,31 +276,38 @@ jobs:
               abis = sorted(n.split("/")[1] for n in names if n.startswith("lib/") and n.endswith("libgojni.so"))
               top = sorted(z.infolist(), key=lambda i: i.compress_size, reverse=True)[:5]
               top_s = " | ".join(f"{i.filename}:{i.compress_size/1048576:.2f}MB" for i in top)
-              print(f"abis={','.join(abis)} dex={len(dex_files)} Opts={has_opts} Seq={has_seq} Mobile={has_mob} | {top_s}")
+              print(f"abis={','.join(abis)} dex={len(dex_files)} arsc=STORED Opts={has_opts} Seq={has_seq} Mobile={has_mob} | {top_s}")
               if not (has_opts and has_seq and has_mob and "arm64-v8a" in abis and "armeabi-v7a" in abis):
                   sys.exit(2)
           PY
           )
           echo "::notice title=APK Integrity::${CHECK}"
           BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0"
-          BADGING=$("${BUILD_TOOLS}/aapt2" dump badging "${OUT_APK}" 2>/dev/null | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)" | tr '\n' ' ' || true)
+          BADGING=$("${BUILD_TOOLS}/aapt2" dump badging "${OUT_APK}" 2>/dev/null | grep -E "^(package:|minSdkVersion:|sdkVersion:|targetSdkVersion:|native-code:)" | tr '\n' ' ' || true)
           echo "::notice title=APK Badging::${BADGING}"
+          TEST_ONLY=$("${BUILD_TOOLS}/aapt2" dump xmltree "${OUT_APK}" --file AndroidManifest.xml 2>/dev/null | grep -i "testOnly" || true)
+          if [[ -n "${TEST_ONLY}" ]]; then
+            echo "::error title=Manifest::Unexpected testOnly attribute: ${TEST_ONLY}"
+            exit 1
+          fi
           if "${BUILD_TOOLS}/zipalign" -c 4 "${OUT_APK}" >/dev/null 2>&1; then
-            echo "::notice title=Zipalign::zipalign -c 4 OK"
+            Z16=$(if "${BUILD_TOOLS}/zipalign" -c -P 16 4 "${OUT_APK}" >/dev/null 2>&1; then echo "P16=OK"; else echo "P16=SKIP(compressed-so)"; fi)
+            echo "::notice title=Zipalign::zipalign -c 4 OK | ${Z16}"
           else
             echo "::error title=Zipalign::zipalign -c 4 FAILED!"
             exit 1
           fi
           if [[ "${{ steps.signing.outputs.configured }}" == "true" ]]; then
             APKSIGNER="${BUILD_TOOLS}/apksigner"
-            VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs "${OUT_APK}")
+            VERIFY_OUT=$("${APKSIGNER}" verify --verbose --min-sdk-version 23 --max-sdk-version 36 --print-certs "${OUT_APK}")
+            V1=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v1 scheme' | sed 's/^[[:space:]]*//' || true)
             V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
             V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
             CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
-            printf 'Aimobix-v1.0.0-draft.apk: %s | %s | %s\n' "${V2}" "${V3}" "${CERT_SHA}" > dist-apks/SIGNATURE_INFO.txt
+            printf '%s: %s | %s | %s | %s\n' "${APK_NAME}" "${V1}" "${V2}" "${V3}" "${CERT_SHA}" > dist-apks/SIGNATURE_INFO.txt
             echo "::notice title=Release APK Verified::$(cat dist-apks/SIGNATURE_INFO.txt)"
           fi
-          (cd dist-apks && sha256sum Aimobix-v1.0.0-draft.apk lantern-manifest.json > SHA256SUMS.txt)
+          (cd dist-apks && sha256sum "${APK_NAME}" lantern-manifest.json > SHA256SUMS.txt)
           cat dist-apks/SHA256SUMS.txt
 
       - name: Publish direct .apk on Draft Release v1.0.0-draft
@@ -299,20 +316,28 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v1.0.0-draft"
-          APK_SHA=$(awk '/Aimobix-v1.0.0-draft.apk/{print $1}' dist-apks/SHA256SUMS.txt)
-          APK_BYTES=$(wc -c < dist-apks/Aimobix-v1.0.0-draft.apk)
-          NOTES="Aimobix v1.0.0 (Draft) — Single universal APK (arm64-v8a + armeabi-v7a), static libc++ Lantern engine (${GITHUB_SHA::7}), versionCode=${{ github.run_number }}, bytes=${APK_BYTES}, sha256=\`${APK_SHA}\`. Signed: ${{ steps.signing.outputs.configured }}."
+          APK_SHA=$(awk -v f="${APK_NAME}" '$2==f{print $1}' dist-apks/SHA256SUMS.txt)
+          NOTES="Aimobix v1.0.0 (Draft) — Single universal APK (\`${APK_NAME}\`, arm64-v8a + armeabi-v7a), static libc++ Lantern engine (${GITHUB_SHA::7}), versionCode=${{ github.run_number }}, bytes=${APK_BYTES}, sha256=\`${APK_SHA}\`, signed v1+v2+v3=${{ steps.signing.outputs.configured }}."
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release edit "${TAG}" --draft --prerelease --title "Aimobix v1.0.0 (Draft)" --notes "${NOTES}"
-            gh release upload "${TAG}" dist-apks/Aimobix-v1.0.0-draft.apk dist-apks/SHA256SUMS.txt --clobber
+            # Remove older APK assets so only this fresh versioned APK is listed.
+            OLD_ASSETS=$(gh release view "${TAG}" --json assets --jq '.assets[].name | select(endswith(".apk"))' || true)
+            for old in ${OLD_ASSETS}; do
+              if [[ "${old}" != "${APK_NAME}" ]]; then
+                gh release delete-asset "${TAG}" "${old}" --yes || true
+              fi
+            done
+            gh release edit "${TAG}" --draft --prerelease --title "Aimobix v1.0.0 (Draft vc${{ github.run_number }})" --notes "${NOTES}"
+            gh release upload "${TAG}" "dist-apks/${APK_NAME}" dist-apks/SHA256SUMS.txt --clobber
           else
-            gh release create "${TAG}" dist-apks/Aimobix-v1.0.0-draft.apk dist-apks/SHA256SUMS.txt --draft --prerelease --target "${GITHUB_SHA}" --title "Aimobix v1.0.0 (Draft)" --notes "${NOTES}"
+            gh release create "${TAG}" "dist-apks/${APK_NAME}" dist-apks/SHA256SUMS.txt --draft --prerelease --target "${GITHUB_SHA}" --title "Aimobix v1.0.0 (Draft vc${{ github.run_number }})" --notes "${NOTES}"
           fi
-          echo "::notice title=Direct APK Release::Published Aimobix-v1.0.0-draft.apk to draft release ${TAG}"
+          echo "::notice title=Direct APK Release::Published ${APK_NAME} to draft release ${TAG}"
 
       - name: Upload Aimobix v1.0.0-draft build artifact
         uses: actions/upload-artifact@v4
         with:
           name: aimobix-v1.0.0-draft-apk
-          path: dist-apks/Aimobix-v1.0.0-draft.apk
+          path: |
+            dist-apks/*.apk
+            dist-apks/SHA256SUMS.txt
           retention-days: 14
