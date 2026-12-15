@@ -8,6 +8,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +19,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -32,11 +37,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.ui.components.AimobixLogoVector.drawAimobixMark
 import io.aimobix.vpn.ui.theme.AimobixColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -46,42 +53,65 @@ import kotlinx.coroutines.launch
  * 2. Exact stroke draw-on tracing both outer & inner Aimobix A contours
  * 3. Luminous gradient fill bloom + scale bounce
  * 4. Crisp wordmark & draft tag reveal, then silky fade into Home
- * Zero profile image or raster photo is used.
+ *
+ * Explicitly consumes all pointer events so tapping during the intro can never
+ * pass through to the Connect button underneath. Zero profile/raster image is used.
  */
 @Composable
 fun SplashOverlay(
     draftBadge: String,
     onFinished: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     val drawProgress = remember { Animatable(0f) }
     val fillAlpha = remember { Animatable(0f) }
     val logoScale = remember { Animatable(0.76f) }
     val waveProgress = remember { Animatable(0f) }
     val textAlpha = remember { Animatable(0f) }
     val exitAlpha = remember { Animatable(1f) }
+    var isExiting by remember { mutableStateOf(false) }
+
+    fun finishGracefully(fast: Boolean) {
+        if (isExiting) return
+        isExiting = true
+        scope.launch {
+            runCatching {
+                exitAlpha.animateTo(
+                    0f,
+                    animationSpec = tween(if (fast) 180 else 360, easing = FastOutSlowInEasing),
+                )
+            }
+            onFinished()
+        }
+    }
 
     LaunchedEffect(Unit) {
-        launch {
-            waveProgress.animateTo(1f, animationSpec = tween(1450, easing = LinearOutSlowInEasing))
+        try {
+            launch {
+                waveProgress.animateTo(1f, animationSpec = tween(1450, easing = LinearOutSlowInEasing))
+            }
+            drawProgress.animateTo(1f, animationSpec = tween(820, easing = FastOutSlowInEasing))
+            launch {
+                fillAlpha.animateTo(1f, animationSpec = tween(480, easing = FastOutSlowInEasing))
+            }
+            launch {
+                logoScale.animateTo(
+                    1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.56f,
+                        stiffness = Spring.StiffnessLow,
+                    ),
+                )
+            }
+            delay(220)
+            textAlpha.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+            delay(560)
+            finishGracefully(fast = false)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            finishGracefully(fast = true)
         }
-        drawProgress.animateTo(1f, animationSpec = tween(820, easing = FastOutSlowInEasing))
-        launch {
-            fillAlpha.animateTo(1f, animationSpec = tween(480, easing = FastOutSlowInEasing))
-        }
-        launch {
-            logoScale.animateTo(
-                1f,
-                animationSpec = spring(
-                    dampingRatio = 0.56f,
-                    stiffness = Spring.StiffnessLow,
-                ),
-            )
-        }
-        delay(220)
-        textAlpha.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
-        delay(560)
-        exitAlpha.animateTo(0f, animationSpec = tween(360, easing = FastOutSlowInEasing))
-        onFinished()
     }
 
     Box(
@@ -96,7 +126,13 @@ fun SplashOverlay(
                         Color(0xFF000000),
                     ),
                 )
-            ),
+            )
+            // Absorb all taps so nothing underneath (like ConnectButton) is triggered during splash.
+            .pointerInput(Unit) {
+                detectTapGestures {
+                    finishGracefully(fast = true)
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -116,7 +152,6 @@ fun SplashOverlay(
                 val scale = minDim / 100f
                 val center = Offset(size.width / 2f, size.height / 2f)
 
-                // Expanding subtle geometric ember rings
                 val wp = waveProgress.value
                 listOf(0f, 0.25f).forEach { delayOffset ->
                     val local = ((wp - delayOffset) / (1f - delayOffset)).coerceIn(0f, 1f)
@@ -130,7 +165,6 @@ fun SplashOverlay(
                     }
                 }
 
-                // Stroke trace animation using PathMeasure
                 val outerPath = AimobixLogoVector.buildOuterPath(scale)
                 val innerPath = AimobixLogoVector.buildInnerPath(scale)
                 val outerMeasure = PathMeasure().apply { setPath(outerPath, true) }
@@ -172,7 +206,6 @@ fun SplashOverlay(
                     }
                 }
 
-                // Full glowing gradient fill blooms in right after trace completes
                 if (fillAlpha.value > 0.01f) {
                     drawAimobixMark(
                         fillAlpha = fillAlpha.value,

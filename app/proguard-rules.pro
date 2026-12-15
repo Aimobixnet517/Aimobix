@@ -1,13 +1,32 @@
+# Match getlantern/lantern release safety so gomobile / Go / JNI reverse callbacks never break.
+-dontobfuscate
+-keepattributes Signature,Exceptions,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+
 # Keep gomobile / Lantern Radiance / sing-box JNI bindings and callback interfaces intact.
 -keep class lantern.io.** { *; }
 -keep interface lantern.io.** { *; }
 -keep class go.** { *; }
 -keep interface go.** { *; }
 
-# Keep VPN service & Quick Settings tile entry points.
+# Keep all Aimobix engine/bridge classes implementing Go/gomobile interfaces.
+-keep class io.aimobix.vpn.engine.** { *; }
+-keep class * implements lantern.io.utils.PlatformInterface { *; }
+-keep class * implements lantern.io.utils.FlutterEventEmitter { *; }
+-keep class * implements lantern.io.libbox.LocalDNSTransport { *; }
+-keep class * implements lantern.io.libbox.NetworkInterfaceIterator { *; }
+-keep class * implements lantern.io.libbox.StringIterator { *; }
+
+# Keep VPN service, Quick Settings tile, and WorkManager entry points.
 -keep class io.aimobix.vpn.service.AimobixVpnService { *; }
 -keep class io.aimobix.vpn.service.AimobixTileService { *; }
 -keep class io.aimobix.vpn.worker.EngineUpdateWorker { *; }
+
+# Strip verbose/debug logcat calls in release builds (keeps Log.i/w/e for diagnostics).
+-assumenosideeffects class android.util.Log {
+    public static int d(...);
+    public static int v(...);
+}
 
 # OkHttp warnings suppression.
 -dontwarn okhttp3.**

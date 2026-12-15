@@ -10,7 +10,7 @@
 # Usage:
 #   ./scripts/build-lantern-aar.sh [optional-git-ref]
 #
-# NOTE: Builds arm64-v8a and armeabi-v7a with 16 KB page-size alignment for Android 15+.
+# NOTE: Builds arm64-v8a and armeabi-v7a with 16 KB ELF LOAD alignment + symbol stripping.
 # Licensing: getlantern/lantern is GPLv3. See THIRD_PARTY_NOTICES.md.
 
 set -euo pipefail
@@ -75,12 +75,51 @@ echo "==> Binding liblantern.aar (${TARGETS})..."
     -tags="${TAGS}" \
     -trimpath \
     -o="${OUTPUT_AAR}" \
-    -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-z,max-page-size=${PAGE_SIZE},-z,common-page-size=${PAGE_SIZE}" \
+    -ldflags="-s -w -buildid= -checklinkname=0 -extldflags=-Wl,-z,max-page-size=${PAGE_SIZE},-z,common-page-size=${PAGE_SIZE}" \
     github.com/sagernet/sing-box/experimental/libbox \
     ./lantern-core/mobile \
     ./lantern-core/utils
 )
 
-echo "==> Built ${OUTPUT_AAR}"
+echo "==> Raw liblantern.aar size:"
+ls -lh "${OUTPUT_AAR}"
+
+# Strip unneeded ELF symbols from embedded .so libs and confirm 16 KB alignment is preserved.
+LLVM_STRIP="$(find "${ANDROID_NDK_HOME:-/nonexistent}" -name llvm-strip -type f 2>/dev/null | head -n 1 || true)"
+LLVM_READELF="$(find "${ANDROID_NDK_HOME:-/nonexistent}" -name llvm-readelf -type f 2>/dev/null | head -n 1 || true)"
+if [[ -n "${LLVM_STRIP}" ]]; then
+  TMP_AAR_DIR="$(mktemp -d)"
+  python3 - "${OUTPUT_AAR}" "${TMP_AAR_DIR}" <<'PY'
+import sys, zipfile
+aar, out = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(aar, "r") as z:
+    z.extractall(out)
+PY
+  for so in $(find "${TMP_AAR_DIR}/jni" -name "*.so" -type f); do
+    BEFORE="$(du -h "${so}" | cut -f1)"
+    "${LLVM_STRIP}" --strip-debug "${so}"
+    AFTER="$(du -h "${so}" | cut -f1)"
+    echo "    stripped $(basename "$(dirname "${so}")")/$(basename "${so}"): ${BEFORE} -> ${AFTER}"
+    if [[ -n "${LLVM_READELF}" ]]; then
+      "${LLVM_READELF}" -lW "${so}" | grep -E "LOAD.*0x4000|LOAD.*0x1000" | head -n 2 || true
+    fi
+  done
+  python3 - "${OUTPUT_AAR}" "${TMP_AAR_DIR}" <<'PY'
+import os, sys, zipfile
+aar, src = sys.argv[1], sys.argv[2]
+tmp = aar + ".tmp"
+with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    for root, _, files in os.walk(src):
+        for fn in sorted(files):
+            full = os.path.join(root, fn)
+            arc = os.path.relpath(full, src)
+            z.write(full, arc)
+os.replace(tmp, aar)
+PY
+  rm -rf "${TMP_AAR_DIR}"
+fi
+
+echo "==> Final liblantern.aar:"
+ls -lh "${OUTPUT_AAR}"
 sha256sum "${OUTPUT_AAR}" > "${OUTPUT_AAR}.sha256"
 cat "${OUTPUT_AAR}.sha256"

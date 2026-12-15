@@ -84,7 +84,7 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Build Aimobix v1.0.0 release APK (per-ABI + universal)
+      - name: Build Aimobix v1.0.0 release APKs (per-ABI)
         run: gradle --no-daemon assembleRelease
 
       - name: Prepare release assets & SHA-256 checksums
@@ -92,6 +92,17 @@ jobs:
           mkdir -p release-out
           cp app/build/outputs/apk/release/*.apk release-out/
           cp engine/lantern-manifest.json release-out/
+          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
+            APKSIGNER="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0/apksigner"
+            : > release-out/SIGNATURE_INFO.txt
+            for apk in release-out/*.apk; do
+              VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs "${apk}")
+              V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
+              V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
+              CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
+              printf '%s: %s | %s | %s\n' "$(basename "${apk}")" "${V2}" "${V3}" "${CERT_SHA}" >> release-out/SIGNATURE_INFO.txt
+            done
+          fi
           (cd release-out && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
           cat release-out/SHA256SUMS.txt
 

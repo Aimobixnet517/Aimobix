@@ -62,9 +62,20 @@ android {
             "RELEASES_URL",
             "\"https://github.com/Aimobixnet517/Aimobix/releases\""
         )
+    }
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    androidResources {
+        // Strip unused translations from AndroidX/Material/Compose to keep APKs lean.
+        localeFilters += listOf("en", "fa")
+    }
+
+    // Build sleek per-ABI APKs instead of one fat universal APK (~50% smaller download per device).
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
 
@@ -127,11 +138,18 @@ android {
 
     packaging {
         jniLibs {
-            // Required for 16 KB page-size alignment on Android 15+ devices.
-            useLegacyPackaging = false
+            // Compress libgojni.so inside the APK (same production choice as getlantern/lantern)
+            // to dramatically reduce APK download size while keeping 16 KB ELF LOAD alignment.
+            useLegacyPackaging = true
+            excludes += listOf("**/x86/**", "**/x86_64/**", "**/mips/**", "**/mips64/**")
         }
         resources {
-            excludes += listOf("/META-INF/{AL2.0,LGPL2.1}")
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/INDEX.LIST",
+                "/META-INF/DEPENDENCIES",
+                "DebugProbesKt.bin",
+            )
         }
     }
 
@@ -157,7 +175,6 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.animation)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.extended)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     implementation(libs.kotlinx.coroutines.android)

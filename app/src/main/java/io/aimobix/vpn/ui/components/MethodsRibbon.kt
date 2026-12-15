@@ -31,11 +31,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,11 +46,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.aimobix.vpn.R
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.EngineManifest
 import io.aimobix.vpn.model.VpnMethodDescriptor
@@ -181,7 +178,7 @@ fun MethodsRibbon(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Close,
+                                painter = painterResource(R.drawable.ic_ui_close),
                                 contentDescription = copy.close,
                                 tint = AimobixColors.TextSecondary,
                                 modifier = Modifier.size(16.dp),
@@ -294,7 +291,7 @@ fun MethodsRibbon(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Flare,
+                                                painter = painterResource(R.drawable.ic_ui_flare),
                                                 contentDescription = null,
                                                 tint = AimobixColors.AmberGold,
                                                 modifier = Modifier.size(16.dp),
@@ -322,7 +319,7 @@ fun MethodsRibbon(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Check,
+                                                painter = painterResource(R.drawable.ic_ui_check),
                                                 contentDescription = copy.active,
                                                 tint = Color.Black,
                                                 modifier = Modifier.size(14.dp),
@@ -389,7 +386,7 @@ fun MethodsRibbon(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Add,
+                                painter = painterResource(R.drawable.ic_ui_add),
                                 contentDescription = null,
                                 tint = AimobixColors.TextMuted,
                                 modifier = Modifier.size(15.dp),

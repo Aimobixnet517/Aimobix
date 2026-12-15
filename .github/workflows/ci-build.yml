@@ -128,13 +128,13 @@ jobs:
           gradle-version: "8.11.1"
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Run unit tests & build Aimobix v1.0.0-draft APKs
+      - name: Run unit tests & build lean per-ABI Aimobix v1.0.0-draft release APKs
         run: |
           set -o pipefail
           M_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 10 https://repo.maven.apache.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0.pom || echo "ERR")
           G_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 10 https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/annotations/13.0/annotations-13.0.pom || echo "ERR")
           echo "::notice title=Maven Probe::repo.maven.apache.org=${M_CODE}, google-mirror=${G_CODE}"
-          if ! gradle --no-daemon --stacktrace testDebugUnitTest assembleDebug assembleRelease 2>&1 | tee /tmp/gradle.log; then
+          if ! gradle --no-daemon --stacktrace testDebugUnitTest assembleRelease 2>&1 | tee /tmp/gradle.log; then
             python3 - <<'PY'
           import re
           text = open("/tmp/gradle.log", encoding="utf-8", errors="replace").read()
@@ -152,20 +152,35 @@ jobs:
             exit 1
           fi
 
-      - name: Collect APKs, verify release signature & SHA-256 checksums
+      - name: Collect per-ABI APKs, report size breakdown, verify signatures & SHA-256
         run: |
           mkdir -p dist-apks
-          cp app/build/outputs/apk/debug/*.apk dist-apks/ || true
-          cp app/build/outputs/apk/release/*.apk dist-apks/ || true
+          cp app/build/outputs/apk/release/*.apk dist-apks/
           cp engine/lantern-manifest.json dist-apks/
-          if [[ "${{ steps.signing.outputs.configured }}" == "true" && -f dist-apks/app-release.apk ]]; then
+          SIZES=$(ls -lh dist-apks/*.apk | awk '{print $9"="$5}' | tr '\n' ' ')
+          echo "::notice title=APK Sizes::${SIZES}"
+          ARM64_APK=$(ls -1 dist-apks/*arm64-v8a*.apk 2>/dev/null | head -n 1 || true)
+          if [[ -n "${ARM64_APK}" ]]; then
+            TOP5=$(python3 - "${ARM64_APK}" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              top = sorted(z.infolist(), key=lambda i: i.compress_size, reverse=True)[:5]
+              print(" | ".join(f"{i.filename}:{i.compress_size/1048576:.2f}MB(raw:{i.file_size/1048576:.2f}MB)" for i in top))
+          PY
+            )
+            echo "::notice title=arm64 Breakdown::${TOP5}"
+          fi
+          if [[ "${{ steps.signing.outputs.configured }}" == "true" ]]; then
             APKSIGNER="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0/apksigner"
-            VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs dist-apks/app-release.apk)
-            V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
-            V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
-            CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
-            echo "::notice title=Release APK Verified::${V2} | ${V3} | ${CERT_SHA}"
-            printf '%s\n%s\n%s\n' "${V2}" "${V3}" "${CERT_SHA}" > dist-apks/SIGNATURE_INFO.txt
+            : > dist-apks/SIGNATURE_INFO.txt
+            for apk in dist-apks/*.apk; do
+              VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs "${apk}")
+              V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
+              V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
+              CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
+              printf '%s: %s | %s | %s\n' "$(basename "${apk}")" "${V2}" "${V3}" "${CERT_SHA}" >> dist-apks/SIGNATURE_INFO.txt
+            done
+            echo "::notice title=Release APK Verified::$(head -n 1 dist-apks/SIGNATURE_INFO.txt)"
           fi
           (cd dist-apks && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
           echo "::notice title=Build Output::signed=${{ steps.signing.outputs.configured }} | $(ls -1 dist-apks/*.apk | tr '\n' ' ')"

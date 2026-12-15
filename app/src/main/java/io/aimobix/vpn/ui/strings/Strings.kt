@@ -45,6 +45,9 @@ data class AimobixCopy(
     val creditsLine: String,
     val close: String,
     val active: String,
+    val crashLogTitle: String,
+    val copyLabel: String,
+    val clearLabel: String,
 )
 
 private val PersianCopy = AimobixCopy(
@@ -90,6 +93,9 @@ private val PersianCopy = AimobixCopy(
     creditsLine = "Aimobix • قدرت‌گرفته از موتور Lantern (getlantern/lantern، GPLv3) و با الهام معماری از mlmvpn/mlmvpn_android",
     close = "بستن",
     active = "فعال",
+    crashLogTitle = "گزارش آخرین خطا (محلی)",
+    copyLabel = "کپی",
+    clearLabel = "پاک کردن",
 )
 
 private val EnglishCopy = AimobixCopy(
@@ -135,6 +141,9 @@ private val EnglishCopy = AimobixCopy(
     creditsLine = "Aimobix • Powered by Lantern core (getlantern/lantern, GPLv3) with architectural reference to mlmvpn/mlmvpn_android",
     close = "Close",
     active = "Active",
+    crashLogTitle = "Last local crash log",
+    copyLabel = "Copy",
+    clearLabel = "Clear",
 )
 
 fun copyFor(language: AppLanguage): AimobixCopy = when (language) {

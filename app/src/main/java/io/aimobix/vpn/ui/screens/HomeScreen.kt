@@ -6,9 +6,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,27 +17,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Flare
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.model.AppLanguage
@@ -47,11 +37,15 @@ import io.aimobix.vpn.model.IpInfo
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.model.VpnRuntimeState
 import io.aimobix.vpn.ui.components.ConnectButton
-import io.aimobix.vpn.ui.components.IpStatusPill
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
-import kotlinx.coroutines.delay
 
+/**
+ * Minimal Aimobix Home screen:
+ * - Animated pure-vector "A" connect button dead-center.
+ * - Directly beneath it: ONLY the bare public IP text (no icon, no pill, no shape, no label).
+ *   Tapping the IP refreshes it immediately; VPN connect/disconnect also refreshes it automatically.
+ */
 @Composable
 fun HomeScreen(
     vpnState: VpnRuntimeState,
@@ -64,51 +58,36 @@ fun HomeScreen(
     onOpenMethods: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptic = LocalHapticFeedback.current
     val isConnected = vpnState.phase == ConnectionPhase.CONNECTED
-    var elapsedSec by remember { mutableLongStateOf(0L) }
+    val isError = vpnState.phase == ConnectionPhase.ERROR
 
-    LaunchedEffect(vpnState.phase, vpnState.connectedAtEpochMs) {
-        val start = vpnState.connectedAtEpochMs
-        if (isConnected && start != null) {
-            while (true) {
-                elapsedSec = ((System.currentTimeMillis() - start) / 1000L).coerceAtLeast(0L)
-                delay(1000L)
-            }
-        } else {
-            elapsedSec = 0L
-        }
-    }
-
-    val statusColor by animateColorAsState(
-        targetValue = when (vpnState.phase) {
-            ConnectionPhase.CONNECTED -> AimobixColors.ConnectedGreen
-            ConnectionPhase.CONNECTING, ConnectionPhase.DISCONNECTING -> AimobixColors.AmberGold
-            ConnectionPhase.ERROR -> AimobixColors.ErrorRed
-            ConnectionPhase.DISCONNECTED -> AimobixColors.TextSecondary
+    val ipColor by animateColorAsState(
+        targetValue = when {
+            ipInfo.isRefreshing -> AimobixColors.AmberGold
+            isConnected -> AimobixColors.ConnectedGreen
+            else -> AimobixColors.TextPrimary
         },
-        animationSpec = tween(350),
-        label = "statusColor",
+        animationSpec = tween(320),
+        label = "bareIpColor",
     )
 
-    val statusHeadline = when (vpnState.phase) {
-        ConnectionPhase.DISCONNECTED -> copy.statusReady
-        ConnectionPhase.CONNECTING -> copy.statusConnecting
-        ConnectionPhase.CONNECTED -> copy.statusConnected
-        ConnectionPhase.DISCONNECTING -> copy.statusDisconnecting
-        ConnectionPhase.ERROR -> copy.statusError
+    val bareIpText = when {
+        ipInfo.isRefreshing -> "…"
+        ipInfo.ip.isNotBlank() -> ipInfo.ip
+        else -> "—"
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 22.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 24.dp),
     ) {
-        // Minimal top header: Aimobix wordmark + draft badge + active method chip
+        // Minimal top header: Aimobix wordmark + active method label
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .align(Alignment.TopCenter)
                 .padding(top = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -130,115 +109,75 @@ fun HomeScreen(
                 )
             }
 
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(AimobixColors.CardSurface)
-                    .border(1.dp, AimobixColors.BorderSubtle, RoundedCornerShape(percent = 50))
-                    .clickable(onClick = onOpenMethods)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Flare,
-                    contentDescription = null,
-                    tint = AimobixColors.AmberGold,
-                    modifier = Modifier.size(14.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (language == AppLanguage.FA) activeMethod.nameFa else activeMethod.nameEn,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AimobixColors.TextPrimary,
-                )
-            }
-        }
-
-        // Circular IP Tab (auto-refreshes immediately on connect/disconnect + tap to refresh)
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            IpStatusPill(
-                ipInfo = ipInfo,
-                isVpnConnected = isConnected,
-                copy = copy,
-                onRefreshClick = onRefreshIp,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = copy.tapToRefreshIp,
-                fontSize = 10.sp,
-                color = AimobixColors.TextMuted,
+                text = if (language == AppLanguage.FA) activeMethod.nameFa else activeMethod.nameEn,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AimobixColors.TextSecondary,
+                modifier = Modifier
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onOpenMethods,
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
             )
         }
 
-        // Centerpiece exact Aimobix A vector connect button + status readout
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        // Surface real connection errors discreetly above the center button (never crashes app).
+        if (isError && !vpnState.errorMessage.isNullOrBlank()) {
+            Text(
+                text = vpnState.errorMessage,
+                fontSize = 11.sp,
+                color = AimobixColors.ErrorRed.copy(alpha = 0.92f),
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 74.dp, start = 8.dp, end = 8.dp),
+            )
+        }
+
+        // Dead-center connect button + ONLY bare IP text directly underneath
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(bottom = 36.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
             ConnectButton(
                 phase = vpnState.phase,
                 onClick = onConnectToggle,
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Box(
+            AnimatedContent(
+                targetState = bareIpText,
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                label = "bareIpAnim",
+            ) { displayIp ->
+                Text(
+                    text = displayIp,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 0.8.sp,
+                    color = ipColor,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(statusColor),
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRefreshIp()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                AnimatedContent(
-                    targetState = statusHeadline,
-                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
-                    label = "statusText",
-                ) { text ->
-                    Text(
-                        text = text,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = statusColor,
-                    )
-                }
             }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            val subline = when {
-                isConnected -> buildString {
-                    append(formatDuration(elapsedSec))
-                    if (vpnState.serverLocation.isNotBlank()) {
-                        append("  •  ")
-                        append(vpnState.serverLocation)
-                    }
-                }
-                vpnState.phase == ConnectionPhase.ERROR && !vpnState.errorMessage.isNullOrBlank() ->
-                    vpnState.errorMessage
-                vpnState.statusDetail.isNotBlank() -> vpnState.statusDetail
-                else -> copy.tapToConnect
-            }
-
-            Text(
-                text = subline,
-                fontSize = 12.sp,
-                fontFamily = if (isConnected) FontFamily.Monospace else FontFamily.Default,
-                color = if (vpnState.phase == ConnectionPhase.ERROR) AimobixColors.ErrorRed.copy(alpha = 0.9f) else AimobixColors.TextSecondary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
         }
-
-        // Bottom clearance above floating circular dock
-        Spacer(modifier = Modifier.height(104.dp))
     }
-}
-
-private fun formatDuration(totalSeconds: Long): String {
-    val h = totalSeconds / 3600
-    val m = (totalSeconds % 3600) / 60
-    val s = totalSeconds % 60
-    return if (h > 0) "%02d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }

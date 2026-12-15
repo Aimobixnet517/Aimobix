@@ -1,7 +1,9 @@
 package io.aimobix.vpn.engine
 
 import android.net.VpnService
+import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import io.aimobix.vpn.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -17,7 +19,8 @@ import java.util.TimeZone
 
 /**
  * Full Lantern engine bridge compiled automatically when `app/libs/liblantern.aar` exists.
- * Uses official getlantern/lantern Radiance + sing-box core directly in-process.
+ * Uses official getlantern/lantern Radiance + sing-box core directly in-process, following
+ * upstream LanternVpnService initialization order (initLogging -> startIPCServer -> setupRadiance -> startVPN).
  */
 object LanternBridgeProvider {
     fun create(): LanternBridge = RealLanternBridge()
@@ -44,7 +47,13 @@ private class RealLanternBridge : LanternBridge {
     ) {
         withContext(Dispatchers.IO) {
             mutex.withLock {
-                DefaultNetworkMonitor.start(vpnService)
+                DefaultNetworkMonitor.start(vpnService) { network ->
+                    runCatching {
+                        vpnService.setUnderlyingNetworks(
+                            if (network != null) arrayOf(network) else null
+                        )
+                    }
+                }
                 onStatus("Initializing Lantern core…")
 
                 val platform = LanternPlatformAdapter(
@@ -54,6 +63,8 @@ private class RealLanternBridge : LanternBridge {
                         runCatching {
                             Mobile.stopVPN()
                             Mobile.startVPN()
+                        }.onFailure { t ->
+                            Log.e(TAG, "restartService failed", t)
                         }
                     },
                     onClosedByCore = {},
@@ -62,26 +73,41 @@ private class RealLanternBridge : LanternBridge {
 
                 val dataDir = File(vpnService.filesDir, ".lantern").apply { mkdirs() }
                 val logDir = File(dataDir, "logs").apply { mkdirs() }
+                val logLevel = if (BuildConfig.DEBUG) "debug" else ""
                 val deviceId = runCatching {
                     Settings.Secure.getString(vpnService.contentResolver, Settings.Secure.ANDROID_ID)
                 }.getOrNull().orEmpty().ifBlank { "aimobix-device" }
+                val currentLocale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    vpnService.resources.configuration.locales[0] ?: Locale.getDefault()
+                } else {
+                    @Suppress("DEPRECATION")
+                    vpnService.resources.configuration.locale ?: Locale.getDefault()
+                }
+                val localeCode = "${currentLocale.language}_${currentLocale.country}"
 
-                val opts = Opts().apply {
+                fun newOpts(): Opts = Opts().apply {
                     this.dataDir = dataDir.absolutePath
                     this.logDir = logDir.absolutePath
-                    this.logLevel = if (BuildConfig.DEBUG) "debug" else ""
+                    this.logLevel = logLevel
                     this.deviceid = deviceId
                     this.appVersion = BuildConfig.VERSION_NAME
-                    this.locale = Locale.getDefault().language
+                    this.locale = localeCode
                     this.timeZone = TimeZone.getDefault().id
                     this.env = "prod"
                     this.platform = platform
                 }
 
-                if (!Mobile.isRadianceConnected()) {
-                    Mobile.startIPCServer(platform, opts)
+                // Match upstream Lantern init order: wire slog before any IPC/Radiance call.
+                runCatching {
+                    Mobile.initLogging(dataDir.absolutePath, logDir.absolutePath, logLevel)
+                }.onFailure { t ->
+                    Log.w(TAG, "initLogging failed", t)
+                }
+
+                if (!runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
+                    Mobile.startIPCServer(platform, newOpts())
                     Mobile.setupRadiance(
-                        opts,
+                        newOpts(),
                         object : FlutterEventEmitter {
                             override fun sendEvent(event: FlutterEvent?) {
                                 val type = event?.type.orEmpty()
@@ -140,4 +166,8 @@ private class RealLanternBridge : LanternBridge {
         runCatching { Mobile.isVPNConnected() }.getOrDefault(false)
 
     override fun currentLocation(): String = cachedLocation
+
+    companion object {
+        private const val TAG = "RealLanternBridge"
+    }
 }

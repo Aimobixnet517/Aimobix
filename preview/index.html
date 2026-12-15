@@ -164,6 +164,28 @@
 
   /* Circular IP tab */
   .ip-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .ip-bare {
+    margin-top: 14px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 16px;
+    font-weight: 500;
+    letter-spacing: 0.7px;
+    color: var(--text);
+    cursor: pointer;
+    padding: 6px 12px;
+    user-select: none;
+    transition: color 0.3s ease, opacity 0.25s ease;
+  }
+  .ip-bare.connected { color: var(--green); }
+  .ip-bare.refreshing { color: var(--amber-gold); }
+  .home-center {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding-bottom: 34px;
+  }
   .ip-pill {
     display: inline-flex;
     align-items: center;
@@ -646,57 +668,30 @@
           </button>
         </div>
 
-        <!-- Circular IP Tab -->
-        <div class="ip-wrap">
-          <div class="ip-pill" id="ipPill" role="button" tabindex="0">
-            <div class="ip-globe">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>
+        <!-- Dead-center Hero A Connect Button + ONLY bare IP text underneath -->
+        <div class="home-center">
+          <div class="connect-area">
+            <button class="connect-btn" id="connectBtn" aria-label="Connect VPN">
+              <div class="aura"></div>
+              <div class="pulse-ring"></div>
+              <div class="pulse-ring delay"></div>
+              <svg class="orbit-svg" viewBox="0 0 100 100">
+                <circle cx="50" cy="50" r="46" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="0.7"/>
+                <path id="orbitArc" d="M 50 4 A 46 46 0 0 1 92 31" fill="none" stroke="url(#aimobixGrad)" stroke-width="2.2" stroke-linecap="round"/>
               </svg>
-            </div>
-            <div class="ip-info">
-              <div class="ip-top">
-                <span data-i18n="yourIp">آی‌پی فعلی</span>
-                <span class="ip-cc" id="ipCc">IR</span>
-                <span id="ipLatency">48ms</span>
-              </div>
-              <div class="ip-addr" id="ipAddr">185.143.234.12</div>
-            </div>
-            <div class="ip-refresh-icon">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-                <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+              <svg class="orbit-inner" viewBox="0 0 100 100">
+                <path d="M 20 80 A 42 42 0 0 1 12 36" fill="none" stroke="#FFE047" stroke-width="1.6" stroke-linecap="round"/>
               </svg>
-            </div>
+              <svg class="hero-a" viewBox="0 0 100 100">
+                <use href="#aimobixFull" fill="url(#aimobixGrad)"/>
+              </svg>
+            </button>
           </div>
-          <div class="ip-hint" data-i18n="tapToRefresh">برای رفرش لمس کن (دموی بصری)</div>
+          <div class="ip-bare" id="ipBare" role="button" tabindex="0">185.143.234.12</div>
         </div>
 
-        <!-- Hero Exact A Connect Button -->
-        <div class="connect-area">
-          <button class="connect-btn" id="connectBtn" aria-label="Connect VPN">
-            <div class="aura"></div>
-            <div class="pulse-ring"></div>
-            <div class="pulse-ring delay"></div>
-            <svg class="orbit-svg" viewBox="0 0 100 100">
-              <circle cx="50" cy="50" r="46" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="0.7"/>
-              <path id="orbitArc" d="M 50 4 A 46 46 0 0 1 92 31" fill="none" stroke="url(#aimobixGrad)" stroke-width="2.2" stroke-linecap="round"/>
-            </svg>
-            <svg class="orbit-inner" viewBox="0 0 100 100">
-              <path d="M 20 80 A 42 42 0 0 1 12 36" fill="none" stroke="#FFE047" stroke-width="1.6" stroke-linecap="round"/>
-            </svg>
-            <svg class="hero-a" viewBox="0 0 100 100">
-              <use href="#aimobixFull" fill="url(#aimobixGrad)"/>
-            </svg>
-          </button>
-
-          <div class="status-line" id="statusLine">
-            <span class="status-dot"></span>
-            <span id="statusText" data-i18n="statusReady">آماده اتصال</span>
-          </div>
-          <div class="status-sub" id="statusSub" data-i18n="tapToConnect">برای اتصال روی A بزن</div>
-        </div>
-
-        <div style="height:8px"></div>
+        <div class="status-line" id="statusLine" style="display:none"><span class="status-dot"></span><span id="statusText"></span></div>
+        <div class="status-sub" id="statusSub" style="display:none"></div>
       </section>
 
       <!-- SETTINGS SCREEN -->
@@ -930,10 +925,7 @@ const connectBtn = document.getElementById('connectBtn');
 const statusLine = document.getElementById('statusLine');
 const statusText = document.getElementById('statusText');
 const statusSub = document.getElementById('statusSub');
-const ipPill = document.getElementById('ipPill');
-const ipAddr = document.getElementById('ipAddr');
-const ipCc = document.getElementById('ipCc');
-const ipLatency = document.getElementById('ipLatency');
+const ipBare = document.getElementById('ipBare');
 const orbitArc = document.getElementById('orbitArc');
 const splash = document.getElementById('splash');
 
@@ -977,15 +969,13 @@ function updateStatusCopy() {
 }
 
 function triggerIpRefresh(targetObj) {
-  ipPill.classList.add('refreshing');
-  ipAddr.textContent = I18N[lang].checkingIp;
+  ipBare.classList.add('refreshing');
+  ipBare.textContent = '…';
   setTimeout(() => {
-    ipPill.classList.remove('refreshing');
+    ipBare.classList.remove('refreshing');
     const src = targetObj || (phase === 'connected' ? activeExit : baseIp);
-    ipAddr.textContent = src.ip;
-    ipCc.textContent = src.cc;
-    ipLatency.textContent = src.ms;
-  }, 620);
+    ipBare.textContent = src.ip;
+  }, 520);
 }
 
 function setScreen(name) {
@@ -1028,7 +1018,7 @@ connectBtn.addEventListener('click', () => {
       elapsed = 0;
       connectBtn.classList.remove('connecting');
       connectBtn.classList.add('connected');
-      ipPill.classList.add('connected');
+      ipBare.classList.add('connected');
       statusLine.className = 'status-line connected';
       orbitArc.setAttribute('stroke', '#34D399');
       orbitArc.setAttribute('d', 'M 50 4 A 46 46 0 1 1 8 68');
@@ -1040,7 +1030,7 @@ connectBtn.addEventListener('click', () => {
     clearInterval(timerId);
     phase = 'idle';
     connectBtn.classList.remove('connected');
-    ipPill.classList.remove('connected');
+    ipBare.classList.remove('connected');
     statusLine.className = 'status-line';
     orbitArc.setAttribute('stroke', 'url(#aimobixGrad)');
     orbitArc.setAttribute('d', 'M 50 4 A 46 46 0 0 1 92 31');
@@ -1049,7 +1039,8 @@ connectBtn.addEventListener('click', () => {
   }
 });
 
-ipPill.addEventListener('click', () => triggerIpRefresh());
+ipBare.addEventListener('click', () => triggerIpRefresh());
+splash.addEventListener('click', () => splash.classList.add('gone'));
 navHome.addEventListener('click', () => setScreen('home'));
 navSettings.addEventListener('click', () => setScreen('settings'));
 centerABtn.addEventListener('click', () => setRibbon(!ribbonOpen));

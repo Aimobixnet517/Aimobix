@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import io.aimobix.vpn.service.AimobixVpnService
+import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.AimobixRoot
 import io.aimobix.vpn.ui.theme.AimobixTheme
 
@@ -20,15 +21,16 @@ class MainActivity : ComponentActivity() {
 
     private var pendingMethodId: String? = null
     private var pendingSmartRouting: Boolean = true
+    private var notificationPrompted: Boolean = false
 
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == RESULT_OK) {
-            val method = pendingMethodId ?: return@registerForActivityResult
-            AimobixVpnService.start(this, method, pendingSmartRouting)
-        }
+        val method = pendingMethodId
         pendingMethodId = null
+        if (result.resultCode == RESULT_OK && method != null) {
+            safeStartVpn(method, pendingSmartRouting)
+        }
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -39,16 +41,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-
         val app = application as AimobixApp
 
         setContent {
@@ -57,18 +49,32 @@ class MainActivity : ComponentActivity() {
                     preferencesStore = app.preferencesStore,
                     publicIpService = app.publicIpService,
                     engineUpdateRepository = app.engineUpdateRepository,
+                    onSplashFinished = {
+                        // Prompt notification permission only after splash completes so the system dialog
+                        // never overlaps or interrupts the vector intro animation.
+                        maybeRequestNotificationPermission()
+                    },
                     onRequestConnect = { methodId, smartRouting ->
-                        val prepareIntent = VpnService.prepare(this)
+                        val prepareIntent = runCatching { VpnService.prepare(this) }
+                            .onFailure { t ->
+                                VpnStateBus.setError(t.message ?: t::class.java.simpleName)
+                            }
+                            .getOrNull()
                         if (prepareIntent != null) {
                             pendingMethodId = methodId
                             pendingSmartRouting = smartRouting
-                            vpnPermissionLauncher.launch(prepareIntent)
+                            runCatching { vpnPermissionLauncher.launch(prepareIntent) }
+                                .onFailure { t ->
+                                    pendingMethodId = null
+                                    VpnStateBus.setError(t.message ?: t::class.java.simpleName)
+                                }
                         } else {
-                            AimobixVpnService.start(this, methodId, smartRouting)
+                            safeStartVpn(methodId, smartRouting)
                         }
                     },
                     onRequestDisconnect = {
-                        AimobixVpnService.stop(this)
+                        runCatching { AimobixVpnService.stop(this) }
+                            .onFailure { t -> VpnStateBus.setError(t.message ?: t::class.java.simpleName) }
                     },
                     onOpenExternalUrl = { url ->
                         runCatching {
@@ -76,6 +82,30 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                 )
+            }
+        }
+    }
+
+    private fun safeStartVpn(methodId: String, smartRouting: Boolean) {
+        runCatching {
+            AimobixVpnService.start(this, methodId, smartRouting)
+        }.onFailure { t ->
+            VpnStateBus.setError(t.message ?: t::class.java.simpleName)
+        }
+    }
+
+    private fun maybeRequestNotificationPermission() {
+        if (notificationPrompted) return
+        notificationPrompted = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                runCatching {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
         }
     }

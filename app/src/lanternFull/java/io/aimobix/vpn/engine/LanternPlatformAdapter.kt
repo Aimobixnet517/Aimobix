@@ -13,6 +13,7 @@ import android.os.Process
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.util.Log
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -47,7 +48,8 @@ import kotlin.coroutines.suspendCoroutine
 
 /**
  * Clean Aimobix implementation of Lantern's `utils.PlatformInterface` bound directly to
- * Android's `VpnService`. Zero UI dependency and minimal permission usage.
+ * Android's `VpnService`. Zero UI dependency and defensive JNI exception handling so
+ * unexpected OEM/Android edge cases never abort the Go runtime with SIGABRT.
  */
 class LanternPlatformAdapter(
     private val vpnService: VpnService,
@@ -56,8 +58,8 @@ class LanternPlatformAdapter(
     private val onClosedByCore: () -> Unit,
 ) : PlatformInterface {
 
-    private val connectivity: ConnectivityManager =
-        vpnService.getSystemService(ConnectivityManager::class.java)
+    private val connectivity: ConnectivityManager? =
+        runCatching { vpnService.getSystemService(ConnectivityManager::class.java) }.getOrNull()
 
     @Volatile
     private var tunFd: ParcelFileDescriptor? = null
@@ -75,7 +77,8 @@ class LanternPlatformAdapter(
     override fun useProcFS(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
 
     override fun autoDetectInterfaceControl(fd: Int) {
-        vpnService.protect(fd)
+        runCatching { vpnService.protect(fd) }
+            .onFailure { t -> Log.w(TAG, "protect($fd) failed", t) }
     }
 
     override fun openTun(tunOptions: TunOptions): Int {
@@ -84,46 +87,98 @@ class LanternPlatformAdapter(
             .setMtu(tunOptions.mtu)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setMetered(false)
+            runCatching { builder.setMetered(false) }
         }
 
+        var hasV4Addr = false
         val v4 = tunOptions.inet4Address
         while (v4.hasNext()) {
             val addr = v4.next()
-            builder.addAddress(addr.address(), addr.prefix())
+            runCatching { builder.addAddress(addr.address(), addr.prefix()) }
+            hasV4Addr = true
         }
 
+        var hasV6Addr = false
         val v6 = tunOptions.inet6Address
         while (v6.hasNext()) {
             val addr = v6.next()
-            builder.addAddress(addr.address(), addr.prefix())
+            runCatching { builder.addAddress(addr.address(), addr.prefix()) }
+            hasV6Addr = true
         }
 
         if (tunOptions.autoRoute) {
             if (tunOptions.dnsMode.value != Libbox.DNSModeDisabled) {
                 val dns = tunOptions.dnsServerAddress
                 while (dns.hasNext()) {
-                    builder.addDnsServer(dns.next())
+                    val server = dns.next()
+                    if (server.isNotBlank()) {
+                        runCatching { builder.addDnsServer(server) }
+                    }
                 }
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                var addedV4Route = false
                 val r4 = tunOptions.inet4RouteAddress
-                if (r4.hasNext()) {
-                    while (r4.hasNext()) {
-                        val p = r4.next()
+                while (r4.hasNext()) {
+                    val p = r4.next()
+                    runCatching {
                         builder.addRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                        addedV4Route = true
                     }
-                } else {
-                    builder.addRoute("0.0.0.0", 0)
                 }
+                if (!addedV4Route && hasV4Addr) {
+                    runCatching { builder.addRoute("0.0.0.0", 0) }
+                }
+
+                var addedV6Route = false
                 val r6 = tunOptions.inet6RouteAddress
                 while (r6.hasNext()) {
                     val p = r6.next()
-                    builder.addRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    runCatching {
+                        builder.addRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                        addedV6Route = true
+                    }
+                }
+                if (!addedV6Route && hasV6Addr) {
+                    runCatching { builder.addRoute("::", 0) }
+                }
+
+                val e4 = tunOptions.inet4RouteExcludeAddress
+                while (e4.hasNext()) {
+                    val p = e4.next()
+                    runCatching {
+                        builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    }
+                }
+                val e6 = tunOptions.inet6RouteExcludeAddress
+                while (e6.hasNext()) {
+                    val p = e6.next()
+                    runCatching {
+                        builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    }
                 }
             } else {
-                builder.addRoute("0.0.0.0", 0)
+                var addedAny = false
+                val r4 = tunOptions.inet4RouteRange
+                while (r4.hasNext()) {
+                    val p = r4.next()
+                    runCatching {
+                        builder.addRoute(p.address(), p.prefix())
+                        addedAny = true
+                    }
+                }
+                val r6 = tunOptions.inet6RouteRange
+                while (r6.hasNext()) {
+                    val p = r6.next()
+                    runCatching {
+                        builder.addRoute(p.address(), p.prefix())
+                        addedAny = true
+                    }
+                }
+                if (!addedAny && hasV4Addr) {
+                    runCatching { builder.addRoute("0.0.0.0", 0) }
+                }
             }
         }
 
@@ -144,13 +199,16 @@ class LanternPlatformAdapter(
         destinationAddress: String,
         destinationPort: Int,
     ): ConnectionOwner {
-        val uid = connectivity.getConnectionOwnerUid(
+        val cm = connectivity ?: error("ConnectivityManager unavailable")
+        val uid = cm.getConnectionOwnerUid(
             ipProtocol,
             InetSocketAddress(sourceAddress, sourcePort),
             InetSocketAddress(destinationAddress, destinationPort),
         )
         if (uid == Process.INVALID_UID) error("Connection owner not found")
-        val pkgs = vpnService.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
+        val pkgs = runCatching { vpnService.packageManager.getPackagesForUid(uid)?.toList() }
+            .getOrNull()
+            .orEmpty()
         return ConnectionOwner().apply {
             userId = uid
             userName = pkgs.firstOrNull().orEmpty()
@@ -159,32 +217,37 @@ class LanternPlatformAdapter(
     }
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        DefaultNetworkMonitor.startInterfaceMonitor(listener)
+        runCatching { DefaultNetworkMonitor.startInterfaceMonitor(listener) }
+            .onFailure { t -> Log.w(TAG, "startDefaultInterfaceMonitor failed", t) }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        DefaultNetworkMonitor.stopInterfaceMonitor()
+        runCatching { DefaultNetworkMonitor.stopInterfaceMonitor() }
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
+        val cm = connectivity ?: return SimpleInterfaceIterator(emptyList<lantern.io.libbox.NetworkInterface>().iterator())
+        val networks = runCatching { cm.allNetworks }.getOrDefault(emptyArray())
         val netInterfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }
             .getOrDefault(emptyList())
         val out = mutableListOf<lantern.io.libbox.NetworkInterface>()
 
-        for (network in connectivity.allNetworks) {
-            val lp = connectivity.getLinkProperties(network) ?: continue
-            val caps = connectivity.getNetworkCapabilities(network) ?: continue
-            val name = lp.interfaceName ?: continue
-            val ni = netInterfaces.firstOrNull { it.name == name }
-
+        for (network in networks) {
             runCatching {
+                val lp = cm.getLinkProperties(network) ?: return@runCatching
+                val caps = cm.getNetworkCapabilities(network) ?: return@runCatching
+                val name = lp.interfaceName ?: return@runCatching
+                val ni = netInterfaces.firstOrNull { it.name == name }
+
                 val box = lantern.io.libbox.NetworkInterface()
                 box.name = name
                 box.index = ni?.index ?: Os.if_nametoindex(name)
                 box.mtu = ni?.mtu ?: lp.mtu.takeIf { it > 0 } ?: 1500
                 box.dnsServer = SimpleStringIterator(lp.dnsServers.mapNotNull { it.hostAddress }.iterator())
                 box.gateway = SimpleStringIterator(
-                    lp.routes.mapNotNull { it.gateway }
+                    lp.routes
+                        .filter { it.destination.prefixLength == 0 }
+                        .mapNotNull { it.gateway }
                         .filterNot { it.isAnyLocalAddress }
                         .mapNotNull { it.hostAddress }
                         .iterator()
@@ -203,10 +266,20 @@ class LanternPlatformAdapter(
                 } else {
                     0
                 }
-                flags = flags or OsConstants.IFF_MULTICAST
+                if (ni != null) {
+                    if (ni.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
+                    if (ni.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
+                    if (runCatching { ni.supportsMulticast() }.getOrDefault(false)) {
+                        flags = flags or OsConstants.IFF_MULTICAST
+                    }
+                } else {
+                    flags = flags or OsConstants.IFF_MULTICAST
+                }
                 box.flags = flags
                 box.metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                 out.add(box)
+            }.onFailure { t ->
+                Log.w(TAG, "Skipping interface entry", t)
             }
         }
         return SimpleInterfaceIterator(out.iterator())
@@ -219,10 +292,12 @@ class LanternPlatformAdapter(
     override fun registerMyInterface(name: String?) {}
     override fun sendNotification(notification: Notification?) {}
     override fun cancelNotification(identifier: String?, typeID: Int) {}
-    override fun restartService() = onRestartRequested()
+    override fun restartService() {
+        onRestartRequested()
+    }
     override fun postServiceClose() {
         closeTun()
-        onClosedByCore()
+        runCatching { onClosedByCore() }
     }
 
     override fun startNeighborMonitor(listener: NeighborUpdateListener?) {
@@ -280,58 +355,28 @@ class LanternPlatformAdapter(
         override fun hasNext(): Boolean = it.hasNext()
         override fun next(): String = it.next()
     }
+
+    companion object {
+        private const val TAG = "LanternPlatformAdapter"
+    }
 }
 
 private object AimobixLocalResolver : LocalDNSTransport {
 
+    private const val RCODE_SERVFAIL = 2
     private const val RCODE_NXDOMAIN = 3
 
     override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
     @RequiresApi(Build.VERSION_CODES.Q)
     override fun exchange(ctx: ExchangeContext, message: ByteArray) {
-        val network = DefaultNetworkMonitor.defaultNetwork ?: error("No default network")
-        runBlocking {
-            suspendCoroutine { cont ->
-                val resumed = AtomicBoolean(false)
-                val signal = CancellationSignal()
-                ctx.onCancel {
-                    signal.cancel()
-                    if (resumed.compareAndSet(false, true)) {
-                        cont.resumeWithException(CancellationException())
-                    }
-                }
-                DnsResolver.getInstance().rawQuery(
-                    network,
-                    message,
-                    DnsResolver.FLAG_NO_RETRY,
-                    Dispatchers.IO.asExecutor(),
-                    signal,
-                    object : DnsResolver.Callback<ByteArray> {
-                        override fun onAnswer(answer: ByteArray, rcode: Int) {
-                            if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
-                            if (resumed.compareAndSet(false, true)) cont.resume(Unit)
-                        }
-
-                        override fun onError(error: DnsResolver.DnsException) {
-                            val cause = error.cause
-                            if (cause is ErrnoException) {
-                                ctx.errnoCode(cause.errno)
-                                if (resumed.compareAndSet(false, true)) cont.resume(Unit)
-                            } else if (resumed.compareAndSet(false, true)) {
-                                cont.resumeWithException(error)
-                            }
-                        }
-                    },
-                )
-            }
+        val network = DefaultNetworkMonitor.defaultNetwork
+        if (network == null) {
+            runCatching { ctx.errorCode(RCODE_SERVFAIL) }
+            return
         }
-    }
-
-    override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
-        val activeNetwork = DefaultNetworkMonitor.defaultNetwork ?: error("No default network")
-        runBlocking {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        try {
+            runBlocking {
                 suspendCoroutine { cont ->
                     val resumed = AtomicBoolean(false)
                     val signal = CancellationSignal()
@@ -341,61 +386,124 @@ private object AimobixLocalResolver : LocalDNSTransport {
                             cont.resumeWithException(CancellationException())
                         }
                     }
-                    val cb = object : DnsResolver.Callback<Collection<InetAddress>> {
-                        override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
-                            if (rcode == 0) {
-                                ctx.success(answer.mapNotNull { it.hostAddress }.joinToString("\n"))
-                            } else {
-                                ctx.errorCode(rcode)
-                            }
-                            if (resumed.compareAndSet(false, true)) cont.resume(Unit)
-                        }
-
-                        override fun onError(error: DnsResolver.DnsException) {
-                            val cause = error.cause
-                            if (cause is ErrnoException) {
-                                ctx.errnoCode(cause.errno)
+                    DnsResolver.getInstance().rawQuery(
+                        network,
+                        message,
+                        DnsResolver.FLAG_NO_RETRY,
+                        Dispatchers.IO.asExecutor(),
+                        signal,
+                        object : DnsResolver.Callback<ByteArray> {
+                            override fun onAnswer(answer: ByteArray, rcode: Int) {
+                                runCatching {
+                                    if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
+                                }
                                 if (resumed.compareAndSet(false, true)) cont.resume(Unit)
-                            } else if (resumed.compareAndSet(false, true)) {
-                                cont.resumeWithException(error)
+                            }
+
+                            override fun onError(error: DnsResolver.DnsException) {
+                                val cause = error.cause
+                                runCatching {
+                                    if (cause is ErrnoException) {
+                                        ctx.errnoCode(cause.errno)
+                                    } else {
+                                        ctx.errorCode(RCODE_SERVFAIL)
+                                    }
+                                }
+                                if (resumed.compareAndSet(false, true)) cont.resume(Unit)
+                            }
+                        },
+                    )
+                }
+            }
+        } catch (_: CancellationException) {
+            // Cancelled cleanly by Go core.
+        } catch (_: Throwable) {
+            runCatching { ctx.errorCode(RCODE_SERVFAIL) }
+        }
+    }
+
+    override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
+        val activeNetwork = DefaultNetworkMonitor.defaultNetwork
+        if (activeNetwork == null) {
+            runCatching { ctx.errorCode(RCODE_SERVFAIL) }
+            return
+        }
+        try {
+            runBlocking {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    suspendCoroutine { cont ->
+                        val resumed = AtomicBoolean(false)
+                        val signal = CancellationSignal()
+                        ctx.onCancel {
+                            signal.cancel()
+                            if (resumed.compareAndSet(false, true)) {
+                                cont.resumeWithException(CancellationException())
                             }
                         }
+                        val cb = object : DnsResolver.Callback<Collection<InetAddress>> {
+                            override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
+                                runCatching {
+                                    if (rcode == 0) {
+                                        ctx.success(answer.mapNotNull { it.hostAddress }.joinToString("\n"))
+                                    } else {
+                                        ctx.errorCode(rcode)
+                                    }
+                                }
+                                if (resumed.compareAndSet(false, true)) cont.resume(Unit)
+                            }
+
+                            override fun onError(error: DnsResolver.DnsException) {
+                                val cause = error.cause
+                                runCatching {
+                                    if (cause is ErrnoException) {
+                                        ctx.errnoCode(cause.errno)
+                                    } else {
+                                        ctx.errorCode(RCODE_SERVFAIL)
+                                    }
+                                }
+                                if (resumed.compareAndSet(false, true)) cont.resume(Unit)
+                            }
+                        }
+                        val type = when {
+                            network.endsWith("4") -> DnsResolver.TYPE_A
+                            network.endsWith("6") -> DnsResolver.TYPE_AAAA
+                            else -> null
+                        }
+                        if (type != null) {
+                            DnsResolver.getInstance().query(
+                                activeNetwork,
+                                domain,
+                                type,
+                                DnsResolver.FLAG_NO_RETRY,
+                                Dispatchers.IO.asExecutor(),
+                                signal,
+                                cb,
+                            )
+                        } else {
+                            DnsResolver.getInstance().query(
+                                activeNetwork,
+                                domain,
+                                DnsResolver.FLAG_NO_RETRY,
+                                Dispatchers.IO.asExecutor(),
+                                signal,
+                                cb,
+                            )
+                        }
                     }
-                    val type = when {
-                        network.endsWith("4") -> DnsResolver.TYPE_A
-                        network.endsWith("6") -> DnsResolver.TYPE_AAAA
-                        else -> null
+                } else {
+                    val answer = try {
+                        activeNetwork.getAllByName(domain)
+                    } catch (_: UnknownHostException) {
+                        runCatching { ctx.errorCode(RCODE_NXDOMAIN) }
+                        return@runBlocking
                     }
-                    if (type != null) {
-                        DnsResolver.getInstance().query(
-                            activeNetwork,
-                            domain,
-                            type,
-                            DnsResolver.FLAG_NO_RETRY,
-                            Dispatchers.IO.asExecutor(),
-                            signal,
-                            cb,
-                        )
-                    } else {
-                        DnsResolver.getInstance().query(
-                            activeNetwork,
-                            domain,
-                            DnsResolver.FLAG_NO_RETRY,
-                            Dispatchers.IO.asExecutor(),
-                            signal,
-                            cb,
-                        )
-                    }
+                    runCatching { ctx.success(answer.mapNotNull { it.hostAddress }.joinToString("\n")) }
                 }
-            } else {
-                val answer = try {
-                    activeNetwork.getAllByName(domain)
-                } catch (_: UnknownHostException) {
-                    ctx.errorCode(RCODE_NXDOMAIN)
-                    return@runBlocking
-                }
-                ctx.success(answer.mapNotNull { it.hostAddress }.joinToString("\n"))
             }
+        } catch (_: CancellationException) {
+            // Cancelled cleanly by Go core.
+        } catch (_: Throwable) {
+            runCatching { ctx.errorCode(RCODE_SERVFAIL) }
         }
     }
 }

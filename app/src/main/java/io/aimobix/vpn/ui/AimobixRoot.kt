@@ -54,6 +54,7 @@ fun AimobixRoot(
     preferencesStore: PreferencesStore,
     publicIpService: PublicIpService,
     engineUpdateRepository: EngineUpdateRepository,
+    onSplashFinished: () -> Unit,
     onRequestConnect: (methodId: String, smartRouting: Boolean) -> Unit,
     onRequestDisconnect: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -230,7 +231,10 @@ fun AimobixRoot(
             if (showSplash) {
                 SplashOverlay(
                     draftBadge = copy.draftBadge,
-                    onFinished = { showSplash = false },
+                    onFinished = {
+                        showSplash = false
+                        onSplashFinished()
+                    },
                 )
             }
         }

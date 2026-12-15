@@ -12,7 +12,8 @@ import java.net.NetworkInterface
 import java.util.concurrent.Executors
 
 /**
- * Tracks the device's physical default network and reports interface changes to Lantern's sing-box core.
+ * Tracks the device's physical default network, updates VpnService.setUnderlyingNetworks,
+ * and reports interface changes to Lantern's sing-box core.
  */
 object DefaultNetworkMonitor {
 
@@ -29,14 +30,19 @@ object DefaultNetworkMonitor {
     @Volatile
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    @Volatile
+    private var onNetworkChanged: ((Network?) -> Unit)? = null
+
     private val updateExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "aimobix-net-monitor").apply { isDaemon = true }
     }
 
-    fun start(context: Context) {
+    fun start(context: Context, onUnderlyingNetwork: ((Network?) -> Unit)? = null) {
         val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
         connectivityManager = cm
-        defaultNetwork = cm.activeNetwork
+        onNetworkChanged = onUnderlyingNetwork
+        defaultNetwork = runCatching { cm.activeNetwork }.getOrNull()
+        runCatching { onUnderlyingNetwork?.invoke(defaultNetwork) }
         if (networkCallback != null) return
 
         val request = NetworkRequest.Builder()
@@ -47,13 +53,16 @@ object DefaultNetworkMonitor {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 defaultNetwork = network
+                runCatching { onNetworkChanged?.invoke(network) }
                 publishInterfaceUpdate(network)
             }
 
             override fun onLost(network: Network) {
                 if (defaultNetwork == network) {
-                    defaultNetwork = cm.activeNetwork
-                    publishInterfaceUpdate(defaultNetwork)
+                    val next = runCatching { cm.activeNetwork }.getOrNull()
+                    defaultNetwork = next
+                    runCatching { onNetworkChanged?.invoke(next) }
+                    publishInterfaceUpdate(next)
                 }
             }
         }
@@ -83,6 +92,8 @@ object DefaultNetworkMonitor {
         if (cm != null && cb != null) {
             runCatching { cm.unregisterNetworkCallback(cb) }
         }
+        runCatching { onNetworkChanged?.invoke(null) }
+        onNetworkChanged = null
         networkCallback = null
         defaultNetwork = null
     }
@@ -95,7 +106,8 @@ object DefaultNetworkMonitor {
                 runCatching { listener.updateDefaultInterface("", -1, false, false) }
                 return@execute
             }
-            val ifName = cm.getLinkProperties(network)?.interfaceName ?: return@execute
+            val ifName = runCatching { cm.getLinkProperties(network)?.interfaceName }.getOrNull()
+                ?: return@execute
             val ifIndex = runCatching {
                 NetworkInterface.getByName(ifName)?.index ?: Os.if_nametoindex(ifName)
             }.getOrDefault(-1)

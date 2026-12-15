@@ -23,9 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,12 +34,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.aimobix.vpn.R
 import io.aimobix.vpn.model.AppScreen
 import io.aimobix.vpn.ui.components.AimobixLogoVector.drawAimobixMark
 import io.aimobix.vpn.ui.strings.AimobixCopy
@@ -114,7 +112,7 @@ fun CircularBottomDock(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             DockNavItem(
-                icon = Icons.Rounded.Home,
+                iconRes = R.drawable.ic_ui_home,
                 label = copy.home,
                 selected = currentScreen == AppScreen.HOME && !methodsOpen,
                 onClick = {
@@ -127,7 +125,7 @@ fun CircularBottomDock(
             Spacer(modifier = Modifier.width(68.dp))
 
             DockNavItem(
-                icon = Icons.Rounded.Tune,
+                iconRes = R.drawable.ic_ui_tune,
                 label = copy.settings,
                 selected = currentScreen == AppScreen.SETTINGS && !methodsOpen,
                 onClick = {
@@ -189,7 +187,7 @@ fun CircularBottomDock(
 
 @Composable
 private fun DockNavItem(
-    icon: ImageVector,
+    iconRes: Int,
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -223,7 +221,7 @@ private fun DockNavItem(
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
-            imageVector = icon,
+            painter = painterResource(iconRes),
             contentDescription = label,
             tint = tint,
             modifier = Modifier.size(21.dp),
