@@ -196,5 +196,18 @@ class AimobixUnitTest {
         assertTrue(pkgs.contains("cab.snapp.passenger"))
         assertTrue(pkgs.contains("com.digikala"))
         assertTrue(pkgs.contains("ir.divar"))
+
+        val enabledJson = IranBypassProfile.buildSplitTunnelJson(enabled = true)
+        assertTrue(enabledJson.contains("\"version\":3"))
+        assertTrue(enabledJson.contains("\"mode\":\"or\""))
+        assertTrue(enabledJson.contains("disable.rule"))
+        assertTrue(enabledJson.contains("\".ir\""))
+        assertTrue(enabledJson.contains("\"digikala.com\""))
+        assertTrue(IranBypassProfile.hasAllCanonicalSuffixes(enabledJson))
+        assertFalse(IranBypassProfile.hasAllCanonicalSuffixes("""{"version":3,"rules":[]}"""))
+
+        val disabledJson = IranBypassProfile.buildSplitTunnelJson(enabled = false)
+        assertTrue(disabledJson.contains("\"mode\":\"and\""))
+        assertTrue(IranBypassProfile.hasAllCanonicalSuffixes(disabledJson))
     }
 }

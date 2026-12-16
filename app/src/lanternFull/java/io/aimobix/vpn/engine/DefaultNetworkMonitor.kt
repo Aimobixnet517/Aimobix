@@ -190,22 +190,39 @@ object DefaultNetworkMonitor {
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
     }
 
+    private fun isValidatedPhysical(cm: ConnectivityManager, network: Network): Boolean {
+        val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
     private fun findPhysicalNetwork(cm: ConnectivityManager): Network? = runCatching {
         val active = cm.activeNetwork
-        if (active != null && isPhysicalInternet(cm, active)) return active
+        if (active != null && isValidatedPhysical(cm, active)) return active
 
         @Suppress("DEPRECATION")
         val all = cm.allNetworks
-        // Prefer Wi-Fi/Ethernet, then cellular, skipping VPN networks.
+        // Prefer validated Wi-Fi/Ethernet/cellular first (avoids aborted/stale interfaces
+        // during Wi-Fi <-> 4.5G or competing-VPN handovers), then unvalidated physical links.
         all.firstOrNull { net ->
-            isPhysicalInternet(cm, net) &&
+            isValidatedPhysical(cm, net) &&
                 cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         } ?: all.firstOrNull { net ->
-            isPhysicalInternet(cm, net) &&
+            isValidatedPhysical(cm, net) &&
                 cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
         } ?: all.firstOrNull { net ->
-            isPhysicalInternet(cm, net)
-        }
+            isValidatedPhysical(cm, net)
+        } ?: active?.takeIf { isPhysicalInternet(cm, it) }
+            ?: all.firstOrNull { net ->
+                isPhysicalInternet(cm, net) &&
+                    cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            } ?: all.firstOrNull { net ->
+                isPhysicalInternet(cm, net) &&
+                    cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            } ?: all.firstOrNull { net ->
+                isPhysicalInternet(cm, net)
+            }
     }.getOrNull()
 
     private fun publishInterfaceUpdate(network: Network?) {

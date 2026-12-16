@@ -164,4 +164,25 @@ object IranBypassProfile {
             canonicalSuffix(spec) !in existing
         }
     }
+
+    /** True when the on-disk `split-tunnel.json` already contains all canonical domain suffixes. */
+    fun hasAllCanonicalSuffixes(fileContent: String?): Boolean {
+        if (fileContent.isNullOrBlank()) return false
+        val lower = fileContent.lowercase()
+        return lower.contains("\"version\"") &&
+            lower.contains("disable.rule") &&
+            DOMAIN_SUFFIXES.all { spec -> lower.contains("\"${canonicalSuffix(spec)}\"") }
+    }
+
+    /**
+     * Builds a valid `sing-box` `PlainRuleSetCompat` v3 JSON matching `getlantern/radiance`
+     * `vpn/split_tunnel.go` (`saveLocked` + `defaultRule`) byte-for-byte in structure so
+     * Aimobix can seed all Iranian bypass rules in a single atomic file write before Radiance
+     * boots (avoiding 54 separate reloads and zero GitHub rule-set downloads).
+     */
+    fun buildSplitTunnelJson(enabled: Boolean): String {
+        val outerMode = if (enabled) "or" else "and"
+        val suffixes = DOMAIN_SUFFIXES.joinToString(",") { "\"${canonicalSuffix(it)}\"" }
+        return """{"version":3,"rules":[{"type":"logical","mode":"$outerMode","rules":[{"type":"logical","mode":"and","rules":[{"domain":["disable.rule"]},{"domain":["disable.rule"],"invert":true}]},{"type":"logical","mode":"or","rules":[{"domain_suffix":[$suffixes]}]}]}]}"""
+    }
 }

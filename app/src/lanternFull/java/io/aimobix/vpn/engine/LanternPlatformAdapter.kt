@@ -239,7 +239,8 @@ internal class LanternPlatformAdapter(
                 protectFd = { fd -> vpnService.protect(fd) },
                 establish = {
                     closeTun()
-                    builder.establish() ?: error("VPN permission is not prepared or was revoked")
+                    builder.establish()
+                        ?: error("VPN permission revoked (close any other active VPN app and tap A again)")
                 },
             )
         } catch (t: Throwable) {
@@ -452,7 +453,7 @@ internal object AimobixLocalResolver : LocalDNSTransport {
                     DnsResolver.getInstance().rawQuery(
                         network,
                         message,
-                        DnsResolver.FLAG_NO_RETRY,
+                        DnsResolver.FLAG_EMPTY,
                         Dispatchers.IO.asExecutor(),
                         signal,
                         object : DnsResolver.Callback<ByteArray> {
@@ -537,7 +538,7 @@ internal object AimobixLocalResolver : LocalDNSTransport {
                                 activeNetwork,
                                 domain,
                                 type,
-                                DnsResolver.FLAG_NO_RETRY,
+                                DnsResolver.FLAG_EMPTY,
                                 Dispatchers.IO.asExecutor(),
                                 signal,
                                 cb,
@@ -546,7 +547,7 @@ internal object AimobixLocalResolver : LocalDNSTransport {
                             DnsResolver.getInstance().query(
                                 activeNetwork,
                                 domain,
-                                DnsResolver.FLAG_NO_RETRY,
+                                DnsResolver.FLAG_EMPTY,
                                 Dispatchers.IO.asExecutor(),
                                 signal,
                                 cb,

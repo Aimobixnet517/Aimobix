@@ -206,6 +206,10 @@ private class RealLanternBridge : LanternBridge {
         ConnectTrace.record("Mobile.isRadianceConnected() -> $alreadyReady")
         if (alreadyReady) return
 
+        // Pre-seed offline Iranian split-tunnel rules in a single atomic file write before
+        // Radiance reads `split-tunnel.json` into memory (zero GitHub downloads, zero churn).
+        preSeedSplitTunnelFile(context)
+
         val optsForIpc = buildOpts(context, platformDelegate)
         lastOptsSummary = "ver=${optsForIpc.appVersion} loc=${optsForIpc.locale} tz=${optsForIpc.timeZone}"
         ConnectTrace.record("opts $lastOptsSummary env=${optsForIpc.env}")
@@ -455,8 +459,13 @@ private class RealLanternBridge : LanternBridge {
                 }
 
                 currentSmartRouting = smartRouting
+                // Always keep Lantern's server-side smart_routing OFF: in Iran it attempts to
+                // download geosite-ir & geosite-apple* from raw.githubusercontent.com / jsdelivr,
+                // which time out on Iranian DNS and stall startup/proxyless-hedge. Aimobix's own
+                // Smart Routing toggle drives offline split-tunnel (*.ir + Iranian domains) AND
+                // OS-level Iranian app exclusions instead — fast, deterministic, zero downloads.
+                runCatching { Mobile.setSmartRoutingEnabled(false) }
                 applyIranBypassRules(smartRouting)
-                runCatching { Mobile.setSmartRoutingEnabled(smartRouting) }
                 onStatus("Establishing tunnel…")
                 val tVpn = SystemClock.elapsedRealtime()
                 ConnectTrace.record("Mobile.startVPN()…")
@@ -527,19 +536,40 @@ private class RealLanternBridge : LanternBridge {
             currentSmartRouting = enabled
             if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
                 runCatching {
-                    val prevSmart = runCatching { Mobile.isSmartRoutingEnabled() }.getOrDefault(!enabled)
+                    // Keep core remote smart_routing OFF (blocked GitHub rule-sets); apply
+                    // Aimobix's offline Iran split-tunnel + OS-level app exclusions cleanly.
+                    runCatching { Mobile.setSmartRoutingEnabled(false) }
                     applyIranBypassRules(enabled)
-                    // Radiance's maybeRestartVPN restarts the tunnel automatically when smart_routing flips;
-                    // if it already matched, restart explicitly so split-tunnel & excluded Iranian apps apply now.
-                    Mobile.setSmartRoutingEnabled(enabled)
-                    if (prevSmart == enabled && runCatching { Mobile.isVPNConnected() }.getOrDefault(false)) {
+                    if (runCatching { Mobile.isVPNConnected() }.getOrDefault(false)) {
                         Mobile.restartVPN()
                     }
-                    ConnectTrace.record("Applied smartRouting=$enabled live (prev=$prevSmart)")
+                    ConnectTrace.record("Applied offline IranSmartRouting=$enabled live")
                 }.onFailure { t ->
                     ConnectTrace.record("setSmartRouting($enabled) err: ${describeChain(t)}")
                 }
             }
+        }
+    }
+
+    private fun preSeedSplitTunnelFile(context: Context) {
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences("aimobix_prefs_v1", Context.MODE_PRIVATE)
+            val smartOn = prefs.getBoolean("smart_routing", true)
+            currentSmartRouting = smartOn
+            val file = File(resolveDataDir(context), "split-tunnel.json")
+            val existing = if (file.exists()) runCatching { file.readText(Charsets.UTF_8) }.getOrNull() else null
+            if (!IranBypassProfile.hasAllCanonicalSuffixes(existing)) {
+                val json = IranBypassProfile.buildSplitTunnelJson(enabled = smartOn)
+                val tmp = File(file.parentFile, "split-tunnel.json.tmp")
+                tmp.writeText(json, Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(json, Charsets.UTF_8)
+                    tmp.delete()
+                }
+                ConnectTrace.record("Pre-seeded split-tunnel.json (${json.length}B enabled=$smartOn)")
+            }
+        }.onFailure { t ->
+            ConnectTrace.record("preSeed split-tunnel warn: ${describeChain(t)}")
         }
     }
 
@@ -563,8 +593,9 @@ private class RealLanternBridge : LanternBridge {
             }
             Mobile.setSplitTunnelingEnabled(enabled)
             val splitOn = runCatching { Mobile.isSplitTunnelingEnabled() }.getOrDefault(false)
+            val coreSmart = runCatching { Mobile.isSmartRoutingEnabled() }.getOrDefault(false)
             ConnectTrace.record(
-                "IranBypass(enabled=$enabled split=$splitOn added=$added failed=$failed total=${IranBypassProfile.DOMAIN_SUFFIXES.size})"
+                "IranBypass(on=$enabled split=$splitOn coreSmart=$coreSmart added=$added fail=$failed total=${IranBypassProfile.DOMAIN_SUFFIXES.size})"
             )
         }.onFailure { t ->
             ConnectTrace.record("IranBypass err: ${describeChain(t)}")

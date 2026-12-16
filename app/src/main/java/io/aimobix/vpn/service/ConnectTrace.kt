@@ -22,7 +22,7 @@ object ConnectTrace {
     private val ERROR_OR_FATAL_REGEX = Regex("level=(ERROR|FATAL)", RegexOption.IGNORE_CASE)
     private val WARN_REGEX = Regex("level=WARN", RegexOption.IGNORE_CASE)
     private val NOISE_REGEX = Regex(
-        "Connection owner not found|searchProcessInfo|inbound connection from 127\\.0\\.0\\.1|inbound/mixed\\[bypass-in\\]|inbound DNS packet|exchanged A\\s+|user_messages|race_transport\\.go",
+        "Connection owner not found|searchProcessInfo|inbound connection from 127\\.0\\.0\\.1|inbound/mixed\\[bypass-in\\]|inbound DNS packet|exchanged A\\s+|user_messages|race_transport\\.go|got DNS:|offline URL test",
         RegexOption.IGNORE_CASE,
     )
     private val TRAFFIC_REGEX = Regex(
