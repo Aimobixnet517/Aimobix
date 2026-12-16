@@ -1,5 +1,7 @@
 package io.aimobix.vpn.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,11 +13,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,10 +26,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,14 +39,17 @@ import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.AimobixApp
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.AppSettings
+import io.aimobix.vpn.ui.components.GlassToggleSwitch
+import io.aimobix.vpn.ui.components.GlobeGlassBadge
+import io.aimobix.vpn.ui.components.LanguageGlassBadge
+import io.aimobix.vpn.ui.components.RoutingGlassBadge
 import io.aimobix.vpn.ui.components.glassSurface
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
 
 /**
- * Minimal frosted-glass Settings screen containing only Connection Settings
- * (smart routing, auto-refresh IP, language selector) plus an optional local
- * crash diagnostics card shown exclusively when a prior crash log exists.
+ * Liquid-Glass Settings screen with sculpted 3D glass icons, custom glossy toggle switches,
+ * and a clean floating header.
  */
 @Composable
 fun SettingsScreen(
@@ -63,68 +69,68 @@ fun SettingsScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
-            .padding(top = 14.dp, bottom = 128.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(top = 18.dp, bottom = 132.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Frosted glass header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .glassSurface(
-                    shape = RoundedCornerShape(22.dp),
-                    topAlpha = 0.11f,
-                    bottomAlpha = 0.04f,
-                    borderTopAlpha = 0.24f,
-                    borderBottomAlpha = 0.07f,
-                    accentTint = AimobixColors.AmberMid,
-                    tintAlpha = 0.44f,
-                )
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = copy.settings,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = AimobixColors.TextPrimary,
-            )
-        }
+        // Minimal floating gradient title (matches Home's borderless liquid-glass minimalism)
+        Text(
+            text = copy.settings,
+            style = TextStyle(
+                fontSize = 26.sp,
+                fontWeight = FontWeight.ExtraBold,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.White, Color(0xFFFFEAB0), AimobixColors.AmberMid),
+                ),
+            ),
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
 
-        // Connection settings card (the single kept settings section)
         GlassSettingsCard(title = copy.generalSectionTitle) {
             ToggleRow(
+                badge = { RoutingGlassBadge(size = 38.dp) },
                 title = copy.smartRouting,
                 subtitle = copy.smartRoutingDesc,
                 checked = settings.smartRouting,
                 onCheckedChange = onToggleSmartRouting,
             )
-            Spacer(modifier = Modifier.height(14.dp))
+
+            Spacer(modifier = Modifier.height(16.dp))
+
             ToggleRow(
+                badge = { GlobeGlassBadge(size = 38.dp) },
                 title = copy.autoRefreshIp,
                 subtitle = copy.autoRefreshIpDesc,
                 checked = settings.autoRefreshIp,
                 onCheckedChange = onToggleAutoRefreshIp,
             )
-            Spacer(modifier = Modifier.height(16.dp))
+
+            Spacer(modifier = Modifier.height(18.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = copy.language,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = AimobixColors.TextPrimary,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    LanguageGlassBadge(size = 38.dp)
+                    Text(
+                        text = copy.language,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AimobixColors.TextPrimary,
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .glassSurface(
                             shape = RoundedCornerShape(percent = 50),
-                            topAlpha = 0.10f,
-                            bottomAlpha = 0.03f,
-                            borderTopAlpha = 0.22f,
-                            tintAlpha = 0.50f,
+                            topAlpha = 0.14f,
+                            bottomAlpha = 0.04f,
+                            borderTopAlpha = 0.30f,
+                            tintAlpha = 0.48f,
                         )
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -143,7 +149,6 @@ fun SettingsScreen(
             }
         }
 
-        // Shown ONLY if a prior uncaught crash was recorded locally
         if (lastCrash.isNotBlank()) {
             GlassSettingsCard(title = copy.crashLogTitle) {
                 Text(
@@ -183,15 +188,15 @@ private fun GlassSettingsCard(
         modifier = Modifier
             .fillMaxWidth()
             .glassSurface(
-                shape = RoundedCornerShape(26.dp),
-                topAlpha = 0.13f,
-                bottomAlpha = 0.04f,
-                borderTopAlpha = 0.28f,
-                borderBottomAlpha = 0.08f,
+                shape = RoundedCornerShape(28.dp),
+                topAlpha = 0.18f,
+                bottomAlpha = 0.06f,
+                borderTopAlpha = 0.38f,
+                borderBottomAlpha = 0.10f,
                 accentTint = AimobixColors.AmberMid,
-                borderWidth = 1.dp,
-                tintColor = Color(0xFF121018),
-                tintAlpha = 0.56f,
+                borderWidth = 1.05.dp,
+                tintColor = Color(0xFF131625),
+                tintAlpha = 0.50f,
             )
             .padding(18.dp),
     ) {
@@ -200,9 +205,9 @@ private fun GlassSettingsCard(
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.4.sp,
-            color = AimobixColors.AmberMid,
+            color = AimobixColors.AmberGold,
         )
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(16.dp))
         content()
     }
 }
@@ -220,8 +225,8 @@ private fun SmallGlassChip(
         color = accent,
         modifier = Modifier
             .clip(RoundedCornerShape(percent = 50))
-            .background(accent.copy(alpha = 0.14f))
-            .border(0.8.dp, accent.copy(alpha = 0.36f), RoundedCornerShape(percent = 50))
+            .background(accent.copy(alpha = 0.16f))
+            .border(0.8.dp, accent.copy(alpha = 0.38f), RoundedCornerShape(percent = 50))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     )
@@ -229,6 +234,7 @@ private fun SmallGlassChip(
 
 @Composable
 private fun ToggleRow(
+    badge: @Composable () -> Unit,
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -239,31 +245,31 @@ private fun ToggleRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(
-                text = title,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = AimobixColors.TextPrimary,
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                fontSize = 11.sp,
-                lineHeight = 16.sp,
-                color = AimobixColors.TextSecondary,
-            )
+        Row(
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            badge()
+            Spacer(modifier = Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = title,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AimobixColors.TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = AimobixColors.TextSecondary,
+                )
+            }
         }
-        Switch(
+        GlassToggleSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.Black,
-                checkedTrackColor = AimobixColors.AmberMid,
-                uncheckedThumbColor = AimobixColors.TextSecondary,
-                uncheckedTrackColor = Color.White.copy(alpha = 0.08f),
-                uncheckedBorderColor = Color.White.copy(alpha = 0.22f),
-            ),
         )
     }
 }
@@ -274,15 +280,25 @@ private fun LanguageChip(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val bg by animateColorAsState(
+        targetValue = if (selected) AimobixColors.AmberMid else Color.Transparent,
+        animationSpec = tween(220),
+        label = "langBg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) Color.Black else AimobixColors.TextSecondary,
+        animationSpec = tween(220),
+        label = "langFg",
+    )
     Text(
         text = label,
-        fontSize = 11.sp,
+        fontSize = 11.5.sp,
         fontWeight = FontWeight.SemiBold,
-        color = if (selected) Color.Black else AimobixColors.TextSecondary,
+        color = fg,
         modifier = Modifier
             .clip(RoundedCornerShape(percent = 50))
-            .background(if (selected) AimobixColors.AmberMid else Color.Transparent)
+            .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 5.dp),
+            .padding(horizontal = 13.dp, vertical = 6.dp),
     )
 }

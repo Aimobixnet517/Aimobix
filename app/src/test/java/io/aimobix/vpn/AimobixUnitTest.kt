@@ -3,12 +3,15 @@ package io.aimobix.vpn
 import io.aimobix.vpn.engine.EngineStartGate
 import io.aimobix.vpn.engine.IranBypassProfile
 import io.aimobix.vpn.engine.LanternEngine
+import io.aimobix.vpn.engine.LanternServers
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.SpeedConfigProfile
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
+import io.aimobix.vpn.model.ServerProbeStatus
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
+import io.aimobix.vpn.ui.strings.AimobixLinks
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -209,5 +212,58 @@ class AimobixUnitTest {
         val disabledJson = IranBypassProfile.buildSplitTunnelJson(enabled = false)
         assertTrue(disabledJson.contains("\"mode\":\"and\""))
         assertTrue(IranBypassProfile.hasAllCanonicalSuffixes(disabledJson))
+    }
+
+    @Test
+    fun lanternServers_parsesSortsFiltersAndFormatsFlags() {
+        val sampleJson = """
+            [
+              {"tag":"auto","type":"selector","location":{"country":"Auto","country_code":"","city":""}},
+              {"tag":"helper-1","type":"samizdat","location":{"country":"Germany","country_code":"DE","city":"Berlin"}},
+              {"tag":"nl-ams-1","type":"samizdat","location":{"country":"Netherlands","country_code":"NL","city":"Amsterdam"},"outbound":{"server":"1.2.3.4"},"selection_history":{"last_success_delay_ms":520,"consecutive_failures":0}},
+              {"tag":"de-fra-1","type":"vless","location":{"country":"Germany","country_code":"DE","city":"Frankfurt"},"outbound":{"server":"5.6.7.8"},"selection_history":{"last_success_delay_ms":145,"consecutive_failures":0}},
+              {"tag":"us-nyc-1","type":"hysteria2","location":{"country":"United States","country_code":"US","city":"New York"},"endpoint":{"server":"9.9.9.9"},"selection_history":{"last_success_delay_ms":0,"consecutive_failures":3}},
+              {"tag":"fr-par-1","type":"samizdat","location":{"country":"France","country_code":"FR","city":"Paris"}}
+            ]
+        """.trimIndent()
+
+        val nodes = LanternServers.parseServersJson(sampleJson, selectedTag = "de-fra-1", isTesting = false)
+        assertEquals(4, nodes.size)
+        // Fastest online first -> slow online -> untested -> failed
+        assertEquals("de-fra-1", nodes[0].tag)
+        assertTrue(nodes[0].isSelected)
+        assertEquals(ServerProbeStatus.ONLINE_FAST, nodes[0].status)
+        assertEquals("5.6.7.8", nodes[0].serverHost)
+
+        assertEquals("nl-ams-1", nodes[1].tag)
+        assertEquals(ServerProbeStatus.ONLINE_SLOW, nodes[1].status)
+
+        assertEquals("fr-par-1", nodes[2].tag)
+        assertEquals(ServerProbeStatus.UNTESTED, nodes[2].status)
+
+        assertEquals("us-nyc-1", nodes[3].tag)
+        assertEquals(ServerProbeStatus.FAILED, nodes[3].status)
+        assertEquals("9.9.9.9", nodes[3].serverHost)
+
+        assertEquals(emptyList<String>(), LanternServers.parseServersJson("not-json").map { it.tag })
+        assertEquals("🇩🇪", LanternServers.countryFlag("de"))
+        assertEquals("🌐", LanternServers.countryFlag(""))
+        assertEquals("🇩🇪 Frankfurt, Germany", LanternServers.formatLocationText("""{"tag":"de-fra-1","location":{"country":"Germany","country_code":"DE","city":"Frankfurt"}}"""))
+        assertEquals("Frankfurt — DE", LanternServers.formatLocationText("Frankfurt — DE"))
+    }
+
+    @Test
+    fun localizedMethodName_isStrictlySingleLanguageAndLinksMatch() {
+        val lantern = MethodRegistry.descriptorFor(LanternEngine.ID)
+        assertEquals("لنترن", lantern.localizedName(AppLanguage.FA))
+        assertEquals("Lantern", lantern.localizedName(AppLanguage.EN))
+        assertFalse(lantern.localizedName(AppLanguage.FA).contains("Lantern"))
+        assertFalse(lantern.localizedName(AppLanguage.EN).contains("لنترن"))
+        assertTrue(lantern.supportsConfigs)
+
+        assertEquals("https://github.com/Aimobixnet517/Aimobix", AimobixLinks.GITHUB_URL)
+        assertEquals("https://t.me/aimobix", AimobixLinks.TELEGRAM_URL)
+        assertEquals("https://youtube.com/@aimobix", AimobixLinks.YOUTUBE_1_URL)
+        assertEquals("https://youtube.com/@aimobixnet", AimobixLinks.YOUTUBE_2_URL)
     }
 }

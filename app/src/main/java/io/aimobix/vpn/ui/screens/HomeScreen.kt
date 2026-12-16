@@ -50,12 +50,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -71,7 +73,11 @@ import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.model.VpnRuntimeState
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
+import io.aimobix.vpn.ui.components.ConfigsGlassBadge
 import io.aimobix.vpn.ui.components.ConnectButton
+import io.aimobix.vpn.ui.components.GitHubGlassIcon
+import io.aimobix.vpn.ui.components.TelegramGlassIcon
+import io.aimobix.vpn.ui.components.YouTubeGlassIcon
 import io.aimobix.vpn.ui.components.glassSurface
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
@@ -79,27 +85,31 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 
 /**
- * Glassmorphic Aimobix Home screen:
- * - Frosted glass top bar with brand wordmark & active method selector pill.
- * - Floating top glass live status/trace pill (visible only while connecting, connected briefly,
- *   expanded by tap, or on error — zero clutter when idle).
- * - Automatically shows `.lantern/logs` highlights inside the error card so bootstrap/network
- *   failures can be diagnosed immediately without adb/logcat.
- * - Pure animated letter "A" connect button positioned higher up on screen to leave
- *   generous clean space underneath for future features.
- * - Directly beneath "A": ONLY the bare public IP text (zero icon, zero pill, zero border, zero label).
+ * Liquid-Glass Aimobix Home screen:
+ * - Zero top bar container/border/badge: ONLY the floating VPN name + 3D glossy social icons
+ *   (GitHub, Telegram, YouTube) float directly over the living glass backdrop.
+ * - Sculpted 3D optical glass connect medallion housing the animated Aimobix "A".
+ * - Directly beneath "A": bare public IP readout.
+ * - Directly beneath the IP (for Lantern & any future config-capable method): translucent
+ *   liquid-glass Configs tab opening the live-testing server sheet.
+ * - Expandable floating trace card appears only on connecting/error/tap (zero idle clutter).
  */
 @Composable
 fun HomeScreen(
     vpnState: VpnRuntimeState,
     ipInfo: IpInfo,
     activeMethod: VpnMethodDescriptor,
+    configCount: Int,
+    isTestingConfigs: Boolean,
     language: AppLanguage,
     copy: AimobixCopy,
     onConnectToggle: () -> Unit,
     onForceStop: () -> Unit,
     onRefreshIp: () -> Unit,
-    onOpenMethods: () -> Unit,
+    onOpenConfigs: () -> Unit,
+    onGitHubClick: () -> Unit,
+    onTelegramClick: () -> Unit,
+    onYouTubeClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -118,6 +128,17 @@ fun HomeScreen(
     var copiedFlash by remember { mutableStateOf(false) }
     var showConnectedToast by remember { mutableStateOf(false) }
     var elapsedMs by remember { mutableLongStateOf(0L) }
+
+    val pulse = rememberInfiniteTransition(label = "homePulse")
+    val pulseAlpha by pulse.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(680, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "homePulseAlpha",
+    )
 
     LaunchedEffect(vpnState.phase, traceStartMs) {
         if (isTransitioning && traceStartMs > 0L) {
@@ -155,9 +176,9 @@ fun HomeScreen(
 
     val friendlyErrorHint = if (isNoConfigError) {
         if (language == AppLanguage.FA) {
-            "لیست سرورهای Lantern هنوز دریافت نشد (اتصال اولیه به سرورهای config)."
+            "لیست سرورهای لنترن هنوز دریافت نشد."
         } else {
-            "Lantern server list could not be fetched yet (initial bootstrap config)."
+            "Lantern server list could not be fetched yet."
         }
     } else {
         null
@@ -184,31 +205,35 @@ fun HomeScreen(
             .fillMaxSize()
             .padding(horizontal = 20.dp),
     ) {
-        // Primary Home layout — button stays anchored even when top trace drawer expands.
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Translucent frosted glass header bar
+            // Clean floating top row — NO bar background, NO border, NO badge:
+            // VPN name only + 3 glossy 3D glass social icons (GitHub, Telegram, YouTube)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .glassSurface(
-                        shape = RoundedCornerShape(22.dp),
-                        topAlpha = 0.11f,
-                        bottomAlpha = 0.04f,
-                        borderTopAlpha = 0.24f,
-                        borderBottomAlpha = 0.07f,
-                        accentTint = AimobixColors.AmberMid,
-                        tintAlpha = 0.44f,
-                    )
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(
+                Text(
+                    text = copy.appName,
+                    style = TextStyle(
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.6.sp,
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.White,
+                                Color(0xFFFFEAB0),
+                                AimobixColors.AmberMid,
+                            )
+                        ),
+                    ),
                     modifier = Modifier.clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -221,58 +246,31 @@ fun HomeScreen(
                             }
                         }
                     },
-                ) {
-                    Text(
-                        text = copy.appName,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp,
-                        color = AimobixColors.TextPrimary,
-                    )
-                    Text(
-                        text = copy.draftBadge,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 1.sp,
-                        color = AimobixColors.AmberMid,
-                    )
-                }
-
-                Text(
-                    text = if (language == AppLanguage.FA) activeMethod.nameFa else activeMethod.nameEn,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AimobixColors.TextPrimary,
-                    modifier = Modifier
-                        .glassSurface(
-                            shape = RoundedCornerShape(percent = 50),
-                            topAlpha = 0.14f,
-                            bottomAlpha = 0.06f,
-                            borderTopAlpha = 0.28f,
-                            borderBottomAlpha = 0.10f,
-                            accentTint = AimobixColors.AmberGold,
-                            tintAlpha = 0.35f,
-                        )
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onOpenMethods,
-                        )
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
                 )
+
+                // Always keep social icons neatly grouped L->R (GitHub, Telegram, YouTube)
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GitHubGlassIcon(size = 40.dp, onClick = onGitHubClick)
+                        TelegramGlassIcon(size = 40.dp, onClick = onTelegramClick)
+                        YouTubeGlassIcon(size = 40.dp, onClick = onYouTubeClick)
+                    }
+                }
             }
 
-            // Raised placement: ~28% space above, ~72% open glass space below for future additions
-            Spacer(modifier = Modifier.weight(0.28f))
+            Spacer(modifier = Modifier.weight(0.26f))
 
             ConnectButton(
                 phase = vpnState.phase,
                 onClick = onConnectToggle,
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // ONLY bare public IP text directly beneath the letter A
+            // Bare public IP readout directly beneath the glass medallion
             AnimatedContent(
                 targetState = bareIpText,
                 transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
@@ -280,10 +278,10 @@ fun HomeScreen(
             ) { displayIp ->
                 Text(
                     text = displayIp,
-                    fontSize = 17.sp,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Medium,
                     fontFamily = FontFamily.Monospace,
-                    letterSpacing = 0.8.sp,
+                    letterSpacing = 1.sp,
                     color = ipColor,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -298,18 +296,77 @@ fun HomeScreen(
                 )
             }
 
-            // Reserved clean lower glass space for future controls/widgets
-            Spacer(modifier = Modifier.weight(0.72f))
+            // Configs tab placed directly beneath the IP (shown for Lantern & future config-capable methods)
+            if (activeMethod.supportsConfigs) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier
+                        .glassSurface(
+                            shape = RoundedCornerShape(percent = 50),
+                            topAlpha = 0.20f,
+                            bottomAlpha = 0.06f,
+                            borderTopAlpha = if (isTestingConfigs) 0.56f else 0.36f,
+                            borderBottomAlpha = 0.12f,
+                            accentTint = if (isConnected || configCount > 0) AimobixColors.ConnectedGreen else Color(0xFF60A5FA),
+                            borderWidth = 1.dp,
+                            tintColor = Color(0xFF121626),
+                            tintAlpha = 0.54f,
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenConfigs()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ConfigsGlassBadge(size = 24.dp, isActive = isTestingConfigs || isConnected)
+                    Text(
+                        text = copy.configsTab,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AimobixColors.TextPrimary,
+                    )
+                    if (isTestingConfigs) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .graphicsLayer { alpha = pulseAlpha }
+                                .clip(CircleShape)
+                                .background(AimobixColors.AmberGold),
+                        )
+                    } else if (configCount > 0) {
+                        Text(
+                            text = "$configCount",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isConnected) AimobixColors.ConnectedGreen else Color(0xFF93C5FD),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                    Text(
+                        text = "▲",
+                        fontSize = 8.sp,
+                        color = AimobixColors.TextSecondary,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(0.74f))
         }
 
-        // Floating top live status & step-by-step trace overlay directly beneath the header bar.
+        // Floating liquid-glass live status/trace card (only visible while connecting/connected/error/expanded)
         AnimatedVisibility(
             visible = showStatusPill,
             enter = fadeIn(tween(180)) + slideInVertically(initialOffsetY = { -it / 2 }),
             exit = fadeOut(tween(160)) + slideOutVertically(targetOffsetY = { -it / 2 }),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 80.dp)
+                .padding(top = 66.dp)
                 .fillMaxWidth()
                 .zIndex(2f),
         ) {
@@ -423,9 +480,9 @@ private fun LiveStatusTraceCard(
         else -> AimobixColors.TextSecondary
     }
     val tint = when {
-        isError -> Color(0xFF2C0909)
+        isError -> Color(0xFF2B0A0C)
         isConnected -> Color(0xFF072318)
-        else -> Color(0xFF19120A)
+        else -> Color(0xFF141522)
     }
 
     val pulse = rememberInfiniteTransition(label = "traceDot")
@@ -443,21 +500,21 @@ private fun LiveStatusTraceCard(
         modifier = Modifier
             .fillMaxWidth()
             .glassSurface(
-                shape = RoundedCornerShape(18.dp),
-                topAlpha = 0.14f,
+                shape = RoundedCornerShape(20.dp),
+                topAlpha = 0.17f,
                 bottomAlpha = 0.06f,
-                borderTopAlpha = 0.42f,
+                borderTopAlpha = 0.44f,
                 borderBottomAlpha = 0.14f,
                 accentTint = accent,
                 tintColor = tint,
-                tintAlpha = 0.86f,
+                tintAlpha = 0.84f,
             )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onToggleExpand,
             )
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 13.dp, vertical = 10.dp),
     ) {
         if (!friendlyHint.isNullOrBlank()) {
             Text(
@@ -500,7 +557,7 @@ private fun LiveStatusTraceCard(
             } else {
                 Text(
                     text = headline,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = AimobixColors.TextPrimary,
                     maxLines = if (expanded) 4 else 2,
@@ -527,7 +584,7 @@ private fun LiveStatusTraceCard(
                     color = AimobixColors.TextSecondary,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.08f))
+                        .background(Color.White.copy(alpha = 0.09f))
                         .clickable(onClick = onDismiss)
                         .padding(horizontal = 7.dp, vertical = 1.dp),
                 )
@@ -570,7 +627,7 @@ private fun LiveStatusTraceCard(
                                 .heightIn(max = if (expanded) 160.dp else 110.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color.Black.copy(alpha = 0.48f))
-                                .border(0.6.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
                                 .verticalScroll(scrollState)
                                 .padding(8.dp),
                         )
@@ -621,8 +678,8 @@ private fun TraceMiniAction(
         color = accent,
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(accent.copy(alpha = 0.14f))
-            .border(0.6.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(50))
+            .background(accent.copy(alpha = 0.16f))
+            .border(0.7.dp, accent.copy(alpha = 0.36f), RoundedCornerShape(50))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
     )

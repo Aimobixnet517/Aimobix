@@ -1,7 +1,9 @@
 package io.aimobix.vpn.service
 
 import io.aimobix.vpn.BuildConfig
+import io.aimobix.vpn.engine.LanternServers
 import io.aimobix.vpn.model.ConnectionPhase
+import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnRuntimeState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,9 +20,19 @@ object VpnStateBus {
     )
     val state: StateFlow<VpnRuntimeState> = _state.asStateFlow()
 
-    /** Monotonic counter incremented on Connected/Disconnected so the IP pill refreshes immediately. */
+    /** Monotonic counter incremented on Connected/Disconnected so the IP readout refreshes immediately. */
     private val _ipRefreshSignal = MutableStateFlow(0L)
     val ipRefreshSignal: StateFlow<Long> = _ipRefreshSignal.asStateFlow()
+
+    /** Live server/config list for whichever active method exposes selectable configs (e.g. Lantern). */
+    private val _serverConfigs = MutableStateFlow<List<ServerConfigItem>>(emptyList())
+    val serverConfigs: StateFlow<List<ServerConfigItem>> = _serverConfigs.asStateFlow()
+
+    private val _isTestingConfigs = MutableStateFlow(false)
+    val isTestingConfigs: StateFlow<Boolean> = _isTestingConfigs.asStateFlow()
+
+    private val _selectedConfigTag = MutableStateFlow(LanternServers.AUTO_TAG)
+    val selectedConfigTag: StateFlow<String> = _selectedConfigTag.asStateFlow()
 
     /** Timestamp of the most recent user-initiated connect transition (guards accidental rapid self-cancel). */
     @Volatile
@@ -95,5 +107,23 @@ object VpnStateBus {
 
     fun updateLocation(location: String) {
         _state.update { it.copy(serverLocation = location) }
+    }
+
+    fun updateServerConfigs(configs: List<ServerConfigItem>, selectedTag: String? = null) {
+        _serverConfigs.value = configs
+        if (!selectedTag.isNullOrBlank()) {
+            _selectedConfigTag.value = selectedTag
+        }
+    }
+
+    fun setTestingConfigs(testing: Boolean) {
+        _isTestingConfigs.value = testing
+        _serverConfigs.update { list -> list.map { it.copy(isTesting = testing) } }
+    }
+
+    fun setSelectedConfigTag(tag: String) {
+        val clean = tag.ifBlank { LanternServers.AUTO_TAG }
+        _selectedConfigTag.value = clean
+        _serverConfigs.update { list -> list.map { it.copy(isSelected = it.tag == clean) } }
     }
 }

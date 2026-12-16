@@ -2,6 +2,7 @@ package io.aimobix.vpn.engine
 
 import android.content.Context
 import android.net.VpnService
+import io.aimobix.vpn.model.ServerConfigItem
 
 /**
  * Clean source-set bridge between main Aimobix code and the optional gomobile Lantern AAR.
@@ -25,6 +26,10 @@ interface LanternBridge {
     suspend fun stop()
     suspend fun refreshConfig()
     suspend fun setSmartRouting(enabled: Boolean) {}
+    suspend fun refreshServerConfigs(): List<ServerConfigItem> = emptyList()
+    suspend fun testServerConfigs() {}
+    suspend fun selectServerConfig(tag: String) {}
+    fun selectedServerTag(): String = LanternServers.AUTO_TAG
     fun isRunning(): Boolean
     fun currentLocation(): String
 }

@@ -40,10 +40,13 @@ import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
 import io.aimobix.vpn.ui.components.CircularBottomDock
+import io.aimobix.vpn.ui.components.LanternConfigsSheet
 import io.aimobix.vpn.ui.components.MethodsRibbon
 import io.aimobix.vpn.ui.components.SplashOverlay
+import io.aimobix.vpn.ui.components.YouTubeChooserDialog
 import io.aimobix.vpn.ui.screens.HomeScreen
 import io.aimobix.vpn.ui.screens.SettingsScreen
+import io.aimobix.vpn.ui.strings.AimobixLinks
 import io.aimobix.vpn.ui.strings.copyFor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -56,13 +59,16 @@ fun AimobixRoot(
     onSplashFinished: () -> Unit,
     onRequestConnect: (methodId: String, smartRouting: Boolean) -> Unit,
     onRequestDisconnect: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onOpenExternalUrl: (String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     val settings by preferencesStore.settings.collectAsState()
     val vpnState by VpnStateBus.state.collectAsState()
+    val serverConfigs by VpnStateBus.serverConfigs.collectAsState()
+    val isTestingConfigs by VpnStateBus.isTestingConfigs.collectAsState()
+    val selectedConfigTag by VpnStateBus.selectedConfigTag.collectAsState()
     val ipSignal by VpnStateBus.ipRefreshSignal.collectAsState()
     val manifest by engineUpdateRepository.manifest.collectAsState()
 
@@ -72,6 +78,8 @@ fun AimobixRoot(
     var showSplash by remember { mutableStateOf(true) }
     var currentScreen by remember { mutableStateOf(AppScreen.HOME) }
     var methodsOpen by remember { mutableStateOf(false) }
+    var configsOpen by remember { mutableStateOf(false) }
+    var youtubeChooserOpen by remember { mutableStateOf(false) }
 
     val initialIp = remember { preferencesStore.getLastIp() }
     var ipInfo by remember {
@@ -116,22 +124,20 @@ fun AimobixRoot(
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Drifting translucent light orbs behind every glass card, dock & popup
             AmbientGlassBackdrop(isConnected = isConnected)
 
-            // Smooth spring + scale + fade screen transitions
             AnimatedContent(
                 targetState = currentScreen,
                 transitionSpec = {
                     val forward = targetState == AppScreen.SETTINGS
                     val dir = if (forward) 1 else -1
-                    (fadeIn(tween(240)) +
-                        scaleIn(initialScale = 0.96f, animationSpec = tween(240)) +
+                    (fadeIn(tween(260)) +
+                        scaleIn(initialScale = 0.96f, animationSpec = tween(260)) +
                         slideInHorizontally(
                             initialOffsetX = { it / 7 * dir },
-                            animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
                         )) togetherWith (
-                        fadeOut(tween(160)) +
+                        fadeOut(tween(170)) +
                             slideOutHorizontally(
                                 targetOffsetX = { -it / 7 * dir },
                                 animationSpec = tween(200),
@@ -148,6 +154,8 @@ fun AimobixRoot(
                         vpnState = vpnState,
                         ipInfo = ipInfo,
                         activeMethod = activeMethod,
+                        configCount = serverConfigs.size,
+                        isTestingConfigs = isTestingConfigs,
                         language = settings.language,
                         copy = copy,
                         onConnectToggle = {
@@ -171,7 +179,15 @@ fun AimobixRoot(
                         },
                         onForceStop = onRequestDisconnect,
                         onRefreshIp = { refreshIpNow() },
-                        onOpenMethods = { methodsOpen = true },
+                        onOpenConfigs = {
+                            methodsOpen = false
+                            configsOpen = true
+                            AimobixVpnService.refreshServers(context, settings.selectedMethodId)
+                            AimobixVpnService.testServers(context, settings.selectedMethodId)
+                        },
+                        onGitHubClick = { onOpenExternalUrl(AimobixLinks.GITHUB_URL) },
+                        onTelegramClick = { onOpenExternalUrl(AimobixLinks.TELEGRAM_URL) },
+                        onYouTubeClick = { youtubeChooserOpen = true },
                     )
 
                     AppScreen.SETTINGS -> SettingsScreen(
@@ -189,7 +205,26 @@ fun AimobixRoot(
                 }
             }
 
-            // Interactive swipeable frosted-glass bottom popup (hosts left-to-down Methods Ribbon)
+            // Liquid-glass Lantern configs sheet (opens from Configs tab under IP, live testing!)
+            LanternConfigsSheet(
+                visible = configsOpen,
+                configs = serverConfigs,
+                selectedTag = selectedConfigTag,
+                isTesting = isTestingConfigs,
+                copy = copy,
+                onSelectConfig = { tag ->
+                    AimobixVpnService.selectServer(context, settings.selectedMethodId, tag)
+                    if (vpnState.phase == ConnectionPhase.CONNECTED && settings.autoRefreshIp) {
+                        refreshIpNow(settleDelayMs = 850L)
+                    }
+                },
+                onRetest = {
+                    AimobixVpnService.testServers(context, settings.selectedMethodId)
+                },
+                onDismiss = { configsOpen = false },
+            )
+
+            // Liquid-glass method selector sheet (strictly single-language method name only!)
             MethodsRibbon(
                 visible = methodsOpen,
                 methods = MethodRegistry.methods,
@@ -205,23 +240,27 @@ fun AimobixRoot(
                 onDismiss = { methodsOpen = false },
             )
 
-            // Frosted-glass bottom dock with sliding liquid pill + swipe-up popup trigger
+            // Liquid-glass floating bottom dock
             CircularBottomDock(
                 currentScreen = currentScreen,
                 methodsOpen = methodsOpen,
                 copy = copy,
                 onHomeClick = {
                     methodsOpen = false
+                    configsOpen = false
                     currentScreen = AppScreen.HOME
                 },
                 onCenterAClick = {
+                    configsOpen = false
                     methodsOpen = !methodsOpen
                 },
                 onSettingsClick = {
                     methodsOpen = false
+                    configsOpen = false
                     currentScreen = AppScreen.SETTINGS
                 },
                 onSwipeUpPopup = {
+                    configsOpen = false
                     methodsOpen = true
                 },
                 modifier = Modifier
@@ -229,7 +268,17 @@ fun AimobixRoot(
                     .navigationBarsPadding(),
             )
 
-            // Pure-vector splash intro overlay (tap-through guarded, zero per-frame allocations)
+            // Liquid-glass YouTube channel chooser modal
+            YouTubeChooserDialog(
+                visible = youtubeChooserOpen,
+                copy = copy,
+                onSelectUrl = { url ->
+                    youtubeChooserOpen = false
+                    onOpenExternalUrl(url)
+                },
+                onDismiss = { youtubeChooserOpen = false },
+            )
+
             if (showSplash) {
                 SplashOverlay(
                     draftBadge = copy.draftBadge,

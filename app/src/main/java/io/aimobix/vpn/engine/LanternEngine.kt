@@ -1,6 +1,7 @@
 package io.aimobix.vpn.engine
 
 import android.net.VpnService
+import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.service.VpnStateBus
 
@@ -15,9 +16,8 @@ class LanternEngine(
         id = ID,
         nameFa = "لنترن",
         nameEn = "Lantern",
-        subtitleFa = if (bridge.isBundled) "هسته اصلی Lantern • آپدیت روزانه" else "نیاز به بیلد liblantern.aar در CI",
-        subtitleEn = if (bridge.isBundled) "Native Lantern Core • Daily Sync" else "Requires liblantern.aar CI build",
         engineTag = "Radiance",
+        supportsConfigs = true,
         isAvailable = true,
         isComingSoon = false,
     )
@@ -54,6 +54,19 @@ class LanternEngine(
     override suspend fun setSmartRouting(enabled: Boolean) {
         bridge.setSmartRouting(enabled)
     }
+
+    override suspend fun refreshServerConfigs(): List<ServerConfigItem> =
+        bridge.refreshServerConfigs()
+
+    override suspend fun testServerConfigs() {
+        bridge.testServerConfigs()
+    }
+
+    override suspend fun selectServerConfig(tag: String) {
+        bridge.selectServerConfig(tag)
+    }
+
+    override fun selectedServerTag(): String = bridge.selectedServerTag()
 
     override fun isRunning(): Boolean = bridge.isRunning()
 

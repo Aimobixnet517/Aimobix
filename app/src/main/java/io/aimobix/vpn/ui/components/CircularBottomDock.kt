@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -44,13 +44,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.aimobix.vpn.R
 import io.aimobix.vpn.model.AppScreen
 import io.aimobix.vpn.ui.components.AimobixLogoVector.drawAimobixMark
 import io.aimobix.vpn.ui.strings.AimobixCopy
@@ -59,10 +57,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Interactive frosted-glass floating bottom dock:
- * - Sliding liquid-glass indicator glides smoothly between Home & Settings.
- * - Swiping left/right across the dock slides between sections seamlessly.
- * - Swiping UP on the dock (or tapping center "A") pulls open the frosted glass bottom popup.
+ * Interactive liquid-glass floating bottom dock with 3D sculpted Home/Settings icons,
+ * sliding glowing glass capsule, and an elevated 3D optical glass center "A" trigger
+ * that pulls open the single-language Method Selector sheet.
  */
 @Composable
 fun CircularBottomDock(
@@ -85,8 +82,8 @@ fun CircularBottomDock(
     var dragY by remember { mutableFloatStateOf(0f) }
 
     val centerScale = animateFloatAsState(
-        targetValue = if (methodsOpen) 1.10f else 1f,
-        animationSpec = spring(dampingRatio = 0.52f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (methodsOpen) 1.12f else 1f,
+        animationSpec = spring(dampingRatio = 0.50f, stiffness = Spring.StiffnessMedium),
         label = "centerAScale",
     )
     val dockLift = animateFloatAsState(
@@ -95,10 +92,9 @@ fun CircularBottomDock(
         label = "dockLift",
     )
 
-    // Slide progress: 0f = Home slot, 1f = Settings slot
     val tabSlide = animateFloatAsState(
         targetValue = if (currentScreen == AppScreen.SETTINGS) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
         label = "dockTabSlide",
     )
 
@@ -137,14 +133,13 @@ fun CircularBottomDock(
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Subtle floating frosted handle inviting swipe-up for the glass popup sheet
         Box(
             modifier = Modifier
                 .padding(bottom = 8.dp)
-                .width(38.dp)
+                .width(40.dp)
                 .height(4.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = if (methodsOpen) 0.45f else 0.24f))
+                .background(Color.White.copy(alpha = if (methodsOpen) 0.50f else 0.26f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -156,21 +151,20 @@ fun CircularBottomDock(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            // Frosted glass pill container with sliding liquid-glass selection capsule
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(66.dp)
+                    .height(68.dp)
                     .glassSurface(
                         shape = RoundedCornerShape(percent = 50),
-                        topAlpha = 0.14f,
-                        bottomAlpha = 0.05f,
-                        borderTopAlpha = 0.28f,
-                        borderBottomAlpha = 0.08f,
+                        topAlpha = 0.20f,
+                        bottomAlpha = 0.06f,
+                        borderTopAlpha = 0.44f,
+                        borderBottomAlpha = 0.12f,
                         accentTint = AimobixColors.AmberMid,
-                        borderWidth = 1.dp,
-                        tintColor = Color(0xFF131117),
-                        tintAlpha = 0.66f,
+                        borderWidth = 1.05.dp,
+                        tintColor = Color(0xFF131524),
+                        tintAlpha = 0.58f,
                     )
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             ) {
@@ -180,7 +174,6 @@ fun CircularBottomDock(
                 val maxTravelPx = (innerWidthPx - capsuleWidthPx).coerceAtLeast(0f)
                 val slideFraction = tabSlide.value
 
-                // Sliding glass capsule behind the active tab (Home ↔ Settings)
                 Box(
                     modifier = Modifier
                         .offset {
@@ -198,14 +191,14 @@ fun CircularBottomDock(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.13f),
-                                    AimobixColors.FlameOrange.copy(alpha = 0.14f),
+                                    Color.White.copy(alpha = 0.20f),
+                                    AimobixColors.FlameOrange.copy(alpha = 0.16f),
                                 )
                             )
                         )
                         .border(
-                            width = 0.8.dp,
-                            color = Color.White.copy(alpha = 0.20f),
+                            width = 0.9.dp,
+                            color = Color.White.copy(alpha = 0.30f),
                             shape = RoundedCornerShape(percent = 50),
                         ),
                 )
@@ -218,7 +211,7 @@ fun CircularBottomDock(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     DockNavItem(
-                        iconRes = R.drawable.ic_ui_home,
+                        isHome = true,
                         label = copy.home,
                         selected = currentScreen == AppScreen.HOME && !methodsOpen,
                         onClick = {
@@ -231,7 +224,7 @@ fun CircularBottomDock(
                     Spacer(modifier = Modifier.width(74.dp))
 
                     DockNavItem(
-                        iconRes = R.drawable.ic_ui_tune,
+                        isHome = false,
                         label = copy.settings,
                         selected = currentScreen == AppScreen.SETTINGS && !methodsOpen,
                         onClick = {
@@ -243,11 +236,11 @@ fun CircularBottomDock(
                 }
             }
 
-            // Elevated frosted glass center "A" trigger for the swipeable popup sheet
+            // Elevated 3D optical glass center "A" trigger opening Method Selector
             Box(
                 modifier = Modifier
-                    .offset(y = (-13).dp)
-                    .size(62.dp)
+                    .offset(y = (-14).dp)
+                    .size(64.dp)
                     .graphicsLayer {
                         val s = centerScale.value
                         scaleX = s
@@ -256,14 +249,14 @@ fun CircularBottomDock(
                     }
                     .glassSurface(
                         shape = CircleShape,
-                        topAlpha = if (methodsOpen) 0.22f else 0.14f,
-                        bottomAlpha = 0.05f,
-                        borderTopAlpha = if (methodsOpen) 0.55f else 0.34f,
-                        borderBottomAlpha = 0.12f,
+                        topAlpha = if (methodsOpen) 0.28f else 0.20f,
+                        bottomAlpha = 0.08f,
+                        borderTopAlpha = if (methodsOpen) 0.68f else 0.48f,
+                        borderBottomAlpha = 0.16f,
                         accentTint = if (methodsOpen) AimobixColors.AmberGold else AimobixColors.FlameOrange,
-                        borderWidth = if (methodsOpen) 1.5.dp else 1.dp,
-                        tintColor = if (methodsOpen) Color(0xFF281204) else Color(0xFF17110D),
-                        tintAlpha = 0.80f,
+                        borderWidth = if (methodsOpen) 1.5.dp else 1.15.dp,
+                        tintColor = if (methodsOpen) Color(0xFF281204) else Color(0xFF171320),
+                        tintAlpha = 0.72f,
                     )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -274,10 +267,25 @@ fun CircularBottomDock(
                     },
                 contentAlignment = Alignment.Center,
             ) {
+                // Curved top specular glaze inside the circular glass trigger
+                Canvas(modifier = Modifier.size(64.dp)) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.26f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width * 0.36f, size.height * 0.24f),
+                            radius = size.width * 0.48f,
+                        ),
+                        radius = size.width * 0.44f,
+                        center = Offset(size.width * 0.5f, size.height * 0.5f),
+                    )
+                }
                 Canvas(modifier = Modifier.size(32.dp)) {
                     drawAimobixMark(
                         fillAlpha = 1f,
-                        glowIntensity = if (methodsOpen) 0.90f else 0.50f,
+                        glowIntensity = if (methodsOpen) 0.92f else 0.56f,
                         drawRim = true,
                     )
                 }
@@ -288,7 +296,7 @@ fun CircularBottomDock(
 
 @Composable
 private fun DockNavItem(
-    iconRes: Int,
+    isHome: Boolean,
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -312,12 +320,11 @@ private fun DockNavItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(20.dp),
-        )
+        if (isHome) {
+            HomeGlassGlyph(selected = selected, size = 22.dp)
+        } else {
+            SettingsGlassGlyph(selected = selected, size = 22.dp)
+        }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,

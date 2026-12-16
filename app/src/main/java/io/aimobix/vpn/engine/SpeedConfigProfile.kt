@@ -24,10 +24,13 @@ object SpeedConfigProfile {
     const val PREFS_NAME = "aimobix_engine_runtime"
     const val KEY_LAST_RESET_UPDATE_TIME = "last_reset_apk_update_time"
 
-    const val HEALTH_CHECK_INTERVAL_MS = 35_000L
-    const val HEALTH_PROBE_TIMEOUT_MS = 6_000
-    const val HEALTH_FAILURE_THRESHOLD = 3
+    const val HEALTH_CHECK_INTERVAL_MS = 20_000L
+    const val HEALTH_PROBE_TIMEOUT_MS = 4_500
+    const val HEALTH_FAILURE_THRESHOLD = 2
+    const val NETWORK_RESET_COOLDOWN_MS = 1_800L
+    const val TUNNEL_RESTART_COOLDOWN_MS = 22_000L
     const val CONFIG_REFRESH_COOLDOWN_MS = 90_000L
+    const val DNS_QUERY_TIMEOUT_MS = 8_000L
 
     val FALLBACK_DNS: List<String> = listOf("1.1.1.1", "8.8.8.8")
     val PROBE_HOSTS: List<String> = listOf("www.cloudflare.com", "1.1.1.1")

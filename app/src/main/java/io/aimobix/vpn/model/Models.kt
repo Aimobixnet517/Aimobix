@@ -26,6 +26,42 @@ enum class ConnectionPhase {
     ERROR,
 }
 
+enum class ServerProbeStatus {
+    UNTESTED,
+    TESTING,
+    ONLINE_FAST,
+    ONLINE_SLOW,
+    FAILED,
+}
+
+/**
+ * Engine-agnostic server/config item so Lantern and any future method (Xray, WireGuard, etc.)
+ * plug straight into the same liquid-glass Configs tab and live latency tester.
+ */
+data class ServerConfigItem(
+    val tag: String,
+    val type: String = "",
+    val country: String = "",
+    val countryCode: String = "",
+    val city: String = "",
+    val serverHost: String = "",
+    val delayMs: Int = 0,
+    val consecutiveFailures: Int = 0,
+    val isSelected: Boolean = false,
+    val isAuto: Boolean = false,
+    val isTesting: Boolean = false,
+) {
+    val status: ServerProbeStatus
+        get() = when {
+            isTesting && delayMs <= 0 -> ServerProbeStatus.TESTING
+            consecutiveFailures > 0 -> ServerProbeStatus.FAILED
+            delayMs in 1..450 -> ServerProbeStatus.ONLINE_FAST
+            delayMs > 450 -> ServerProbeStatus.ONLINE_SLOW
+            isTesting -> ServerProbeStatus.TESTING
+            else -> ServerProbeStatus.UNTESTED
+        }
+}
+
 data class VpnRuntimeState(
     val phase: ConnectionPhase = ConnectionPhase.DISCONNECTED,
     val activeMethodId: String = "lantern",
@@ -34,6 +70,7 @@ data class VpnRuntimeState(
     val statusDetail: String = "",
     val errorMessage: String? = null,
     val coreBundled: Boolean = false,
+    val supportsServerConfigs: Boolean = true,
 ) {
     val isActiveOrTransitioning: Boolean
         get() = phase == ConnectionPhase.CONNECTING ||
@@ -45,12 +82,15 @@ data class VpnMethodDescriptor(
     val id: String,
     val nameFa: String,
     val nameEn: String,
-    val subtitleFa: String,
-    val subtitleEn: String,
     val engineTag: String,
+    val supportsConfigs: Boolean = false,
     val isAvailable: Boolean = true,
     val isComingSoon: Boolean = false,
-)
+) {
+    /** Strictly returns ONLY the method name in the active language (no mixed scripts or extras). */
+    fun localizedName(language: AppLanguage): String =
+        if (language == AppLanguage.FA) nameFa else nameEn
+}
 
 data class IpInfo(
     val ip: String = "",

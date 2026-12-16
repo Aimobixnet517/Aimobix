@@ -2,10 +2,13 @@ package io.aimobix.vpn.engine
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.system.Os
 import android.util.Log
 import lantern.io.libbox.InterfaceUpdateListener
@@ -16,16 +19,18 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Physical-first network monitor for Aimobix's Lantern/sing-box core.
+ * Physical-first network monitor aligned with official `getlantern/lantern` AND hardened
+ * for real-world cellular voice-call handovers (LTE <-> 3G/2G/suspended <-> LTE) and Wi-Fi swaps:
  *
- * Key properties:
- *  - Filters strictly for `NET_CAPABILITY_INTERNET` + `NET_CAPABILITY_NOT_VPN` so outbound
- *    control/proxy sockets never loop into our own tunnel or another active VPN app.
- *  - Keeps an immediate startup seed network until the OS callback fires.
- *  - Retries `getLinkProperties()?.interfaceName` on a single background executor with
- *    `Os.if_nametoindex` fallback for OEM ROMs that restrict `NetworkInterface.getByName`.
- *  - Uses monotonic generation stamps so fast Wi-Fi <-> cellular handovers never publish
- *    a stale interface over a newer one.
+ *  - Uses `registerBestMatchingNetworkCallback` (API 31+) or `requestNetwork` (API 28-30) with
+ *    `NET_CAPABILITY_INTERNET + NOT_RESTRICTED + NOT_VPN` so background/IMS/secondary networks
+ *    cannot hijack the tunnel or trigger constant reconnect storms.
+ *  - Deduplicates `(interfaceName, interfaceIndex)` before calling `updateDefaultInterface(...)`
+ *    so noisy `onCapabilitiesChanged` signal-strength ticks NEVER churn sing-box sockets.
+ *  - Watches `onLinkPropertiesChanged` and API 28+ `NET_CAPABILITY_NOT_SUSPENDED` transitions
+ *    (which Android fires during phone calls on cellular!) and triggers `onRecoveryNeeded` so
+ *    Radiance cleanly resets stale pre-call sockets instead of hanging dead.
+ *  - Uses monotonic generation stamps so rapid handovers never publish a stale interface.
  */
 object DefaultNetworkMonitor {
 
@@ -38,7 +43,11 @@ object DefaultNetworkMonitor {
     private class ActiveSubscription(val listener: InterfaceUpdateListener) {
         val generation = AtomicLong(0L)
         @Volatile var reportedNetwork: Network? = null
+        @Volatile var lastInterfaceName: String? = null
+        @Volatile var lastInterfaceIndex: Int = -999
     }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var connectivityManager: ConnectivityManager? = null
@@ -48,6 +57,18 @@ object DefaultNetworkMonitor {
 
     @Volatile
     private var callbackNetwork: Network? = null
+
+    @Volatile
+    private var wasOffline: Boolean = false
+
+    @Volatile
+    private var lastSuspended: Boolean = false
+
+    @Volatile
+    private var lastLinkFingerprint: String = ""
+
+    @Volatile
+    private var recoveryArmed: Boolean = false
 
     val defaultNetwork: Network?
         get() = callbackNetwork ?: seedNetwork
@@ -65,68 +86,175 @@ object DefaultNetworkMonitor {
     @Volatile
     private var onUnderlyingChanged: ((Network?) -> Unit)? = null
 
+    @Volatile
+    private var onRecoveryNeeded: ((String) -> Unit)? = null
+
     private val worker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "aimobix-net-monitor").apply { isDaemon = true }
     }
 
-    fun start(context: Context, onUnderlyingNetwork: ((Network?) -> Unit)? = null) {
+    fun start(
+        context: Context,
+        onUnderlyingNetwork: ((Network?) -> Unit)? = null,
+        onRecovery: ((String) -> Unit)? = null,
+    ) {
         val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
         connectivityManager = cm
-        onUnderlyingChanged = onUnderlyingNetwork
+        if (onUnderlyingNetwork != null) onUnderlyingChanged = onUnderlyingNetwork
+        if (onRecovery != null) onRecoveryNeeded = onRecovery
 
         val physical = findPhysicalNetwork(cm)
         seedNetwork = physical
-        runCatching { onUnderlyingNetwork?.invoke(defaultNetwork) }
+        wasOffline = physical == null
+        lastLinkFingerprint = physical?.let {
+            runCatching { linkFingerprint(cm.getLinkProperties(it)) }.getOrDefault("")
+        }.orEmpty()
+        lastSuspended = physical?.let { isSuspended(cm, it) } ?: false
+        runCatching { onUnderlyingChanged?.invoke(defaultNetwork) }
 
         if (networkCallback != null) {
-            publishInterfaceUpdate(defaultNetwork)
+            publishInterfaceUpdate(defaultNetwork, force = false)
             return
         }
 
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
 
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (!isPhysicalInternet(cm, network)) return
+                val previous = callbackNetwork ?: seedNetwork
+                val cameBackFromOffline = wasOffline
+                val switchedNetwork = previous != null && previous != network
+
+                // On API < 28 fallback callback, don't let an unvalidated secondary link clobber
+                // an already-validated primary network.
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P &&
+                    previous != null && previous != network &&
+                    isValidatedPhysical(cm, previous) && !isValidatedPhysical(cm, network)
+                ) {
+                    return
+                }
+
                 seedNetwork = null
                 callbackNetwork = network
+                wasOffline = false
+                lastSuspended = isSuspended(cm, network)
+                val fp = runCatching { linkFingerprint(cm.getLinkProperties(network)) }.getOrDefault("")
+                val fpChanged = fp.isNotEmpty() && lastLinkFingerprint.isNotEmpty() && fp != lastLinkFingerprint
+                if (fp.isNotEmpty()) lastLinkFingerprint = fp
+
                 runCatching { onUnderlyingChanged?.invoke(network) }
-                publishInterfaceUpdate(network)
+                publishInterfaceUpdate(network, force = false)
+
+                if (recoveryArmed && (cameBackFromOffline || switchedNetwork || fpChanged)) {
+                    val reason = when {
+                        cameBackFromOffline -> "link restored after outage/call"
+                        switchedNetwork -> "underlying network switched"
+                        else -> "link address/interface changed"
+                    }
+                    runCatching { onRecoveryNeeded?.invoke(reason) }
+                }
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 val usable = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 if (!usable) return
-                if (callbackNetwork == null || callbackNetwork == network) {
+
+                val current = callbackNetwork ?: seedNetwork
+                val suspendedNow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+
+                if (current == null || current == network) {
+                    val resumedFromSuspension = lastSuspended && !suspendedNow
+                    lastSuspended = suspendedNow
                     seedNetwork = null
                     callbackNetwork = network
-                    publishInterfaceUpdate(network)
+                    wasOffline = false
+
+                    // Never spam updateDefaultInterface on signal-bar / bandwidth ticks;
+                    // publishInterfaceUpdate deduplicates (interfaceName, interfaceIndex).
+                    publishInterfaceUpdate(network, force = false)
+
+                    if (recoveryArmed && resumedFromSuspension) {
+                        runCatching { onUnderlyingChanged?.invoke(network) }
+                        runCatching { onRecoveryNeeded?.invoke("cellular resumed after call/suspension") }
+                    }
+                }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val current = callbackNetwork ?: seedNetwork
+                if (current != null && current != network) return
+                if (!isPhysicalInternet(cm, network)) return
+
+                val fp = linkFingerprint(linkProperties)
+                val changed = fp.isNotEmpty() && fp != lastLinkFingerprint
+                if (!changed) return
+
+                val hadPrev = lastLinkFingerprint.isNotEmpty()
+                lastLinkFingerprint = fp
+                seedNetwork = null
+                callbackNetwork = network
+                runCatching { onUnderlyingChanged?.invoke(network) }
+                publishInterfaceUpdate(network, force = false)
+
+                if (recoveryArmed && hadPrev) {
+                    runCatching { onRecoveryNeeded?.invoke("link properties changed (carrier handover)") }
                 }
             }
 
             override fun onLost(network: Network) {
                 if (callbackNetwork == network || seedNetwork == network) {
-                    val replacement = findPhysicalNetwork(cm)
+                    val replacement = findPhysicalNetwork(cm)?.takeIf { it != network }
                     seedNetwork = null
                     callbackNetwork = replacement
+                    wasOffline = replacement == null
+                    lastSuspended = replacement?.let { isSuspended(cm, it) } ?: false
+                    lastLinkFingerprint = replacement?.let {
+                        runCatching { linkFingerprint(cm.getLinkProperties(it)) }.getOrDefault("")
+                    }.orEmpty()
                     runCatching { onUnderlyingChanged?.invoke(replacement) }
-                    publishInterfaceUpdate(replacement)
+                    publishInterfaceUpdate(replacement, force = false)
+                    if (recoveryArmed && replacement != null) {
+                        runCatching { onRecoveryNeeded?.invoke("network lost, switched to fallback") }
+                    }
                 }
             }
         }
         networkCallback = cb
-        runCatching {
-            // Explicitly request non-VPN physical networks on ALL API levels instead of
-            // registerDefaultNetworkCallback(), which returns the active VPN network itself.
-            cm.registerNetworkCallback(request, cb)
+        val registered = runCatching {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                    cm.registerBestMatchingNetworkCallback(request, cb, mainHandler)
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                    cm.requestNetwork(request, cb, mainHandler)
+                }
+                else -> {
+                    cm.registerNetworkCallback(request, cb)
+                }
+            }
         }.onFailure { t ->
-            Log.w(TAG, "registerNetworkCallback failed", t)
-            networkCallback = null
+            Log.w(TAG, "Primary network callback registration failed; trying fallback", t)
+            runCatching { cm.registerNetworkCallback(request, cb) }
+                .onFailure { fallbackErr ->
+                    Log.w(TAG, "Fallback registerNetworkCallback failed", fallbackErr)
+                    networkCallback = null
+                }
         }
+        if (registered.isFailure && networkCallback == null) {
+            seedNetwork = findPhysicalNetwork(cm)
+        }
+    }
+
+    /** Arms post-connect network handover recovery (disabled before tunnel reaches CONNECTED). */
+    fun setRecoveryArmed(armed: Boolean) {
+        recoveryArmed = armed
     }
 
     fun physicalNetwork(): Network? {
@@ -163,14 +291,19 @@ object DefaultNetworkMonitor {
     fun startInterfaceMonitor(listener: InterfaceUpdateListener) {
         val sub = ActiveSubscription(listener)
         activeSub = sub
-        publishInterfaceUpdate(physicalNetwork() ?: defaultNetwork)
+        publishInterfaceUpdate(physicalNetwork() ?: defaultNetwork, force = true)
     }
 
     fun stopInterfaceMonitor() {
         activeSub = null
     }
 
+    fun forceRepublishCurrentInterface() {
+        publishInterfaceUpdate(physicalNetwork() ?: defaultNetwork, force = true)
+    }
+
     fun stop() {
+        recoveryArmed = false
         activeSub = null
         val cm = connectivityManager
         val cb = networkCallback
@@ -179,9 +312,13 @@ object DefaultNetworkMonitor {
         }
         runCatching { onUnderlyingChanged?.invoke(null) }
         onUnderlyingChanged = null
+        onRecoveryNeeded = null
         networkCallback = null
         callbackNetwork = null
         seedNetwork = null
+        wasOffline = false
+        lastSuspended = false
+        lastLinkFingerprint = ""
     }
 
     private fun isPhysicalInternet(cm: ConnectivityManager, network: Network): Boolean {
@@ -192,9 +329,26 @@ object DefaultNetworkMonitor {
 
     private fun isValidatedPhysical(cm: ConnectivityManager, network: Network): Boolean {
         val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: return false
+        val notSuspended = Build.VERSION.SDK_INT < Build.VERSION_CODES.P ||
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            notSuspended
+    }
+
+    private fun isSuspended(cm: ConnectivityManager, network: Network): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: return false
+        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+    }
+
+    private fun linkFingerprint(lp: LinkProperties?): String {
+        if (lp == null) return ""
+        val name = lp.interfaceName.orEmpty()
+        val addrs = lp.linkAddresses.mapNotNull { it.address?.hostAddress }.sorted().joinToString(",")
+        val dns = lp.dnsServers.mapNotNull { it.hostAddress }.sorted().joinToString(",")
+        return "$name|$addrs|$dns"
     }
 
     private fun findPhysicalNetwork(cm: ConnectivityManager): Network? = runCatching {
@@ -203,8 +357,7 @@ object DefaultNetworkMonitor {
 
         @Suppress("DEPRECATION")
         val all = cm.allNetworks
-        // Prefer validated Wi-Fi/Ethernet/cellular first (avoids aborted/stale interfaces
-        // during Wi-Fi <-> 4.5G or competing-VPN handovers), then unvalidated physical links.
+        // Prefer validated, non-suspended Wi-Fi/Ethernet/cellular first, then unvalidated physical links.
         all.firstOrNull { net ->
             isValidatedPhysical(cm, net) &&
                 cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
@@ -213,19 +366,20 @@ object DefaultNetworkMonitor {
                 cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
         } ?: all.firstOrNull { net ->
             isValidatedPhysical(cm, net)
-        } ?: active?.takeIf { isPhysicalInternet(cm, it) }
+        } ?: active?.takeIf { isPhysicalInternet(cm, it) && !isSuspended(cm, it) }
             ?: all.firstOrNull { net ->
-                isPhysicalInternet(cm, net) &&
+                isPhysicalInternet(cm, net) && !isSuspended(cm, net) &&
                     cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
             } ?: all.firstOrNull { net ->
-                isPhysicalInternet(cm, net) &&
+                isPhysicalInternet(cm, net) && !isSuspended(cm, net) &&
                     cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
             } ?: all.firstOrNull { net ->
-                isPhysicalInternet(cm, net)
-            }
+                isPhysicalInternet(cm, net) && !isSuspended(cm, net)
+            } ?: active?.takeIf { isPhysicalInternet(cm, it) }
+            ?: all.firstOrNull { net -> isPhysicalInternet(cm, net) }
     }.getOrNull()
 
-    private fun publishInterfaceUpdate(network: Network?) {
+    private fun publishInterfaceUpdate(network: Network?, force: Boolean) {
         val sub = activeSub ?: return
         val cm = connectivityManager ?: return
         val gen = sub.generation.incrementAndGet()
@@ -233,7 +387,11 @@ object DefaultNetworkMonitor {
         worker.execute {
             if (activeSub !== sub || sub.generation.get() != gen) return@execute
             if (network == null) {
+                if (!force && sub.lastInterfaceName == "" && sub.lastInterfaceIndex == -1) return@execute
                 sub.reportedNetwork = null
+                sub.lastInterfaceName = ""
+                sub.lastInterfaceIndex = -1
+                boundInterfaceSummary = ""
                 runCatching { sub.listener.updateDefaultInterface("", -1, false, false) }
                 return@execute
             }
@@ -246,10 +404,23 @@ object DefaultNetworkMonitor {
             if (resolved != null) {
                 sub.reportedNetwork = network
                 boundInterfaceSummary = "${resolved.name}#${resolved.index}"
+                // CRITICAL: Skip duplicate JNI updates when the interface did NOT actually change.
+                // Prevents signal-strength / capability ticks from tearing down active sing-box sockets!
+                if (!force &&
+                    sub.lastInterfaceName == resolved.name &&
+                    sub.lastInterfaceIndex == resolved.index
+                ) {
+                    return@execute
+                }
+                sub.lastInterfaceName = resolved.name
+                sub.lastInterfaceIndex = resolved.index
                 Log.i(TAG, "Bound default interface: ${resolved.name} (idx=${resolved.index})")
                 runCatching { sub.listener.updateDefaultInterface(resolved.name, resolved.index, false, false) }
             } else if (network != sub.reportedNetwork) {
+                if (!force && sub.lastInterfaceName == "" && sub.lastInterfaceIndex == -1) return@execute
                 sub.reportedNetwork = null
+                sub.lastInterfaceName = ""
+                sub.lastInterfaceIndex = -1
                 boundInterfaceSummary = ""
                 runCatching { sub.listener.updateDefaultInterface("", -1, false, false) }
             }

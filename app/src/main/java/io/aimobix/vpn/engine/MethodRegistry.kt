@@ -3,22 +3,22 @@ package io.aimobix.vpn.engine
 import io.aimobix.vpn.model.VpnMethodDescriptor
 
 /**
- * Central registry feeding Aimobix's linear left-to-down Methods Ribbon.
- * New methods added by the owner can be appended here in order.
+ * Central pluggable registry for Aimobix connection methods.
+ * To add a new method in the future, implement [VpnMethodEngine] and append it to [engines].
  */
 object MethodRegistry {
 
-    private val lantern = LanternEngine()
-
-    val methods: List<VpnMethodDescriptor> = listOf(
-        lantern.descriptor,
+    private val engines: List<VpnMethodEngine> = listOf(
+        LanternEngine(),
+        // Future methods plug in here seamlessly without modifying UI screens.
     )
 
-    fun engineFor(methodId: String): VpnMethodEngine = when (methodId) {
-        LanternEngine.ID -> lantern
-        else -> lantern
-    }
+    val methods: List<VpnMethodDescriptor>
+        get() = engines.map { it.descriptor }
+
+    fun engineFor(methodId: String): VpnMethodEngine =
+        engines.firstOrNull { it.descriptor.id == methodId } ?: engines.first()
 
     fun descriptorFor(methodId: String): VpnMethodDescriptor =
-        methods.firstOrNull { it.id == methodId } ?: methods.first()
+        engineFor(methodId).descriptor
 }

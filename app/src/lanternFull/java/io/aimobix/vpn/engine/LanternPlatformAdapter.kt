@@ -19,6 +19,7 @@ import io.aimobix.vpn.service.ConnectTrace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import lantern.io.libbox.BridgeOptions
 import lantern.io.libbox.BridgeSession
 import lantern.io.libbox.ConnectionOwner
@@ -441,42 +442,49 @@ internal object AimobixLocalResolver : LocalDNSTransport {
         }
         try {
             runBlocking {
-                suspendCoroutine { cont ->
-                    val resumed = AtomicBoolean(false)
-                    val signal = CancellationSignal()
-                    ctx.onCancel {
-                        signal.cancel()
-                        if (resumed.compareAndSet(false, true)) {
-                            cont.resumeWithException(CancellationException())
+                val signal = CancellationSignal()
+                val done = withTimeoutOrNull(SpeedConfigProfile.DNS_QUERY_TIMEOUT_MS) {
+                    suspendCoroutine { cont ->
+                        val resumed = AtomicBoolean(false)
+                        ctx.onCancel {
+                            signal.cancel()
+                            if (resumed.compareAndSet(false, true)) {
+                                cont.resumeWithException(CancellationException())
+                            }
                         }
-                    }
-                    DnsResolver.getInstance().rawQuery(
-                        network,
-                        message,
-                        DnsResolver.FLAG_EMPTY,
-                        Dispatchers.IO.asExecutor(),
-                        signal,
-                        object : DnsResolver.Callback<ByteArray> {
-                            override fun onAnswer(answer: ByteArray, rcode: Int) {
-                                runCatching {
-                                    if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
-                                }
-                                if (resumed.compareAndSet(false, true)) cont.resume(Unit)
-                            }
-
-                            override fun onError(error: DnsResolver.DnsException) {
-                                val cause = error.cause
-                                runCatching {
-                                    if (cause is ErrnoException) {
-                                        ctx.errnoCode(cause.errno)
-                                    } else {
-                                        ctx.errorCode(RCODE_SERVFAIL)
+                        DnsResolver.getInstance().rawQuery(
+                            network,
+                            message,
+                            DnsResolver.FLAG_EMPTY,
+                            Dispatchers.IO.asExecutor(),
+                            signal,
+                            object : DnsResolver.Callback<ByteArray> {
+                                override fun onAnswer(answer: ByteArray, rcode: Int) {
+                                    runCatching {
+                                        if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
                                     }
+                                    if (resumed.compareAndSet(false, true)) cont.resume(Unit)
                                 }
-                                if (resumed.compareAndSet(false, true)) cont.resume(Unit)
-                            }
-                        },
-                    )
+
+                                override fun onError(error: DnsResolver.DnsException) {
+                                    val cause = error.cause
+                                    runCatching {
+                                        if (cause is ErrnoException) {
+                                            ctx.errnoCode(cause.errno)
+                                        } else {
+                                            ctx.errorCode(RCODE_SERVFAIL)
+                                        }
+                                    }
+                                    if (resumed.compareAndSet(false, true)) cont.resume(Unit)
+                                }
+                            },
+                        )
+                    }
+                    true
+                }
+                if (done == null) {
+                    runCatching { signal.cancel() }
+                    runCatching { ctx.errorCode(RCODE_SERVFAIL) }
                 }
             }
         } catch (_: CancellationException) {
@@ -495,64 +503,71 @@ internal object AimobixLocalResolver : LocalDNSTransport {
         try {
             runBlocking {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    suspendCoroutine { cont ->
-                        val resumed = AtomicBoolean(false)
-                        val signal = CancellationSignal()
-                        ctx.onCancel {
-                            signal.cancel()
-                            if (resumed.compareAndSet(false, true)) {
-                                cont.resumeWithException(CancellationException())
-                            }
-                        }
-                        val cb = object : DnsResolver.Callback<Collection<InetAddress>> {
-                            override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
-                                runCatching {
-                                    if (rcode == 0) {
-                                        ctx.success(answer.mapNotNull { it.hostAddress }.joinToString("\n"))
-                                    } else {
-                                        ctx.errorCode(rcode)
-                                    }
+                    val signal = CancellationSignal()
+                    val done = withTimeoutOrNull(SpeedConfigProfile.DNS_QUERY_TIMEOUT_MS) {
+                        suspendCoroutine { cont ->
+                            val resumed = AtomicBoolean(false)
+                            ctx.onCancel {
+                                signal.cancel()
+                                if (resumed.compareAndSet(false, true)) {
+                                    cont.resumeWithException(CancellationException())
                                 }
-                                if (resumed.compareAndSet(false, true)) cont.resume(Unit)
                             }
+                            val cb = object : DnsResolver.Callback<Collection<InetAddress>> {
+                                override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
+                                    runCatching {
+                                        if (rcode == 0) {
+                                            ctx.success(answer.mapNotNull { it.hostAddress }.joinToString("\n"))
+                                        } else {
+                                            ctx.errorCode(rcode)
+                                        }
+                                    }
+                                    if (resumed.compareAndSet(false, true)) cont.resume(Unit)
+                                }
 
-                            override fun onError(error: DnsResolver.DnsException) {
-                                val cause = error.cause
-                                runCatching {
-                                    if (cause is ErrnoException) {
-                                        ctx.errnoCode(cause.errno)
-                                    } else {
-                                        ctx.errorCode(RCODE_SERVFAIL)
+                                override fun onError(error: DnsResolver.DnsException) {
+                                    val cause = error.cause
+                                    runCatching {
+                                        if (cause is ErrnoException) {
+                                            ctx.errnoCode(cause.errno)
+                                        } else {
+                                            ctx.errorCode(RCODE_SERVFAIL)
+                                        }
                                     }
+                                    if (resumed.compareAndSet(false, true)) cont.resume(Unit)
                                 }
-                                if (resumed.compareAndSet(false, true)) cont.resume(Unit)
+                            }
+                            val type = when {
+                                network.endsWith("4") -> DnsResolver.TYPE_A
+                                network.endsWith("6") -> DnsResolver.TYPE_AAAA
+                                else -> null
+                            }
+                            if (type != null) {
+                                DnsResolver.getInstance().query(
+                                    activeNetwork,
+                                    domain,
+                                    type,
+                                    DnsResolver.FLAG_EMPTY,
+                                    Dispatchers.IO.asExecutor(),
+                                    signal,
+                                    cb,
+                                )
+                            } else {
+                                DnsResolver.getInstance().query(
+                                    activeNetwork,
+                                    domain,
+                                    DnsResolver.FLAG_EMPTY,
+                                    Dispatchers.IO.asExecutor(),
+                                    signal,
+                                    cb,
+                                )
                             }
                         }
-                        val type = when {
-                            network.endsWith("4") -> DnsResolver.TYPE_A
-                            network.endsWith("6") -> DnsResolver.TYPE_AAAA
-                            else -> null
-                        }
-                        if (type != null) {
-                            DnsResolver.getInstance().query(
-                                activeNetwork,
-                                domain,
-                                type,
-                                DnsResolver.FLAG_EMPTY,
-                                Dispatchers.IO.asExecutor(),
-                                signal,
-                                cb,
-                            )
-                        } else {
-                            DnsResolver.getInstance().query(
-                                activeNetwork,
-                                domain,
-                                DnsResolver.FLAG_EMPTY,
-                                Dispatchers.IO.asExecutor(),
-                                signal,
-                                cb,
-                            )
-                        }
+                        true
+                    }
+                    if (done == null) {
+                        runCatching { signal.cancel() }
+                        runCatching { ctx.errorCode(RCODE_SERVFAIL) }
                     }
                 } else {
                     val answer = try {

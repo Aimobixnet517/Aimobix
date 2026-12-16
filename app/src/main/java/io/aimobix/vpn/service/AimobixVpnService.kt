@@ -87,6 +87,28 @@ class AimobixVpnService : VpnService() {
                         .onFailure { t -> Log.w(TAG, "setSmartRouting failed", t) }
                 }
             }
+            ACTION_REFRESH_SERVERS -> {
+                val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
+                serviceScope.launch {
+                    runCatching { MethodRegistry.engineFor(methodId).refreshServerConfigs() }
+                        .onFailure { t -> Log.w(TAG, "refreshServerConfigs failed", t) }
+                }
+            }
+            ACTION_TEST_SERVERS -> {
+                val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
+                serviceScope.launch {
+                    runCatching { MethodRegistry.engineFor(methodId).testServerConfigs() }
+                        .onFailure { t -> Log.w(TAG, "testServerConfigs failed", t) }
+                }
+            }
+            ACTION_SELECT_SERVER -> {
+                val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
+                val tag = intent.getStringExtra(EXTRA_SERVER_TAG).orEmpty()
+                serviceScope.launch {
+                    runCatching { MethodRegistry.engineFor(methodId).selectServerConfig(tag) }
+                        .onFailure { t -> Log.w(TAG, "selectServerConfig failed", t) }
+                }
+            }
             else -> {
                 val methodId = intent?.getStringExtra(EXTRA_METHOD_ID) ?: LanternEngine.ID
                 val smartRouting = intent?.getBooleanExtra(EXTRA_SMART_ROUTING, true) ?: true
@@ -334,8 +356,12 @@ class AimobixVpnService : VpnService() {
         const val ACTION_STOP = "io.aimobix.vpn.action.STOP"
         const val ACTION_REFRESH_CONFIG = "io.aimobix.vpn.action.REFRESH_CONFIG"
         const val ACTION_SET_SMART_ROUTING = "io.aimobix.vpn.action.SET_SMART_ROUTING"
+        const val ACTION_REFRESH_SERVERS = "io.aimobix.vpn.action.REFRESH_SERVERS"
+        const val ACTION_TEST_SERVERS = "io.aimobix.vpn.action.TEST_SERVERS"
+        const val ACTION_SELECT_SERVER = "io.aimobix.vpn.action.SELECT_SERVER"
         const val EXTRA_METHOD_ID = "extra_method_id"
         const val EXTRA_SMART_ROUTING = "extra_smart_routing"
+        const val EXTRA_SERVER_TAG = "extra_server_tag"
         const val CHANNEL_ID = "aimobix_vpn_status"
         private const val NOTIFICATION_ID = 1001
 
@@ -401,6 +427,34 @@ class AimobixVpnService : VpnService() {
                 .onFailure { t ->
                     Log.w(TAG, "Failed to dispatch ACTION_SET_SMART_ROUTING", t)
                 }
+        }
+
+        fun refreshServers(context: Context, methodId: String) {
+            val intent = Intent(context, AimobixVpnService::class.java).apply {
+                action = ACTION_REFRESH_SERVERS
+                putExtra(EXTRA_METHOD_ID, methodId)
+            }
+            runCatching { context.startService(intent) }
+                .onFailure { t -> Log.w(TAG, "Failed to dispatch ACTION_REFRESH_SERVERS", t) }
+        }
+
+        fun testServers(context: Context, methodId: String) {
+            val intent = Intent(context, AimobixVpnService::class.java).apply {
+                action = ACTION_TEST_SERVERS
+                putExtra(EXTRA_METHOD_ID, methodId)
+            }
+            runCatching { context.startService(intent) }
+                .onFailure { t -> Log.w(TAG, "Failed to dispatch ACTION_TEST_SERVERS", t) }
+        }
+
+        fun selectServer(context: Context, methodId: String, tag: String) {
+            val intent = Intent(context, AimobixVpnService::class.java).apply {
+                action = ACTION_SELECT_SERVER
+                putExtra(EXTRA_METHOD_ID, methodId)
+                putExtra(EXTRA_SERVER_TAG, tag)
+            }
+            runCatching { context.startService(intent) }
+                .onFailure { t -> Log.w(TAG, "Failed to dispatch ACTION_SELECT_SERVER", t) }
         }
     }
 }
