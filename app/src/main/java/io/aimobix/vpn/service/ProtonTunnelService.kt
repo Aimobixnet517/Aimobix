@@ -169,9 +169,9 @@ class ProtonTunnelService : VpnService() {
                     tunnelUp = false
                     if (index > 0) delay(180L)
 
-                    val parsed = runCatching {
+                    val parsed = try {
                         Config.parse(BufferedReader(StringReader(cand.wgConf)))
-                    }.getOrElse { t ->
+                    } catch (t: Throwable) {
                         lastFailureMsg = describeFailure(t)
                         continue
                     }
