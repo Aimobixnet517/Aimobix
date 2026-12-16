@@ -85,7 +85,7 @@ object AppLog {
         }
     }
 
-    /** Caps bloated `.lantern/logs/*.log` files BEFORE Go initializes logging. */
+    /** Caps bloated .lantern log files BEFORE Go initializes logging. */
     fun pruneOversizedLanternLogs(dataDir: File? = lanternLogDir?.parentFile?.parentFile) {
         val dir = lanternLogDir ?: dataDir?.let { File(it, ".lantern/logs") } ?: return
         runCatching {

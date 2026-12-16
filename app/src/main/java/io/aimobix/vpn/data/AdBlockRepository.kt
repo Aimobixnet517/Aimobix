@@ -222,6 +222,39 @@ object AdBlockRepository {
     /** Absolute path to a sing-box v3 rule-set JSON for future VPN methods (Xray/sing-box). */
     fun ruleSetPath(): String? = ruleSetFile?.takeIf { it.exists() }?.absolutePath
 
+    /** Reads the compact sing-box v3 AdBlock rule-set JSON bytes served by [io.aimobix.vpn.engine.AdBlockRuleServer]. */
+    fun readRuleSetBytes(): ByteArray {
+        val rs = ruleSetFile
+        if (rs != null && (!rs.exists() || rs.length() < 32L)) {
+            writeSingBoxRuleSet(rs, domainSet)
+        }
+        return runCatching {
+            if (rs != null && rs.exists() && rs.length() >= 32L) {
+                rs.readBytes()
+            } else {
+                buildSingBoxRuleSetBytes(BASELINE_DOMAINS)
+            }
+        }.getOrElse {
+            buildSingBoxRuleSetBytes(BASELINE_DOMAINS)
+        }
+    }
+
+    private fun buildSingBoxRuleSetBytes(domains: Set<String>): ByteArray {
+        val sb = StringBuilder(domains.size * 24 + 48)
+        sb.append("""{"version":3,"rules":[{"domain_suffix":[""")
+        var first = true
+        var count = 0
+        for (d in domains) {
+            if (count >= 65_000) break
+            if (!first) sb.append(',')
+            first = false
+            sb.append('"').append(d).append('"')
+            count++
+        }
+        sb.append("]}]}")
+        return sb.toString().toByteArray(Charsets.UTF_8)
+    }
+
     /**
      * O(1) domain & parent-domain suffix check (e.g. `foo.bar.doubleclick.net` matches `doubleclick.net`).
      * Never blocks allowlisted infrastructure domains.
