@@ -10,6 +10,7 @@ import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.service.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -350,7 +351,10 @@ object GlobalDnsResolver {
             .retryOnConnectionFailure(false)
         if (network != null) {
             builder.socketFactory(network.socketFactory)
-            builder.dns { host -> network.getAllByName(host).toList() }
+            builder.dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    network.getAllByName(hostname).toList()
+            })
         }
         val client = builder.build()
         val req = Request.Builder()
