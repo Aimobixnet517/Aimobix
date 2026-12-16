@@ -227,7 +227,7 @@ jobs:
           echo "::notice title=Version Code::AIMOBIX_VERSION_CODE=${AIMOBIX_VERSION_CODE}"
           if ! gradle --no-daemon --stacktrace testDebugUnitTest assembleRelease 2>&1 | tee /tmp/gradle.log; then
             python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
+          import glob, re, xml.etree.ElementTree as ET
           for xf in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
               root = ET.parse(xf).getroot()
               for tc in root.findall("testcase"):
@@ -236,15 +236,35 @@ jobs:
                       print(f"::error title=JUnit::{msg.replace('%','%25').replace(chr(10),' ')[:350]}")
           text = open("/tmp/gradle.log", encoding="utf-8", errors="replace").read()
           lines = text.splitlines()
-          picked = [l for l in lines if any(k in l for k in ["Caused by:", "Received status code", "Read timed out", "ConnectException", "UnknownHostException", "Unresolved reference", "overrides nothing", "is not abstract", "e: ", "Execution failed", "Manifest merger", "Could not get resource"])]
-          if not picked:
-              picked = [l for l in lines if any(k in l for k in ["Could not resolve", "ERROR:", "FAILURE:"])]
-          merged = list(dict.fromkeys(picked))[:14]
-          if not merged:
-              merged = lines[-14:]
-          for msg in merged:
-              safe = msg.replace("%", "%25").replace("\r", "").replace("\n", " ")[:350]
-              print(f"::error title=Gradle::{safe}")
+          err_lines = [
+              l.strip() for l in lines
+              if re.match(r'^e:\s', l.strip())
+              or any(k in l for k in ["Caused by:", "Received status code", "Read timed out", "ConnectException", "UnknownHostException", "Unresolved reference", "overrides nothing", "is not abstract", "Execution failed", "Manifest merger", "Could not get resource"])
+          ]
+          if not err_lines:
+              err_lines = [l.strip() for l in lines if any(k in l for k in ["Could not resolve", "ERROR:", "FAILURE:"])]
+          dedup = list(dict.fromkeys(err_lines))
+          # Group unique files that failed so we never miss root-cause file past annotation cap
+          files = list(dict.fromkeys(
+              re.findall(r'app/src/[^:\s]+\.kt', "\n".join(dedup))
+          ))
+          summary = f"total_err_lines={len(dedup)} | files={','.join(f.split('/')[-1] for f in files[:20])}"
+          print(f"::error title=Gradle Summary::{summary[:380]}")
+          # Emit up to 8 chunks, keeping non-DefaultNetworkMonitor errors visible too
+          interesting = [l for l in dedup if "DefaultNetworkMonitor.kt" not in l and "LanternPlatformAdapter.kt" not in l]
+          sample = list(dict.fromkeys(interesting[:12] + dedup[:8] + dedup[-6:]))
+          chunk, cur = [], 0
+          for s in sample:
+              short = s.replace("file:///home/runner/work/Aimobix/Aimobix/", "").replace("%", "%25").replace("\r", "")[:180]
+              if chunk and cur + len(short) > 360:
+                  print(f"::error title=Gradle::{' || '.join(chunk)}")
+                  chunk, cur = [], 0
+              chunk.append(short)
+              cur += len(short) + 4
+          if chunk:
+              print(f"::error title=Gradle::{' || '.join(chunk)}")
+          if not dedup:
+              print(f"::error title=Gradle Tail::{' || '.join(l.strip()[:80] for l in lines[-6:])}")
           PY
             exit 1
           fi
