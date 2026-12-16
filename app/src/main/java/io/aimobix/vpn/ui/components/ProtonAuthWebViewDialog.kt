@@ -277,6 +277,7 @@ fun ProtonAuthWebViewDialog(
                 const probeUids = uidCandidates.length > 0 ? uidCandidates : [''];
                 let activeUid = '';
                 let vpnInfoJson = '';
+                let userEmail = '';
                 for (const u of probeUids) {
                   for (const ep of ['/api/vpn/v2', '/api/vpn/v1']) {
                     try {
@@ -298,6 +299,15 @@ fun ProtonAuthWebViewDialog(
 
                 // Authenticated! Notify Kotlin so it guards against duplicate runs & shows bottom pill
                 if (!bridge.onTryBeginSync(activeUid, $tokenEsc)) return;
+
+                try {
+                  const ur = await fetch('/api/core/v4/users', { credentials: 'include', headers: makeHeaders(webVer, activeUid) });
+                  if (ur.ok) {
+                    const uObj = await ur.json();
+                    const em = (uObj && uObj.User && uObj.User.Email) ? String(uObj.User.Email) : '';
+                    if (em) userEmail = em;
+                  }
+                } catch (e) {}
 
                 let certJson = '';
                 try {
@@ -364,7 +374,7 @@ fun ProtonAuthWebViewDialog(
                 for (let i = 0; i < logicalsText.length; i += chunkSize) {
                   bridge.onLogicalsChunk(logicalsText.slice(i, i + chunkSize));
                 }
-                bridge.onSyncComplete(activeUid, vpnInfoJson, sampleOvpn, certJson, usedVer);
+                bridge.onSyncComplete(activeUid, vpnInfoJson, sampleOvpn, certJson, usedVer, userEmail);
               } catch (err) {
                 if (bridge.isSyncActive()) bridge.onSyncError(String(err));
               } finally {
@@ -501,6 +511,13 @@ fun ProtonAuthWebViewDialog(
                         settings.displayZoomControls = false
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
+                        @Suppress("DEPRECATION")
+                        settings.allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        settings.allowUniversalAccessFromFileURLs = false
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                            settings.safeBrowsingEnabled = true
+                        }
                         settings.javaScriptCanOpenWindowsAutomatically = true
                         settings.setSupportMultipleWindows(false)
                         settings.cacheMode = WebSettings.LOAD_DEFAULT
@@ -514,9 +531,16 @@ fun ProtonAuthWebViewDialog(
                         cm.setAcceptCookie(true)
                         cm.setAcceptThirdPartyCookies(this, true)
 
+                        val isTrustedOrigin: () -> Boolean = {
+                            val host = runCatching { Uri.parse(currentUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+                            host == "protonvpn.com" || host.endsWith(".protonvpn.com") ||
+                                host == "proton.me" || host.endsWith(".proton.me")
+                        }
+
                         val jsBridge = object {
                             @JavascriptInterface
                             fun onTryBeginSync(detectedUid: String, tokenHint: String): Boolean {
+                                if (!isTrustedOrigin()) return false
                                 if (!syncStarted.compareAndSet(false, true)) return false
                                 val cookieSess = readCookieSession()
                                 val uid = detectedUid.ifBlank { cookieSess?.uid.orEmpty() }.ifBlank { "web-session" }
@@ -558,7 +582,12 @@ fun ProtonAuthWebViewDialog(
                                 sampleOvpn: String,
                                 certJson: String,
                                 usedVersion: String,
+                                userEmail: String,
                             ) {
+                                if (!isTrustedOrigin()) {
+                                    syncStarted.set(false)
+                                    return
+                                }
                                 val fullLogicals = synchronized(logicalsChunks) { logicalsChunks.toString() }
                                 val cookieSess = readCookieSession()
                                 val active = ProtonApiClient.ensureKeyPair(
@@ -566,6 +595,7 @@ fun ProtonAuthWebViewDialog(
                                         cur.copy(
                                             uid = detectedUid.ifBlank { cur.uid }.ifBlank { "web-session" },
                                             authToken = cookieSess?.authToken?.ifBlank { cur.authToken } ?: cur.authToken.ifBlank { "cookie-session" },
+                                            accountEmail = userEmail.ifBlank { cur.accountEmail },
                                         )
                                     }
                                 )
@@ -578,6 +608,7 @@ fun ProtonAuthWebViewDialog(
                                         sampleOvpnText = sampleOvpn,
                                         certJson = certJson,
                                         appVersionUsed = usedVersion,
+                                        userEmail = userEmail,
                                     )
                                     syncing = false
                                     if (res.ok) {

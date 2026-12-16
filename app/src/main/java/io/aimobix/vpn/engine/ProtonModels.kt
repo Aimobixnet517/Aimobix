@@ -240,7 +240,11 @@ object ProtonConfigBuilder {
         } else {
             0
         }
-        val wgPort = server.ports.firstOrNull { it > 0 } ?: PROTON_DEFAULT_WG_PORT
+        val wgPort = if (server.protocol == ProtonProtocol.WIREGUARD) {
+            server.ports.firstOrNull { it in listOf(51820, 443, 88, 1224, 500, 4500) } ?: PROTON_DEFAULT_WG_PORT
+        } else {
+            PROTON_DEFAULT_WG_PORT
+        }
         return buildString {
             appendLine("[Interface]")
             appendLine("# Aimobix Proton VPN (WireGuard) - ${server.name}")
@@ -354,9 +358,12 @@ object ProtonConfigBuilder {
 
         return buildString {
             appendLine("# Aimobix Proton VPN - ${server.name} (${server.country}) [${if (isTcp) "OpenVPN TCP" else "OpenVPN UDP"}]")
+            if (session.accountEmail.isNotBlank()) {
+                appendLine("# Account Email: ${session.accountEmail}")
+            }
             appendLine("# OpenVPN Username: $userHint")
             if (session.openVpnPassword.isNotBlank()) {
-                appendLine("# OpenVPN Password is available in Aimobix -> Method Settings (copy button)")
+                appendLine("# OpenVPN Password: attached in Aimobix (tap Copy after connecting)")
             } else {
                 appendLine("# OpenVPN Password: copy from account.protonvpn.com/account-password")
             }

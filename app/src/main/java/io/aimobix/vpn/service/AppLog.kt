@@ -3,6 +3,7 @@ package io.aimobix.vpn.service
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.model.LogEntry
 import io.aimobix.vpn.model.LogLevel
+import io.aimobix.vpn.security.SecureVault
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow

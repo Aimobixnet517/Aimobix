@@ -4,6 +4,7 @@ import android.os.SystemClock
 import io.aimobix.vpn.model.IpInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -16,6 +17,7 @@ import java.util.concurrent.TimeUnit
 class PublicIpService {
 
     private val client = OkHttpClient.Builder()
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)

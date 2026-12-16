@@ -1,6 +1,7 @@
 package io.aimobix.vpn.ui
 
 import android.content.Intent
+import android.widget.Toast
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -534,20 +535,50 @@ fun AimobixRoot(
                 onExportOvpn = if (isProtonSelected) {
                     { tag ->
                         val srv = ProtonStore.getServers().firstOrNull { it.tag == tag }
-                        if (srv != null) {
-                            val ovpn = ProtonConfigBuilder.buildOpenVpnProfile(
-                                server = srv,
-                                settings = settings.protonSettings,
-                                session = ProtonStore.getSession(),
-                            )
-                            val suffix = if (srv.protocol == ProtonProtocol.OPENVPN_TCP) "tcp" else "udp"
-                            val safeName = "${srv.name}_$suffix".replace(Regex("[^a-zA-Z0-9_-]"), "_") + ".ovpn"
-                            val file = ProtonStore.writeExportFile(safeName, ovpn)
+                        val session = ProtonStore.getSession()
+                        val exportReady = srv != null && (srv.isCustomImported || (session.isLoggedIn && (isConnected || protonState.hasRealOvpnCert)))
+                        if (srv == null) {
+                            // no-op
+                        } else if (!exportReady) {
+                            Toast.makeText(context, copy.protonConnectFirstToExport, Toast.LENGTH_LONG).show()
+                        } else {
+                            val isWg = srv.protocol == ProtonProtocol.WIREGUARD
+                            val payload = if (isWg) {
+                                ProtonConfigBuilder.buildWireGuardConf(
+                                    server = srv,
+                                    session = session,
+                                    policy = io.aimobix.vpn.model.GlobalVpnPolicy(
+                                        smartRouting = settings.smartRouting,
+                                        appRoutingMode = settings.appRoutingMode,
+                                        excludedPackages = settings.excludedPackages,
+                                        blockAds = settings.blockAds,
+                                        dnsConfig = settings.dnsConfig,
+                                        protonSettings = settings.protonSettings,
+                                    ),
+                                    mtu = 1280,
+                                    selfPackage = context.packageName,
+                                )
+                            } else {
+                                ProtonConfigBuilder.buildOpenVpnProfile(
+                                    server = srv,
+                                    settings = settings.protonSettings,
+                                    session = session,
+                                )
+                            }
+                            val safeBase = srv.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(40).ifBlank { srv.tag }
+                            val safeName = if (isWg) {
+                                "wg_${safeBase}.conf"
+                            } else {
+                                val suffix = if (srv.protocol == ProtonProtocol.OPENVPN_TCP) "tcp" else "udp"
+                                "proton_${safeBase}_${suffix}.ovpn"
+                            }
+                            val mime = if (isWg) "text/plain" else "application/x-openvpn-profile"
+                            val file = ProtonStore.writeExportFile(safeName, payload)
                             val shared = if (file != null) {
                                 runCatching {
                                     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                                     val send = Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/x-openvpn-profile"
+                                        type = mime
                                         putExtra(Intent.EXTRA_STREAM, uri)
                                         putExtra(Intent.EXTRA_SUBJECT, safeName)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -560,7 +591,7 @@ fun AimobixRoot(
                                 val fallback = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_SUBJECT, safeName)
-                                    putExtra(Intent.EXTRA_TEXT, ovpn)
+                                    putExtra(Intent.EXTRA_TEXT, payload)
                                 }
                                 runCatching { context.startActivity(Intent.createChooser(fallback, safeName)) }
                             }
@@ -578,6 +609,7 @@ fun AimobixRoot(
                 smartRouting = settings.smartRouting,
                 protonSettings = settings.protonSettings,
                 protonState = protonState,
+                isProtonConnected = isConnected && isProtonSelected,
                 copy = copy,
                 onToggleSmartRouting = { enabled ->
                     preferencesStore.setSmartRouting(enabled)

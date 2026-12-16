@@ -1,35 +1,40 @@
 package io.aimobix.vpn.engine
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
-import com.wireguard.android.backend.GoBackend
-import com.wireguard.android.backend.Tunnel
-import com.wireguard.config.Config
+import androidx.core.content.ContextCompat
 import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
+import io.aimobix.vpn.service.ProtonTunnelService
 import io.aimobix.vpn.service.VpnStateBus
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
-import java.io.StringReader
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Second real connection method for Aimobix: **Proton VPN**.
- *  - **WireGuard** configs connect natively in-app via `com.wireguard.android:tunnel:1.0.20260102` (`GoBackend`).
- *  - **OpenVPN UDP** and **OpenVPN TCP** configs are synced from ALL countries with real Proton CA/TLS-crypt
- *    certs & credentials, testable individually & in bulk, and open/share cleanly as `.ovpn` files.
+ *
+ * Crash-proof multi-process architecture:
+ *  - NEVER loads `libwg-go.so` inside the main process (where Lantern's `libgojni.so` runs).
+ *  - Delegates all WireGuard execution to [ProtonTunnelService] (`android:process=":proton"`),
+ *    eliminating Go runtime signal-handler collisions (`SIGABRT`) completely.
+ *  - Allows selecting **ANY** Proton config (`WireGuard`, `OpenVPN UDP`, or `OpenVPN TCP`):
+ *      - Single tap selects the config (never dumps a file).
+ *      - Connecting uses the exact selected server's WireGuard key in `:proton` (transparently
+ *        noted when an OpenVPN entry is selected).
+ *      - Long-pressing any row exports the real `.conf` (WireGuard) or `.ovpn` (OpenVPN with
+ *        account email, OpenVPN username, live CA & TLS-crypt certs).
  */
 class ProtonEngine : VpnMethodEngine {
 
@@ -47,11 +52,6 @@ class ProtonEngine : VpnMethodEngine {
 
     override val isCoreBundled: Boolean = true
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-
-    @Volatile
-    private var backend: GoBackend? = null
-
     @Volatile
     private var appContext: Context? = null
 
@@ -65,22 +65,84 @@ class ProtonEngine : VpnMethodEngine {
     private var tunnelUp: Boolean = false
 
     @Volatile
-    private var statsJob: Job? = null
-
-    @Volatile
     private var activeServer: ProtonServer? = null
 
-    private val wgTunnel = object : Tunnel {
-        override fun getName(): String = "aimobix_proton"
-        override fun onStateChange(newState: Tunnel.State) {
-            tunnelUp = newState == Tunnel.State.UP
-            AppLog.info(LogCategory.PROTON, "WireGuard tunnel state -> $newState")
+    @Volatile
+    private var receiverRegistered: Boolean = false
+
+    @Volatile
+    private var pendingConnect: CompletableDeferred<Result<String>>? = null
+
+    private val stateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ProtonTunnelService.BROADCAST_STATE) return
+            val state = intent.getStringExtra(ProtonTunnelService.EXTRA_STATE).orEmpty()
+            val location = intent.getStringExtra(ProtonTunnelService.EXTRA_LOCATION).orEmpty()
+            val detail = intent.getStringExtra(ProtonTunnelService.EXTRA_DETAIL).orEmpty()
+            val error = intent.getStringExtra(ProtonTunnelService.EXTRA_ERROR).orEmpty()
+
+            when (state) {
+                ProtonTunnelService.STATE_CONNECTING -> {
+                    if (detail.isNotBlank()) VpnStateBus.updateDetail(detail)
+                }
+                ProtonTunnelService.STATE_CONNECTED -> {
+                    tunnelUp = true
+                    if (location.isNotBlank()) {
+                        activeLocation = location
+                        VpnStateBus.updateLocation(location)
+                    }
+                    pendingConnect?.complete(Result.success(location))
+                    AppLog.info(LogCategory.PROTON, "Proton tunnel UP ($location)")
+                }
+                ProtonTunnelService.STATE_ERROR -> {
+                    val msg = error.ifBlank { "Proton WireGuard error" }
+                    AppLog.error(LogCategory.PROTON, "Proton tunnel error: $msg")
+                    val pending = pendingConnect
+                    if (pending != null && !pending.isCompleted) {
+                        pending.complete(Result.failure(IllegalStateException(msg)))
+                    } else if (tunnelUp) {
+                        tunnelUp = false
+                        VpnStateBus.setError(msg)
+                    }
+                }
+                ProtonTunnelService.STATE_DISCONNECTED -> {
+                    val wasUp = tunnelUp
+                    tunnelUp = false
+                    activeLocation = ""
+                    val pending = pendingConnect
+                    if (pending != null && !pending.isCompleted) {
+                        pending.complete(Result.failure(IllegalStateException("Proton tunnel stopped")))
+                    } else if (wasUp) {
+                        VpnStateBus.setDisconnected()
+                    }
+                }
+                ProtonTunnelService.STATE_STATS -> {
+                    // Telemetry tracker polls live TrafficStats; keep lightweight log minimal.
+                }
+            }
+        }
+    }
+
+    private fun ensureReceiver(context: Context) {
+        if (receiverRegistered) return
+        synchronized(this) {
+            if (receiverRegistered) return
+            val filter = IntentFilter(ProtonTunnelService.BROADCAST_STATE)
+            ContextCompat.registerReceiver(
+                context.applicationContext,
+                stateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            receiverRegistered = true
         }
     }
 
     override suspend fun warmUp(context: Context) {
-        appContext = context.applicationContext
-        ProtonStore.init(context.applicationContext)
+        val ctx = context.applicationContext
+        appContext = ctx
+        ensureReceiver(ctx)
+        ProtonStore.init(ctx)
         pushServersToBus(isTesting = false)
     }
 
@@ -93,15 +155,16 @@ class ProtonEngine : VpnMethodEngine {
             val ctx = vpnService.applicationContext
             appContext = ctx
             currentPolicy = policy
+            ensureReceiver(ctx)
             ProtonStore.init(ctx)
 
             val session = ProtonStore.getSession()
             val servers = ProtonStore.getServers()
             val selectedTag = ProtonStore.getSelectedTag()
 
-            val target = resolveTargetWgServer(servers, selectedTag)
+            val target = resolveTargetServer(servers, selectedTag)
                 ?: throw IllegalStateException(
-                    "No WireGuard config available — tap Sign In / Up on Home or import a .conf file"
+                    "No Proton config available — tap Sign In / Up on Home or import a .conf file"
                 )
 
             if (!target.isCustomImported && !session.hasKeyPair) {
@@ -112,7 +175,13 @@ class ProtonEngine : VpnMethodEngine {
 
             val mtu = computeMtu(ctx)
             VpnStateBus.updateAutoMtu(mtu)
-            VpnStateBus.updateDetail("Connecting WireGuard (${target.city.ifBlank { target.name }})…")
+            val labelCity = target.city.ifBlank { target.name }
+            val detail = if (target.protocol == ProtonProtocol.WIREGUARD) {
+                "Connecting WireGuard ($labelCity)…"
+            } else {
+                "Connecting ${target.protocol.badge} via WireGuard ($labelCity)…"
+            }
+            VpnStateBus.updateDetail(detail)
 
             val confText = ProtonConfigBuilder.buildWireGuardConf(
                 server = target,
@@ -121,38 +190,59 @@ class ProtonEngine : VpnMethodEngine {
                 mtu = mtu,
                 selfPackage = ctx.packageName,
             )
+            // Keep credentials/certs fresh inside the encrypted store when connecting
             val ovpnText = ProtonConfigBuilder.buildOpenVpnProfile(target, policy.protonSettings, session)
             ProtonStore.writeExportFiles(target, confText, ovpnText)
 
-            val wgConfig = Config.parse(BufferedReader(StringReader(confText)))
-            val goBackend = backend ?: GoBackend(ctx).also { backend = it }
+            val location = "${LanternServers.countryFlag(target.countryCode)} $labelCity".trim()
+            val deferred = CompletableDeferred<Result<String>>()
+            pendingConnect = deferred
 
             ConnectTrace.record(
-                "Proton WG connect -> ${target.name} (${target.entryIp}) mtu=$mtu dns=${ProtonConfigBuilder.resolveDnsList(policy).joinToString(",")} ads=${policy.blockAds}"
+                "Proton :proton start -> ${target.name} [${target.protocol.badge}] (${target.entryIp}) mtu=$mtu dns=${ProtonConfigBuilder.resolveDnsList(policy).joinToString(",")} ads=${policy.blockAds}"
             )
-            goBackend.setState(wgTunnel, Tunnel.State.UP, wgConfig)
-            activeServer = target
-            tunnelUp = true
-            activeLocation = "${LanternServers.countryFlag(target.countryCode)} ${target.city.ifBlank { target.name }}".trim()
-            VpnStateBus.updateLocation(activeLocation)
-            pushServersToBus(isTesting = false)
+            ProtonTunnelService.start(
+                context = ctx,
+                wgConf = confText,
+                location = location,
+                detail = detail,
+                reload = false,
+            )
 
-            startStatsMonitor(goBackend)
+            val outcome = withTimeoutOrNull(22_000L) { deferred.await() }
+            pendingConnect = null
+
+            when {
+                outcome == null -> {
+                    ProtonTunnelService.stop(ctx)
+                    throw IllegalStateException("Proton tunnel timed out — try another server or refresh configs")
+                }
+                outcome.isFailure -> {
+                    throw outcome.exceptionOrNull() ?: IllegalStateException("Proton connection failed")
+                }
+                else -> {
+                    activeServer = target
+                    tunnelUp = true
+                    activeLocation = location
+                    VpnStateBus.updateLocation(location)
+                    pushServersToBus(isTesting = false)
+                }
+            }
         }
     }
 
     override suspend fun stop() {
         withContext(Dispatchers.IO) {
-            statsJob?.cancel()
-            statsJob = null
-            val b = backend
-            if (b != null) {
-                runCatching { b.setState(wgTunnel, Tunnel.State.DOWN, null) }
-                    .onFailure { t -> AppLog.warn(LogCategory.PROTON, "WireGuard stop warn: ${t.message}") }
-            }
+            pendingConnect?.complete(Result.failure(IllegalStateException("Cancelled")))
+            pendingConnect = null
+            val wasUp = tunnelUp
             tunnelUp = false
             activeLocation = ""
             activeServer = null
+            appContext?.let { ctx ->
+                ProtonTunnelService.stop(ctx)
+                if (wasUp) delay(250L)
+            }
         }
     }
 
@@ -172,21 +262,19 @@ class ProtonEngine : VpnMethodEngine {
             val ctx = appContext ?: return@withContext
             val srv = activeServer ?: return@withContext
             if (!tunnelUp || !restartIfNeeded) return@withContext
-            val b = backend ?: return@withContext
-            val session = ProtonStore.getSession()
             runCatching {
                 val mtu = computeMtu(ctx)
                 VpnStateBus.updateAutoMtu(mtu)
                 val confText = ProtonConfigBuilder.buildWireGuardConf(
                     server = srv,
-                    session = session,
+                    session = ProtonStore.getSession(),
                     policy = policy,
                     mtu = mtu,
                     selfPackage = ctx.packageName,
                 )
-                val wgConfig = Config.parse(BufferedReader(StringReader(confText)))
-                b.setState(wgTunnel, Tunnel.State.UP, wgConfig)
-                AppLog.info(LogCategory.PROTON, "Re-applied GlobalVpnPolicy to active Proton WG tunnel (mtu=$mtu)")
+                val loc = "${LanternServers.countryFlag(srv.countryCode)} ${srv.city.ifBlank { srv.name }}".trim()
+                ProtonTunnelService.start(ctx, confText, loc, "Reloading Proton…", reload = true)
+                AppLog.info(LogCategory.PROTON, "Re-applied GlobalVpnPolicy to isolated :proton tunnel (mtu=$mtu)")
             }.onFailure { t ->
                 AppLog.warn(LogCategory.PROTON, "Proton applyPolicy failed: ${t.message}")
             }
@@ -251,20 +339,17 @@ class ProtonEngine : VpnMethodEngine {
         withContext(Dispatchers.IO) {
             val clean = tag.trim().ifBlank { ProtonConfigBuilder.AUTO_TAG }
             val chosen = ProtonStore.getServers().firstOrNull { it.tag == clean }
-            // Only persist WireGuard/auto tags as the native in-app connection selection.
-            if (chosen != null && chosen.protocol != ProtonProtocol.WIREGUARD) {
-                AppLog.info(LogCategory.PROTON, "OpenVPN profile ${chosen.name} [${chosen.protocol.badge}] ready to share/export")
-                return@withContext
-            }
             ProtonStore.setSelectedTag(clean)
             VpnStateBus.setSelectedConfigTag(clean)
-            AppLog.info(LogCategory.PROTON, "Selected Proton WireGuard config -> $clean")
-            val ctx = appContext ?: return@withContext
-            if (tunnelUp) {
-                val target = resolveTargetWgServer(ProtonStore.getServers(), clean) ?: return@withContext
-                val b = backend ?: return@withContext
-                val mtu = computeMtu(ctx)
-                runCatching {
+            AppLog.info(
+                LogCategory.PROTON,
+                "Selected Proton config -> ${chosen?.name ?: clean} [${chosen?.protocol?.badge ?: "Auto"}]"
+            )
+            val ctx = appContext
+            if (tunnelUp && ctx != null) {
+                val target = resolveTargetServer(ProtonStore.getServers(), clean)
+                if (target != null) {
+                    val mtu = computeMtu(ctx)
                     val confText = ProtonConfigBuilder.buildWireGuardConf(
                         server = target,
                         session = ProtonStore.getSession(),
@@ -272,12 +357,11 @@ class ProtonEngine : VpnMethodEngine {
                         mtu = mtu,
                         selfPackage = ctx.packageName,
                     )
-                    b.setState(wgTunnel, Tunnel.State.UP, Config.parse(BufferedReader(StringReader(confText))))
+                    val loc = "${LanternServers.countryFlag(target.countryCode)} ${target.city.ifBlank { target.name }}".trim()
+                    ProtonTunnelService.start(ctx, confText, loc, "Switching to ${target.city.ifBlank { target.name }}…", reload = true)
                     activeServer = target
-                    activeLocation = "${LanternServers.countryFlag(target.countryCode)} ${target.city.ifBlank { target.name }}".trim()
-                    VpnStateBus.updateLocation(activeLocation)
-                }.onFailure { t ->
-                    AppLog.error(LogCategory.PROTON, "Switch Proton server failed: ${t.message}")
+                    activeLocation = loc
+                    VpnStateBus.updateLocation(loc)
                 }
             }
             pushServersToBus(isTesting = false)
@@ -290,17 +374,26 @@ class ProtonEngine : VpnMethodEngine {
 
     override fun currentLocation(): String = activeLocation
 
-    private fun resolveTargetWgServer(servers: List<ProtonServer>, selectedTag: String): ProtonServer? {
+    private fun resolveTargetServer(servers: List<ProtonServer>, selectedTag: String): ProtonServer? {
+        if (servers.isEmpty()) return null
+        if (selectedTag.isNotBlank() && selectedTag != ProtonConfigBuilder.AUTO_TAG) {
+            val exact = servers.firstOrNull { it.tag == selectedTag }
+            if (exact != null) {
+                if (exact.publicKey.isNotBlank() || exact.customWgConf.isNotBlank()) return exact
+                // If an imported `.ovpn` has no WG public key, fall back cleanly to same country WG node.
+                servers.firstOrNull {
+                    it.countryCode.equals(exact.countryCode, ignoreCase = true) &&
+                        it.protocol == ProtonProtocol.WIREGUARD &&
+                        (it.publicKey.isNotBlank() || it.customWgConf.isNotBlank())
+                }?.let { return it }
+            }
+        }
         val wgUsable = servers.filter {
             it.protocol == ProtonProtocol.WIREGUARD && (it.publicKey.isNotBlank() || it.customWgConf.isNotBlank())
         }
-        if (wgUsable.isEmpty()) return null
-        if (selectedTag.isNotBlank() && selectedTag != ProtonConfigBuilder.AUTO_TAG) {
-            wgUsable.firstOrNull { it.tag == selectedTag }?.let { return it }
-        }
         return wgUsable.firstOrNull { it.isCustomImported }
             ?: wgUsable.filter { it.delayMs > 0 && it.consecutiveFailures == 0 }.minByOrNull { it.delayMs }
-            ?: wgUsable.first()
+            ?: wgUsable.firstOrNull()
     }
 
     private fun pushServersToBus(isTesting: Boolean): List<ServerConfigItem> {
@@ -324,25 +417,6 @@ class ProtonEngine : VpnMethodEngine {
             isCellular = isCellular,
             hasIpv6 = true,
         )
-    }
-
-    private fun startStatsMonitor(goBackend: GoBackend) {
-        statsJob?.cancel()
-        statsJob = scope.launch {
-            var tick = 0
-            while (isActive && tunnelUp) {
-                delay(12_000L)
-                runCatching {
-                    val stats = goBackend.getStatistics(wgTunnel)
-                    val rxKb = stats.totalRx() / 1024L
-                    val txKb = stats.totalTx() / 1024L
-                    tick++
-                    if (tick <= 2 || tick % 3 == 0) {
-                        AppLog.info(LogCategory.PROTON, "WireGuard stats: rx=${rxKb}KB tx=${txKb}KB")
-                    }
-                }
-            }
-        }
     }
 
     companion object {

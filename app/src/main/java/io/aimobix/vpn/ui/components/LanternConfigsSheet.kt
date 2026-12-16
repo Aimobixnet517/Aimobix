@@ -18,7 +18,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -480,6 +482,15 @@ fun LanternConfigsSheet(
                             onClick = { protoFilter = ProtonProtocol.OPENVPN_TCP.key },
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = copy.protonLongPressHint,
+                        fontSize = 10.sp,
+                        color = AimobixColors.TextSecondary.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 } else {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
@@ -530,48 +541,216 @@ fun LanternConfigsSheet(
                             )
                         }
                     } else {
+                        // Categorize strictly by Country -> Protocol (WireGuard / OpenVPN UDP / OpenVPN TCP).
+                        // Zero numbers beside any country or config row.
+                        val countryGroups = remember(protonFiltered) {
+                            protonFiltered
+                                .groupBy { item ->
+                                    item.country
+                                        .replace(Regex("[0-9#]+"), "")
+                                        .trim()
+                                        .ifBlank { item.countryCode.ifBlank { "Proton" } }
+                                }
+                                .entries
+                                .sortedBy { it.key }
+                                .map { (countryName, list) ->
+                                    val cc = list.firstOrNull { it.countryCode.isNotBlank() }?.countryCode.orEmpty()
+                                    val hasSelected = !isAutoSelected && list.any { it.tag == selectedTag }
+                                    Triple(countryName, cc, list) to hasSelected
+                                }
+                        }
+
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f, fill = false),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            items(protonFiltered, key = { "prt_${it.tag}" }) { node ->
-                                // Strictly: Flag icon + Country name + Protocol badge — ZERO numbers!
-                                val cleanCountry = node.country
-                                    .replace(Regex("[0-9#]+"), "")
-                                    .trim()
-                                    .ifBlank { node.countryCode.ifBlank { "Proton" } }
-                                val rowTesting = isTesting || node.isTesting || node.tag in testingTags
+                            items(countryGroups, key = { "pcc_${it.first.first}" }) { (groupTriple, hasSelected) ->
+                                val (countryName, cc, nodesInCountry) = groupTriple
+                                val expandKey = "proton_cc_$countryName"
+                                val isExpanded = expandedLocations[expandKey]
+                                    ?: (searchQuery.isNotBlank() || hasSelected)
+                                val byProto = listOf(
+                                    ProtonProtocol.WIREGUARD,
+                                    ProtonProtocol.OPENVPN_UDP,
+                                    ProtonProtocol.OPENVPN_TCP,
+                                ).mapNotNull { proto ->
+                                    val matches = nodesInCountry.filter { it.protocolKind == proto.key }
+                                    if (matches.isEmpty()) null else proto to matches
+                                }
+                                val anyProtoTesting = nodesInCountry.any {
+                                    isTesting || it.isTesting || it.tag in testingTags
+                                }
+                                val bestStatus = when {
+                                    anyProtoTesting -> ServerProbeStatus.TESTING
+                                    nodesInCountry.any { it.status == ServerProbeStatus.ONLINE_FAST } -> ServerProbeStatus.ONLINE_FAST
+                                    nodesInCountry.any { it.status == ServerProbeStatus.ONLINE_SLOW } -> ServerProbeStatus.ONLINE_SLOW
+                                    nodesInCountry.any { it.status == ServerProbeStatus.FAILED } -> ServerProbeStatus.FAILED
+                                    else -> ServerProbeStatus.UNTESTED
+                                }
 
-                                ServerConfigRow(
-                                    flag = LanternServers.countryFlag(node.countryCode),
-                                    title = cleanCountry,
-                                    subtitle = "",
-                                    protocolBadge = node.protocolBadge,
-                                    protocolKind = node.protocolKind,
-                                    status = if (rowTesting) ServerProbeStatus.TESTING else node.status,
-                                    delayMs = node.delayMs,
-                                    selected = !isAutoSelected && node.tag == selectedTag,
-                                    pulseAlpha = pulseAlpha,
-                                    copy = copy,
-                                    isAutoRow = false,
-                                    isProtonRow = true,
-                                    nodeCount = 0,
-                                    expanded = false,
-                                    onToggleExpand = null,
-                                    onTestSingle = if (onTestSingle != null) ({ onTestSingle(node.tag) }) else null,
-                                    isSingleTesting = rowTesting,
-                                    onExportOvpn = if (node.canExportOvpn && onExportOvpn != null) ({ onExportOvpn(node.tag) }) else null,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (node.isConnectableInApp) {
-                                            onSelectConfig(node.tag)
-                                        } else if (onExportOvpn != null) {
-                                            onExportOvpn(node.tag)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .glassSurface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            topAlpha = if (hasSelected) 0.14f else 0.08f,
+                                            bottomAlpha = 0.02f,
+                                            borderTopAlpha = if (hasSelected) 0.44f else 0.18f,
+                                            borderBottomAlpha = 0.08f,
+                                            accentTint = if (hasSelected) AimobixColors.ConnectedGreen else Color(0xFF8AB4FF),
+                                            borderWidth = if (hasSelected) 1.15.dp else 0.8.dp,
+                                            tintColor = if (hasSelected) Color(0xFF0A241A) else Color(0xFF141826),
+                                            tintAlpha = 0.90f,
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                expandedLocations[expandKey] = !isExpanded
+                                            },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.White.copy(alpha = 0.08f))
+                                                    .border(0.7.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(text = LanternServers.countryFlag(cc), fontSize = 15.sp)
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = countryName,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = AimobixColors.TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    modifier = Modifier.padding(top = 2.dp),
+                                                ) {
+                                                    byProto.forEach { (proto, _) ->
+                                                        val pColor = when (proto) {
+                                                            ProtonProtocol.WIREGUARD -> AimobixColors.ConnectedGreen
+                                                            ProtonProtocol.OPENVPN_UDP -> Color(0xFFFBBF24)
+                                                            ProtonProtocol.OPENVPN_TCP -> Color(0xFFA78BFA)
+                                                        }
+                                                        Text(
+                                                            text = proto.badge,
+                                                            fontSize = 8.4.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = pColor,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(percent = 50))
+                                                                .background(pColor.copy(alpha = 0.14f))
+                                                                .border(0.5.dp, pColor.copy(alpha = 0.36f), RoundedCornerShape(percent = 50))
+                                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
-                                    },
-                                )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (bestStatus != ServerProbeStatus.UNTESTED) {
+                                                val dotColor = when (bestStatus) {
+                                                    ServerProbeStatus.ONLINE_FAST -> AimobixColors.ConnectedGreen
+                                                    ServerProbeStatus.ONLINE_SLOW -> AimobixColors.AmberGold
+                                                    ServerProbeStatus.TESTING -> AimobixColors.AmberMid
+                                                    else -> AimobixColors.ErrorRed
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .graphicsLayer { alpha = if (bestStatus == ServerProbeStatus.TESTING) pulseAlpha else 1f }
+                                                        .clip(CircleShape)
+                                                        .background(dotColor),
+                                                )
+                                            }
+                                            Text(
+                                                text = if (isExpanded) "▲" else "▼",
+                                                fontSize = 9.5.sp,
+                                                color = AimobixColors.TextSecondary,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(Color.White.copy(alpha = 0.08f))
+                                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+
+                                    if (isExpanded) {
+                                        byProto.forEach { (proto, protoNodes) ->
+                                            val pColor = when (proto) {
+                                                ProtonProtocol.WIREGUARD -> AimobixColors.ConnectedGreen
+                                                ProtonProtocol.OPENVPN_UDP -> Color(0xFFFBBF24)
+                                                ProtonProtocol.OPENVPN_TCP -> Color(0xFFA78BFA)
+                                            }
+                                            Column(
+                                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                                modifier = Modifier.padding(top = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = proto.badge,
+                                                    fontSize = 9.8.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = pColor,
+                                                    modifier = Modifier.padding(start = 6.dp),
+                                                )
+                                                protoNodes.forEach { node ->
+                                                    val rowTesting = isTesting || node.isTesting || node.tag in testingTags
+                                                    ServerConfigRow(
+                                                        flag = LanternServers.countryFlag(node.countryCode),
+                                                        title = countryName,
+                                                        subtitle = "",
+                                                        protocolBadge = node.protocolBadge,
+                                                        protocolKind = node.protocolKind,
+                                                        status = if (rowTesting) ServerProbeStatus.TESTING else node.status,
+                                                        delayMs = node.delayMs,
+                                                        selected = !isAutoSelected && node.tag == selectedTag,
+                                                        pulseAlpha = pulseAlpha,
+                                                        copy = copy,
+                                                        isAutoRow = false,
+                                                        isProtonRow = true,
+                                                        nodeCount = 0,
+                                                        expanded = false,
+                                                        onToggleExpand = null,
+                                                        onTestSingle = if (onTestSingle != null) ({ onTestSingle(node.tag) }) else null,
+                                                        isSingleTesting = rowTesting,
+                                                        onExportOvpn = null,
+                                                        onLongClick = if (onExportOvpn != null) ({
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            onExportOvpn(node.tag)
+                                                        }) else null,
+                                                        onClick = {
+                                                            // Always select on tap (including OpenVPN UDP & TCP)!
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            onSelectConfig(node.tag)
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -764,6 +943,7 @@ private fun LocationGroupItem(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ServerConfigRow(
     flag: String,
@@ -784,6 +964,7 @@ private fun ServerConfigRow(
     onTestSingle: (() -> Unit)? = null,
     isSingleTesting: Boolean = false,
     onExportOvpn: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val accent = when {
@@ -825,7 +1006,10 @@ private fun ServerConfigRow(
                 tintColor = if (selected) Color(0xFF0A241A) else Color(0xFF141826),
                 tintAlpha = 0.90f,
             )
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {

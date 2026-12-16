@@ -3,6 +3,7 @@ package io.aimobix.vpn.engine
 import android.content.Context
 import android.content.SharedPreferences
 import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.security.SecureVault
 import io.aimobix.vpn.service.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,9 +13,14 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Local-only private persistence for Proton VPN session, OpenVPN credentials, live Proton
- * CA/TLS-crypt certificates, ALL multi-protocol servers (`WireGuard`, `OpenVPN UDP`, `OpenVPN TCP`),
- * and user-imported / WebView-downloaded configs (`filesDir/proton/`, `allowBackup=false`).
+ * Hardware-backed encrypted local persistence for Proton VPN session, OpenVPN credentials,
+ * live Proton CA/TLS-crypt certificates, ALL multi-protocol servers (`WireGuard`, `OpenVPN UDP`,
+ * `OpenVPN TCP`), and exported configs (`filesDir/proton/`, `0600`, `allowBackup=false`).
+ *
+ *  - Every sensitive preference & `servers.json` payload is AES-256-GCM encrypted via [SecureVault].
+ *  - Legacy plaintext records from older builds migrate transparently on first read.
+ *  - Stale exported `.conf`/`.ovpn` files older than 24h are purged automatically on startup,
+ *    and signing out wipes ALL exported config files immediately.
  */
 object ProtonStore {
 
@@ -37,6 +43,7 @@ object ProtonStore {
     private const val KEY_SELECTED_TAG = "selected_tag"
     private const val DIR_NAME = "proton"
     private const val SERVERS_FILE = "servers.json"
+    private const val MAX_EXPORT_AGE_MS = 24L * 60L * 60L * 1000L
 
     private val lock = Any()
 
@@ -58,17 +65,31 @@ object ProtonStore {
     private val _uiState = MutableStateFlow(ProtonUiState())
     val uiState: StateFlow<ProtonUiState> = _uiState.asStateFlow()
 
-    fun init(context: Context) {
-        if (initialized) return
+    fun init(context: Context, forceReload: Boolean = false) {
+        if (initialized && !forceReload) return
         synchronized(lock) {
-            if (initialized) return
+            if (initialized && !forceReload) return
             val appCtx = context.applicationContext
             val p = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs = p
             val dir = File(appCtx.filesDir, DIR_NAME).apply { mkdirs() }
             rootDir = dir
-            sessionCache = readSession(p)
-            serversCache = readServers(File(dir, SERVERS_FILE))
+            if (!forceReload) purgeStaleExports(dir)
+            val loadedSession = readSession(p)
+            sessionCache = loadedSession
+            val serversFile = File(dir, SERVERS_FILE)
+            val loadedServers = readServers(serversFile)
+            serversCache = loadedServers
+            // Transparent one-time encryption migration for existing plaintext installs
+            if (needsPrefsMigration(p)) {
+                saveSessionLocked(loadedSession)
+            }
+            if (serversFile.exists() && loadedServers.isNotEmpty()) {
+                val raw = runCatching { serversFile.readText(Charsets.UTF_8) }.getOrDefault("")
+                if (!SecureVault.isEncrypted(raw)) {
+                    saveServersLocked(loadedServers)
+                }
+            }
             initialized = true
             publishUiState()
         }
@@ -79,25 +100,29 @@ object ProtonStore {
     fun saveSession(session: ProtonSession) {
         synchronized(lock) {
             sessionCache = session
-            prefs?.edit()
-                ?.putString(KEY_UID, session.uid)
-                ?.putString(KEY_AUTH, session.authToken)
-                ?.putString(KEY_SESSION_ID, session.sessionId)
-                ?.putString(KEY_APP_VER, session.appVersion)
-                ?.putString(KEY_PRIV, session.clientPrivateKey)
-                ?.putString(KEY_PUB, session.clientPublicKey)
-                ?.putString(KEY_ADDR, session.clientAddress)
-                ?.putString(KEY_CERT_ID, session.certificateId)
-                ?.putString(KEY_EMAIL, session.accountEmail)
-                ?.putLong(KEY_FETCHED_MS, session.fetchedAtEpochMs)
-                ?.putString(KEY_OVPN_USER, session.openVpnUsername)
-                ?.putString(KEY_OVPN_PASS, session.openVpnPassword)
-                ?.putInt(KEY_MAX_TIER, session.maxTier)
-                ?.putString(KEY_OVPN_CA, session.ovpnCaCertPem)
-                ?.putString(KEY_OVPN_TLS_CRYPT, session.ovpnTlsCryptPem)
-                ?.apply()
+            saveSessionLocked(session)
             publishUiState()
         }
+    }
+
+    private fun saveSessionLocked(session: ProtonSession) {
+        prefs?.edit()
+            ?.putString(KEY_UID, SecureVault.encrypt(session.uid))
+            ?.putString(KEY_AUTH, SecureVault.encrypt(session.authToken))
+            ?.putString(KEY_SESSION_ID, SecureVault.encrypt(session.sessionId))
+            ?.putString(KEY_APP_VER, session.appVersion)
+            ?.putString(KEY_PRIV, SecureVault.encrypt(session.clientPrivateKey))
+            ?.putString(KEY_PUB, session.clientPublicKey)
+            ?.putString(KEY_ADDR, session.clientAddress)
+            ?.putString(KEY_CERT_ID, session.certificateId)
+            ?.putString(KEY_EMAIL, SecureVault.encrypt(session.accountEmail))
+            ?.putLong(KEY_FETCHED_MS, session.fetchedAtEpochMs)
+            ?.putString(KEY_OVPN_USER, SecureVault.encrypt(session.openVpnUsername))
+            ?.putString(KEY_OVPN_PASS, SecureVault.encrypt(session.openVpnPassword))
+            ?.putInt(KEY_MAX_TIER, session.maxTier)
+            ?.putString(KEY_OVPN_CA, SecureVault.encrypt(session.ovpnCaCertPem))
+            ?.putString(KEY_OVPN_TLS_CRYPT, SecureVault.encrypt(session.ovpnTlsCryptPem))
+            ?.apply()
     }
 
     fun clearSession() {
@@ -106,9 +131,16 @@ object ProtonStore {
             serversCache = serversCache.filter { it.isCustomImported }
             prefs?.edit()?.clear()?.apply()
             saveServersLocked(serversCache)
+            rootDir?.let { dir ->
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && (f.name.endsWith(".conf") || f.name.endsWith(".ovpn"))) {
+                        runCatching { f.delete() }
+                    }
+                }
+            }
             publishUiState(status = "Signed out")
         }
-        AppLog.info(LogCategory.PROTON, "Proton session cleared")
+        AppLog.info(LogCategory.PROTON, "Proton session & exported key files wiped securely")
     }
 
     fun getServers(): List<ProtonServer> = synchronized(lock) { serversCache }
@@ -165,6 +197,7 @@ object ProtonStore {
         val target = File(dir, safe)
         return runCatching {
             target.writeText(content, Charsets.UTF_8)
+            SecureVault.restrictFilePermissions(target)
             target
         }.getOrNull()
     }
@@ -175,6 +208,25 @@ object ProtonStore {
         val suffix = if (server.protocol == ProtonProtocol.OPENVPN_TCP) "tcp" else "udp"
         val ovpnFile = if (ovpnConf.isNotBlank()) writeExportFile("proton_${safeName}_$suffix.ovpn", ovpnConf) else null
         return wgFile to ovpnFile
+    }
+
+    private fun purgeStaleExports(dir: File) {
+        val cutoff = System.currentTimeMillis() - MAX_EXPORT_AGE_MS
+        runCatching {
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && (f.name.endsWith(".conf") || f.name.endsWith(".ovpn")) && f.lastModified() < cutoff) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    private fun needsPrefsMigration(p: SharedPreferences): Boolean {
+        val keys = listOf(KEY_UID, KEY_AUTH, KEY_PRIV, KEY_OVPN_PASS)
+        return keys.any { k ->
+            val v = p.getString(k, "").orEmpty()
+            v.isNotEmpty() && !SecureVault.isEncrypted(v)
+        }
     }
 
     private fun publishUiState(status: String = _uiState.value.lastStatus, error: String? = _uiState.value.lastError) {
@@ -204,22 +256,22 @@ object ProtonStore {
     }
 
     private fun readSession(p: SharedPreferences): ProtonSession = ProtonSession(
-        uid = p.getString(KEY_UID, "").orEmpty(),
-        authToken = p.getString(KEY_AUTH, "").orEmpty(),
-        sessionId = p.getString(KEY_SESSION_ID, "").orEmpty(),
+        uid = SecureVault.decrypt(p.getString(KEY_UID, "").orEmpty()),
+        authToken = SecureVault.decrypt(p.getString(KEY_AUTH, "").orEmpty()),
+        sessionId = SecureVault.decrypt(p.getString(KEY_SESSION_ID, "").orEmpty()),
         appVersion = p.getString(KEY_APP_VER, ProtonSession.DEFAULT_WEB_APP_VERSION)
             ?: ProtonSession.DEFAULT_WEB_APP_VERSION,
-        clientPrivateKey = p.getString(KEY_PRIV, "").orEmpty(),
+        clientPrivateKey = SecureVault.decrypt(p.getString(KEY_PRIV, "").orEmpty()),
         clientPublicKey = p.getString(KEY_PUB, "").orEmpty(),
         clientAddress = p.getString(KEY_ADDR, "10.2.0.2/32") ?: "10.2.0.2/32",
         certificateId = p.getString(KEY_CERT_ID, "").orEmpty(),
-        accountEmail = p.getString(KEY_EMAIL, "").orEmpty(),
+        accountEmail = SecureVault.decrypt(p.getString(KEY_EMAIL, "").orEmpty()),
         fetchedAtEpochMs = p.getLong(KEY_FETCHED_MS, 0L),
-        openVpnUsername = p.getString(KEY_OVPN_USER, "").orEmpty(),
-        openVpnPassword = p.getString(KEY_OVPN_PASS, "").orEmpty(),
+        openVpnUsername = SecureVault.decrypt(p.getString(KEY_OVPN_USER, "").orEmpty()),
+        openVpnPassword = SecureVault.decrypt(p.getString(KEY_OVPN_PASS, "").orEmpty()),
         maxTier = p.getInt(KEY_MAX_TIER, 0),
-        ovpnCaCertPem = p.getString(KEY_OVPN_CA, "").orEmpty(),
-        ovpnTlsCryptPem = p.getString(KEY_OVPN_TLS_CRYPT, "").orEmpty(),
+        ovpnCaCertPem = SecureVault.decrypt(p.getString(KEY_OVPN_CA, "").orEmpty()),
+        ovpnTlsCryptPem = SecureVault.decrypt(p.getString(KEY_OVPN_TLS_CRYPT, "").orEmpty()),
     )
 
     private fun saveServersLocked(list: List<ProtonServer>) {
@@ -252,11 +304,14 @@ object ProtonStore {
                         .put("ovpnConf", s.customOvpnConf)
                 )
             }
+            val encrypted = SecureVault.encrypt(arr.toString())
             val file = File(dir, SERVERS_FILE)
             val tmp = File(dir, "$SERVERS_FILE.tmp")
-            tmp.writeText(arr.toString(), Charsets.UTF_8)
+            tmp.writeText(encrypted, Charsets.UTF_8)
+            SecureVault.restrictFilePermissions(tmp)
             if (!tmp.renameTo(file)) {
-                file.writeText(arr.toString(), Charsets.UTF_8)
+                file.writeText(encrypted, Charsets.UTF_8)
+                SecureVault.restrictFilePermissions(file)
                 tmp.delete()
             }
         }
@@ -265,7 +320,9 @@ object ProtonStore {
     private fun readServers(file: File): List<ProtonServer> {
         if (!file.exists() || file.length() < 4L) return emptyList()
         return runCatching {
-            val arr = JSONArray(file.readText(Charsets.UTF_8))
+            val raw = SecureVault.decrypt(file.readText(Charsets.UTF_8))
+            if (raw.length < 2) return@runCatching emptyList()
+            val arr = JSONArray(raw)
             val out = ArrayList<ProtonServer>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue

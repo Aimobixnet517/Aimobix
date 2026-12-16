@@ -61,6 +61,23 @@
             </intent-filter>
         </service>
 
+        <!-- Isolated `:proton` process runs WireGuard (`libwg-go.so`) completely separate from
+             Lantern (`libgojni.so`) so two Go runtimes NEVER share a process or collide on signals. -->
+        <service
+            android:name=".service.ProtonTunnelService"
+            android:exported="false"
+            android:foregroundServiceType="systemExempted"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:process=":proton" />
+
+        <service
+            android:name="com.wireguard.android.backend.GoBackend$VpnService"
+            android:exported="false"
+            android:foregroundServiceType="systemExempted"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:process=":proton"
+            tools:node="merge" />
+
         <service
             android:name=".service.AimobixTileService"
             android:directBootAware="true"

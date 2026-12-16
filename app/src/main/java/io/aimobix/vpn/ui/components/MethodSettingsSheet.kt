@@ -1,8 +1,11 @@
 package io.aimobix.vpn.ui.components
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -83,6 +86,7 @@ fun MethodSettingsSheet(
     smartRouting: Boolean,
     protonSettings: ProtonSettings,
     protonState: ProtonUiState,
+    isProtonConnected: Boolean = false,
     copy: AimobixCopy,
     onToggleSmartRouting: (Boolean) -> Unit,
     onUpdateProtonSettings: (ProtonSettings) -> Unit,
@@ -348,10 +352,13 @@ fun MethodSettingsSheet(
                             onCheckedChange = { onUpdateProtonSettings(protonSettings.copy(hideHighLoad = it)) },
                         )
 
-                        // OpenVPN UDP/TCP credentials card + honest protocol note
+                        // OpenVPN UDP/TCP credentials card (sensitive clipboard + connect-first guard)
                         val ctx = LocalContext.current
-                        val hasOvpnCreds = protonState.openVpnUsername.isNotBlank() || protonState.openVpnPassword.isNotBlank()
-                        if (hasOvpnCreds) {
+                        val hasAccountInfo = protonState.accountHint.isNotBlank() ||
+                            protonState.openVpnUsername.isNotBlank() ||
+                            protonState.openVpnPassword.isNotBlank()
+                        val copyReady = protonState.isLoggedIn && (isProtonConnected || protonState.hasRealOvpnCert)
+                        if (hasAccountInfo) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -362,19 +369,34 @@ fun MethodSettingsSheet(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = copy.protonOvpnHint,
+                                    text = if (copyReady) copy.protonOvpnHint else copy.protonConnectFirstToCopy,
                                     fontSize = 10.5.sp,
                                     lineHeight = 14.sp,
-                                    color = Color(0xFFC4B5FD),
+                                    color = if (copyReady) Color(0xFFC4B5FD) else AimobixColors.AmberGold,
                                 )
+                                if (protonState.accountHint.isNotBlank()) {
+                                    CredentialCopyRow(
+                                        label = copy.protonConnectedAccount,
+                                        value = protonState.accountHint,
+                                        onCopy = {
+                                            if (!copyReady) {
+                                                Toast.makeText(ctx, copy.protonConnectFirstToCopy, Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                copySensitive(ctx, "Proton Account", protonState.accountHint, copy.copiedLabel)
+                                            }
+                                        },
+                                    )
+                                }
                                 if (protonState.openVpnUsername.isNotBlank()) {
                                     CredentialCopyRow(
                                         label = copy.protonOvpnUsername,
-                                        value = protonState.openVpnUsername,
+                                        value = if (copyReady) protonState.openVpnUsername else "••••••••",
                                         onCopy = {
-                                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            cm?.setPrimaryClip(ClipData.newPlainText("Proton OpenVPN User", protonState.openVpnUsername))
-                                            Toast.makeText(ctx, copy.copiedLabel, Toast.LENGTH_SHORT).show()
+                                            if (!copyReady) {
+                                                Toast.makeText(ctx, copy.protonConnectFirstToCopy, Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                copySensitive(ctx, "Proton OpenVPN User", protonState.openVpnUsername, copy.copiedLabel)
+                                            }
                                         },
                                     )
                                 }
@@ -383,9 +405,11 @@ fun MethodSettingsSheet(
                                         label = copy.protonOvpnPassword,
                                         value = "••••••••••••",
                                         onCopy = {
-                                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            cm?.setPrimaryClip(ClipData.newPlainText("Proton OpenVPN Pass", protonState.openVpnPassword))
-                                            Toast.makeText(ctx, copy.copiedLabel, Toast.LENGTH_SHORT).show()
+                                            if (!copyReady) {
+                                                Toast.makeText(ctx, copy.protonConnectFirstToCopy, Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                copySensitive(ctx, "Proton OpenVPN Pass", protonState.openVpnPassword, copy.copiedLabel)
+                                            }
                                         },
                                     )
                                 }
@@ -567,3 +591,16 @@ private fun ActionPill(
         )
     }
 }
+
+private fun copySensitive(ctx: Context, label: String, secret: String, toastText: String) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    val clip = ClipData.newPlainText(label, secret)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    cm.setPrimaryClip(clip)
+    Toast.makeText(ctx, toastText, Toast.LENGTH_SHORT).show()
+}
+

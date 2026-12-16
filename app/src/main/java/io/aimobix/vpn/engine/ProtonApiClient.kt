@@ -12,6 +12,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionSpec
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,6 +39,8 @@ object ProtonApiClient {
     private val JSON_MEDIA = "application/json".toMediaType()
 
     private val client = OkHttpClient.Builder()
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+        .followSslRedirects(true)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -76,11 +79,15 @@ object ProtonApiClient {
         sampleOvpnText: String = "",
         certJson: String = "",
         appVersionUsed: String = "",
+        userEmail: String = "",
     ): SyncResult = withContext(Dispatchers.IO) {
         try {
             var activeSession = ensureKeyPair(session)
             if (appVersionUsed.isNotBlank()) {
                 activeSession = activeSession.copy(appVersion = appVersionUsed)
+            }
+            if (userEmail.isNotBlank()) {
+                activeSession = activeSession.copy(accountEmail = userEmail.trim())
             }
             if (vpnInfoJson.isNotBlank()) {
                 ProtonConfigBuilder.parseVpnInfoJson(vpnInfoJson)?.let { (u, p, tier) ->
