@@ -55,10 +55,12 @@ import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.model.VpnRuntimeState
+import io.aimobix.vpn.service.TelemetrySnapshot
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.ConfigsGlassBadge
 import io.aimobix.vpn.ui.components.ConnectButton
 import io.aimobix.vpn.ui.components.GitHubGlassIcon
+import io.aimobix.vpn.ui.components.LiveTelemetryChart
 import io.aimobix.vpn.ui.components.TelegramGlassIcon
 import io.aimobix.vpn.ui.components.YouTubeGlassIcon
 import io.aimobix.vpn.ui.components.glassSurface
@@ -81,6 +83,7 @@ fun HomeScreen(
     configCount: Int,
     isTestingConfigs: Boolean,
     protonState: ProtonUiState,
+    telemetry: TelemetrySnapshot,
     language: AppLanguage,
     copy: AimobixCopy,
     onConnectToggle: () -> Unit,
@@ -393,7 +396,16 @@ fun HomeScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.72f))
+            // Real-time traffic & ping chart (live TrafficStats + real RTT — zero fake values!)
+            Spacer(modifier = Modifier.height(14.dp))
+            LiveTelemetryChart(
+                snapshot = telemetry,
+                isConnected = isConnected,
+                copy = copy,
+            )
+
+            Spacer(modifier = Modifier.weight(0.55f))
+            Spacer(modifier = Modifier.height(92.dp))
         }
     }
 }

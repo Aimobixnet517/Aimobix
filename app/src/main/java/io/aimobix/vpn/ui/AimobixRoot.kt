@@ -4,9 +4,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -14,12 +16,24 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -32,10 +46,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
 import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.EngineUpdateRepository
@@ -43,9 +62,10 @@ import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
-import io.aimobix.vpn.engine.ProtonApiClient
 import io.aimobix.vpn.engine.ProtonConfigBuilder
 import io.aimobix.vpn.engine.ProtonEngine
+import io.aimobix.vpn.engine.ProtonProtocol
+import io.aimobix.vpn.engine.ProtonReachabilityChecker
 import io.aimobix.vpn.engine.ProtonStore
 import io.aimobix.vpn.model.AppScreen
 import io.aimobix.vpn.model.ConnectionPhase
@@ -54,12 +74,15 @@ import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.service.AimobixVpnService
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
+import io.aimobix.vpn.service.LiveTelemetryTracker
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
 import io.aimobix.vpn.ui.components.CircularBottomDock
 import io.aimobix.vpn.ui.components.LanternConfigsSheet
 import io.aimobix.vpn.ui.components.MethodSettingsSheet
 import io.aimobix.vpn.ui.components.MethodsRibbon
+import io.aimobix.vpn.ui.components.ProtonAccessFlowOverlay
+import io.aimobix.vpn.ui.components.ProtonAccessStep
 import io.aimobix.vpn.ui.components.ProtonAuthWebViewDialog
 import io.aimobix.vpn.ui.components.SplashOverlay
 import io.aimobix.vpn.ui.components.YouTubeChooserDialog
@@ -67,8 +90,10 @@ import io.aimobix.vpn.ui.screens.HomeScreen
 import io.aimobix.vpn.ui.screens.SettingsScreen
 import io.aimobix.vpn.ui.strings.AimobixLinks
 import io.aimobix.vpn.ui.strings.copyFor
+import io.aimobix.vpn.ui.theme.AimobixColors
 import io.aimobix.vpn.worker.AdBlockUpdateWorker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,6 +113,7 @@ fun AimobixRoot(
 
     val settings by preferencesStore.settings.collectAsState()
     val vpnState by VpnStateBus.state.collectAsState()
+    val telemetry by LiveTelemetryTracker.snapshot.collectAsState()
     val serverConfigs by VpnStateBus.serverConfigs.collectAsState()
     val isTestingConfigs by VpnStateBus.isTestingConfigs.collectAsState()
     val testingServerTags by VpnStateBus.testingServerTags.collectAsState()
@@ -105,7 +131,18 @@ fun AimobixRoot(
     var configsOpen by remember { mutableStateOf(false) }
     var methodSettingsOpen by remember { mutableStateOf(false) }
     var protonAuthOpen by remember { mutableStateOf(false) }
+    var protonInitialUrl by remember { mutableStateOf("https://account.protonvpn.com/login") }
     var youtubeChooserOpen by remember { mutableStateOf(false) }
+
+    // Guided Proton reachability / auto-connect-method flow
+    var protonAccessStep by remember { mutableStateOf(ProtonAccessStep.IDLE) }
+    var protonAccessError by remember { mutableStateOf("") }
+    var protonFlowJob by remember { mutableStateOf<Job?>(null) }
+
+    // Deferred settings apply notice (NO unwanted disconnect while editing Settings!)
+    var pendingSettingsRestart by remember { mutableStateOf(false) }
+    var showReconnectNotice by remember { mutableStateOf(false) }
+    var adBlockLiveNotice by remember { mutableStateOf(false) }
 
     val initialIp = remember { preferencesStore.getLastIp() }
     var ipInfo by remember {
@@ -163,12 +200,112 @@ fun AimobixRoot(
         }
     }
 
+    val isConnected = vpnState.phase == ConnectionPhase.CONNECTED
+
+    fun leaveSettingsToHome() {
+        methodsOpen = false
+        configsOpen = false
+        methodSettingsOpen = false
+        currentScreen = AppScreen.HOME
+        if (pendingSettingsRestart && isConnected) {
+            showReconnectNotice = true
+            pendingSettingsRestart = false
+        }
+    }
+
+    fun startProtonAccessFlow() {
+        protonFlowJob?.cancel()
+        protonAccessError = ""
+        protonAccessStep = ProtonAccessStep.CHECKING
+        protonFlowJob = scope.launch {
+            val check = ProtonReachabilityChecker.checkProtonAccess()
+            if (check.reachable) {
+                protonInitialUrl = check.matchedUrl.ifBlank { "https://account.protonvpn.com/login" }
+                protonAccessStep = ProtonAccessStep.IDLE
+                protonAuthOpen = true
+            } else {
+                protonAccessError = check.error
+                protonAccessStep = ProtonAccessStep.UNREACHABLE_PROMPT
+            }
+        }
+    }
+
+    fun verifyTunnelAndOpenProton() {
+        protonFlowJob?.cancel()
+        protonAccessError = ""
+        protonAccessStep = ProtonAccessStep.VERIFYING_DATA
+        protonFlowJob = scope.launch {
+            var opened = false
+            var lastErr = ""
+            repeat(3) { attempt ->
+                val dataMs = ProtonReachabilityChecker.checkDataFlowMs()
+                val protonCheck = ProtonReachabilityChecker.checkProtonAccess()
+                if (protonCheck.reachable) {
+                    protonInitialUrl = protonCheck.matchedUrl.ifBlank { "https://account.protonvpn.com/login" }
+                    protonAccessStep = ProtonAccessStep.IDLE
+                    protonAuthOpen = true
+                    opened = true
+                    return@repeat
+                }
+                lastErr = if (dataMs <= 0L) "No data flowing yet" else protonCheck.error
+                if (attempt < 2) delay(2_500L)
+            }
+            if (!opened) {
+                protonAccessError = lastErr
+                protonAccessStep = ProtonAccessStep.STILL_UNREACHABLE
+            }
+        }
+    }
+
+    fun autoConnectMethodForProton(methodId: String) {
+        protonFlowJob?.cancel()
+        protonAccessError = ""
+        preferencesStore.setSelectedMethod(methodId)
+        protonAccessStep = ProtonAccessStep.CONNECTING_METHOD
+        if (VpnStateBus.state.value.phase != ConnectionPhase.CONNECTED) {
+            onRequestConnect(methodId, settings.smartRouting)
+        }
+        protonFlowJob = scope.launch {
+            var waited = 0
+            while (waited < 40) {
+                val phase = VpnStateBus.state.value.phase
+                if (phase == ConnectionPhase.CONNECTED) {
+                    delay(1_200L)
+                    verifyTunnelAndOpenProton()
+                    return@launch
+                }
+                if (phase == ConnectionPhase.ERROR) {
+                    protonAccessError = VpnStateBus.state.value.errorMessage.orEmpty()
+                    protonAccessStep = ProtonAccessStep.STILL_UNREACHABLE
+                    return@launch
+                }
+                delay(1_000L)
+                waited++
+            }
+            protonAccessError = "Timed out waiting for method to connect"
+            protonAccessStep = ProtonAccessStep.STILL_UNREACHABLE
+        }
+    }
+
     LaunchedEffect(Unit) {
         ProtonStore.init(context)
         refreshIpNow()
     }
 
-    // Keep Configs list in sync whenever the user switches active method (Lantern <-> Proton)
+    LaunchedEffect(isConnected) {
+        if (!isConnected) {
+            showReconnectNotice = false
+            pendingSettingsRestart = false
+        }
+    }
+
+    LaunchedEffect(adBlockLiveNotice) {
+        if (adBlockLiveNotice) {
+            delay(4_000L)
+            adBlockLiveNotice = false
+        }
+    }
+
     LaunchedEffect(settings.selectedMethodId) {
         AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = false)
     }
@@ -179,13 +316,20 @@ fun AimobixRoot(
         }
     }
 
+    if (currentScreen == AppScreen.SETTINGS && !protonAuthOpen && protonAccessStep == ProtonAccessStep.IDLE) {
+        BackHandler { leaveSettingsToHome() }
+    }
+
     val activeMethod = remember(settings.selectedMethodId) {
         MethodRegistry.descriptorFor(settings.selectedMethodId)
     }
+    val helperMethodsForProton = remember {
+        MethodRegistry.methods.filter { it.isAvailable && !it.isComingSoon && it.id != ProtonEngine.ID }
+    }
     val isProtonSelected = activeMethod.id == ProtonEngine.ID
 
-    val isConnected = vpnState.phase == ConnectionPhase.CONNECTED
-    val anyOverlayOpen = methodsOpen || configsOpen || methodSettingsOpen || youtubeChooserOpen || protonAuthOpen
+    val anyOverlayOpen = methodsOpen || configsOpen || methodSettingsOpen || youtubeChooserOpen ||
+        protonAuthOpen || protonAccessStep != ProtonAccessStep.IDLE
     val backdropBlurModifier = if (anyOverlayOpen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Modifier.blur(18.dp)
     } else {
@@ -232,18 +376,17 @@ fun AimobixRoot(
                             configCount = serverConfigs.size,
                             isTestingConfigs = isTestingConfigs,
                             protonState = protonState,
+                            telemetry = telemetry,
                             language = settings.language,
                             copy = copy,
                             onConnectToggle = {
+                                showReconnectNotice = false
                                 when (vpnState.phase) {
                                     ConnectionPhase.CONNECTED -> onRequestDisconnect()
                                     ConnectionPhase.CONNECTING -> {
                                         val elapsed = System.currentTimeMillis() - VpnStateBus.lastConnectAttemptMs
-                                        if (elapsed >= 1_500L) {
-                                            onRequestDisconnect()
-                                        } else {
-                                            ConnectTrace.record("Ignored rapid double-tap (${elapsed}ms)")
-                                        }
+                                        if (elapsed >= 1_500L) onRequestDisconnect()
+                                        else ConnectTrace.record("Ignored rapid double-tap (${elapsed}ms)")
                                     }
                                     ConnectionPhase.DISCONNECTING -> {
                                         ConnectTrace.record("Disconnect already in progress")
@@ -269,7 +412,7 @@ fun AimobixRoot(
                                 methodsOpen = false
                                 configsOpen = false
                                 methodSettingsOpen = false
-                                protonAuthOpen = true
+                                startProtonAccessFlow()
                             },
                             onGitHubClick = { onOpenExternalUrl(AimobixLinks.GITHUB_URL) },
                             onTelegramClick = { onOpenExternalUrl(AimobixLinks.TELEGRAM_URL) },
@@ -278,74 +421,89 @@ fun AimobixRoot(
 
                         AppScreen.SETTINGS -> SettingsScreen(
                             settings = settings,
+                            adBlockLiveNotice = adBlockLiveNotice,
                             copy = copy,
                             onToggleAutoRefreshIp = { preferencesStore.setAutoRefreshIp(it) },
                             onChangeLanguage = { preferencesStore.setLanguage(it) },
-                            onToggleGamingMode = { enabled ->
-                                preferencesStore.setGamingMode(enabled)
-                                if (isConnected) {
-                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                                }
-                            },
-                            onSelectGamingDns = { dnsId ->
-                                preferencesStore.setGamingDnsId(dnsId)
-                                if (isConnected && settings.gamingMode) {
-                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                                }
-                            },
-                            onUpdateGamingDirectPackages = { pkgs ->
-                                preferencesStore.setGamingDirectPackages(pkgs)
-                                if (isConnected && settings.gamingMode) {
-                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                                }
-                            },
+                            // Do NOT disconnect/restart VPN on settings changes — defer & notify on exit!
                             onChangeAppRoutingMode = { mode ->
                                 preferencesStore.setAppRoutingMode(mode)
-                                if (isConnected) {
-                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                                }
+                                if (isConnected) pendingSettingsRestart = true
                             },
                             onUpdateExcludedPackages = { pkgs ->
                                 preferencesStore.setExcludedPackages(pkgs)
-                                if (isConnected) {
-                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                                }
+                                if (isConnected) pendingSettingsRestart = true
                             },
                             onToggleBlockAds = { enabled ->
                                 preferencesStore.setBlockAds(enabled)
                                 AdBlockRepository.setEnabled(enabled)
                                 if (enabled) {
                                     AdBlockUpdateWorker.schedule(context)
-                                    scope.launch {
-                                        AdBlockRepository.updateLists(context, "toggle-on")
-                                        if (isConnected) {
-                                            AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                                        }
-                                    }
+                                    scope.launch { AdBlockRepository.updateLists(context, "toggle-on") }
                                 } else {
                                     AdBlockUpdateWorker.cancel(context)
-                                    if (isConnected) {
-                                        AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                                    }
                                 }
+                                if (isConnected) pendingSettingsRestart = true
                             },
+                            // Explicit exception: updating Ads & Spam filter while connected applies LIVE right away!
                             onManualUpdateAdBlock = {
                                 scope.launch {
                                     AdBlockRepository.updateLists(context, "manual")
                                     if (isConnected) {
-                                        AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                                        AimobixVpnService.applyPolicy(context, restartIfNeeded = false)
+                                        adBlockLiveNotice = true
                                     }
                                 }
                             },
                             onUpdateDnsConfig = { newDns ->
                                 preferencesStore.setDnsConfig(newDns)
                                 GlobalDnsResolver.updateConfig(newDns)
-                                if (isConnected) {
-                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                                }
+                                if (isConnected) pendingSettingsRestart = true
                             },
                         )
                     }
+                }
+            }
+
+            // Floating deferred-restart notice shown when user exits Settings after making changes
+            AnimatedVisibility(
+                visible = showReconnectNotice && isConnected && currentScreen == AppScreen.HOME,
+                enter = slideInVertically { -it } + fadeIn(tween(200)),
+                exit = slideOutVertically { -it } + fadeOut(tween(160)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .zIndex(70f),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFF1E1912).copy(alpha = 0.94f))
+                        .border(0.9.dp, AimobixColors.AmberGold.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = copy.pendingReconnectBanner,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AimobixColors.AmberGold,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    Text(
+                        text = "×",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AimobixColors.TextPrimary,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable { showReconnectNotice = false }
+                            .padding(horizontal = 8.dp, vertical = 1.dp),
+                    )
                 }
             }
 
@@ -382,8 +540,8 @@ fun AimobixRoot(
                                 settings = settings.protonSettings,
                                 session = ProtonStore.getSession(),
                             )
-                            val suffix = if (srv.protocol == io.aimobix.vpn.engine.ProtonProtocol.OPENVPN_TCP) "tcp" else "udp"
-                            val safeName = "${srv.name}_${suffix}".replace(Regex("[^a-zA-Z0-9_-]"), "_") + ".ovpn"
+                            val suffix = if (srv.protocol == ProtonProtocol.OPENVPN_TCP) "tcp" else "udp"
+                            val safeName = "${srv.name}_$suffix".replace(Regex("[^a-zA-Z0-9_-]"), "_") + ".ovpn"
                             val file = ProtonStore.writeExportFile(safeName, ovpn)
                             val shared = if (file != null) {
                                 runCatching {
@@ -412,7 +570,7 @@ fun AimobixRoot(
                 onDismiss = { configsOpen = false },
             )
 
-            // Per-method settings sheet (Lantern Smart Routing; Proton NetShield/NAT/Keepalive/Import/Logout)
+            // Per-method settings sheet (deferred notice on close when connected!)
             MethodSettingsSheet(
                 visible = methodSettingsOpen,
                 activeMethod = activeMethod,
@@ -423,19 +581,15 @@ fun AimobixRoot(
                 copy = copy,
                 onToggleSmartRouting = { enabled ->
                     preferencesStore.setSmartRouting(enabled)
-                    if (isConnected) {
-                        AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                    }
+                    if (isConnected) pendingSettingsRestart = true
                 },
                 onUpdateProtonSettings = { updated ->
                     preferencesStore.setProtonSettings(updated)
-                    if (isConnected && isProtonSelected) {
-                        AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                    }
+                    if (isConnected && isProtonSelected) pendingSettingsRestart = true
                 },
                 onOpenProtonAuth = {
                     methodSettingsOpen = false
-                    protonAuthOpen = true
+                    startProtonAccessFlow()
                 },
                 onImportProtonConfig = {
                     runCatching { importConfigLauncher.launch(arrayOf("*/*")) }
@@ -444,12 +598,43 @@ fun AimobixRoot(
                     ProtonStore.clearSession()
                     AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                 },
-                onDismiss = { methodSettingsOpen = false },
+                onDismiss = {
+                    methodSettingsOpen = false
+                    if (pendingSettingsRestart && isConnected) {
+                        showReconnectNotice = true
+                        pendingSettingsRestart = false
+                    }
+                },
             )
 
-            // In-app Proton VPN WebView signup/login -> `/downloads` full WG + OpenVPN UDP/TCP auto-sync!
+            // Guided Proton reachability -> method picker -> auto-connect -> verify -> WebView
+            ProtonAccessFlowOverlay(
+                step = protonAccessStep,
+                availableMethods = helperMethodsForProton,
+                language = settings.language,
+                errorDetail = protonAccessError,
+                copy = copy,
+                onConfirmTurnOnMethod = {
+                    protonAccessStep = ProtonAccessStep.PICK_METHOD
+                },
+                onSelectMethod = { methodId ->
+                    autoConnectMethodForProton(methodId)
+                },
+                onRetryVerify = { verifyTunnelAndOpenProton() },
+                onOpenBrowser = {
+                    protonAccessStep = ProtonAccessStep.IDLE
+                    onOpenExternalUrl("https://account.protonvpn.com/login")
+                },
+                onCancel = {
+                    protonFlowJob?.cancel()
+                    protonAccessStep = ProtonAccessStep.IDLE
+                },
+            )
+
+            // Full-screen in-hierarchy Proton WebView (NO Dialog!)
             ProtonAuthWebViewDialog(
                 visible = protonAuthOpen,
+                initialUrl = protonInitialUrl,
                 language = settings.language,
                 protonSettings = settings.protonSettings,
                 copy = copy,
@@ -472,7 +657,6 @@ fun AimobixRoot(
                 },
             )
 
-            // Method selector sheet (strictly single-language method name only!)
             MethodsRibbon(
                 visible = methodsOpen,
                 methods = MethodRegistry.methods,
@@ -488,36 +672,34 @@ fun AimobixRoot(
                 onDismiss = { methodsOpen = false },
             )
 
-            CircularBottomDock(
-                currentScreen = currentScreen,
-                methodsOpen = methodsOpen,
-                copy = copy,
-                onHomeClick = {
-                    methodsOpen = false
-                    configsOpen = false
-                    methodSettingsOpen = false
-                    currentScreen = AppScreen.HOME
-                },
-                onCenterAClick = {
-                    configsOpen = false
-                    methodSettingsOpen = false
-                    methodsOpen = !methodsOpen
-                },
-                onSettingsClick = {
-                    methodsOpen = false
-                    configsOpen = false
-                    methodSettingsOpen = false
-                    currentScreen = AppScreen.SETTINGS
-                },
-                onSwipeUpPopup = {
-                    configsOpen = false
-                    methodSettingsOpen = false
-                    methodsOpen = true
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding(),
-            )
+            // Hide bottom dock while full-screen Proton WebView is visible
+            if (!protonAuthOpen) {
+                CircularBottomDock(
+                    currentScreen = currentScreen,
+                    methodsOpen = methodsOpen,
+                    copy = copy,
+                    onHomeClick = { leaveSettingsToHome() },
+                    onCenterAClick = {
+                        configsOpen = false
+                        methodSettingsOpen = false
+                        methodsOpen = !methodsOpen
+                    },
+                    onSettingsClick = {
+                        methodsOpen = false
+                        configsOpen = false
+                        methodSettingsOpen = false
+                        currentScreen = AppScreen.SETTINGS
+                    },
+                    onSwipeUpPopup = {
+                        configsOpen = false
+                        methodSettingsOpen = false
+                        methodsOpen = true
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding(),
+                )
+            }
 
             YouTubeChooserDialog(
                 visible = youtubeChooserOpen,

@@ -7,7 +7,7 @@ import java.io.ByteArrayOutputStream
 import java.util.Locale
 
 /**
- * Pure-Kotlin DNS preset catalog (including verified Iranian Gaming/Anti-Sanction DNS servers),
+ * Pure-Kotlin DNS preset catalog (including verified Iranian Anti-Sanction DNS servers),
  * strict input validation (accepting single-entry custom IPv4/IPv6 DNS!), and RFC 1035 wire helpers.
  */
 object DnsConfigHelper {
@@ -27,17 +27,16 @@ object DnsConfigHelper {
     private val DOT_HOST_REGEX = Regex("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$")
 
     /**
-     * Verified Iranian anti-sanction & low-ping gaming DNS providers
-     * (sources: SoroushMB/DNS-Master, Linuxmaster14/dns-switcher, EtherDNS).
+     * Verified Iranian anti-sanction DNS providers included in IPv4 presets & DNS failover.
      */
-    val GAMING_PRESETS: List<DnsPreset> = listOf(
-        DnsPreset("game_electro", DnsMode.IPV4, "Electro (Gaming)", "الکترو (گیمینگ)", "78.157.42.100", "78.157.42.101", isGaming = true),
-        DnsPreset("game_electro_new", DnsMode.IPV4, "Electro New", "الکترو جدید", "78.157.108.21", "78.157.108.22", isGaming = true),
-        DnsPreset("game_radar", DnsMode.IPV4, "Radar Game", "رادار گیم", "10.202.10.10", "10.202.10.11", isGaming = true),
-        DnsPreset("game_shecan", DnsMode.IPV4, "Shecan", "شکن", "178.22.122.100", "185.51.200.2", isGaming = true),
-        DnsPreset("game_403", DnsMode.IPV4, "403.online", "403.online", "10.202.10.202", "10.202.10.102", isGaming = true),
-        DnsPreset("game_begzar", DnsMode.IPV4, "Begzar", "بگذر", "185.55.226.26", "185.55.225.25", isGaming = true),
-        DnsPreset("game_zeus", DnsMode.IPV4, "Zeus", "زئوس", "37.32.5.60", "37.32.5.61", isGaming = true),
+    val ANTI_SANCTION_PRESETS: List<DnsPreset> = listOf(
+        DnsPreset("ir_electro", DnsMode.IPV4, "Electro", "الکترو", "78.157.42.100", "78.157.42.101"),
+        DnsPreset("ir_electro_new", DnsMode.IPV4, "Electro New", "الکترو جدید", "78.157.108.21", "78.157.108.22"),
+        DnsPreset("ir_radar", DnsMode.IPV4, "Radar", "رادار", "10.202.10.10", "10.202.10.11"),
+        DnsPreset("ir_shecan", DnsMode.IPV4, "Shecan", "شکن", "178.22.122.100", "185.51.200.2"),
+        DnsPreset("ir_403", DnsMode.IPV4, "403.online", "403.online", "10.202.10.202", "10.202.10.102"),
+        DnsPreset("ir_begzar", DnsMode.IPV4, "Begzar", "بگذر", "185.55.226.26", "185.55.225.25"),
+        DnsPreset("ir_zeus", DnsMode.IPV4, "Zeus", "زئوس", "37.32.5.60", "37.32.5.61"),
     )
 
     val PRESETS: List<DnsPreset> = listOf(
@@ -52,13 +51,13 @@ object DnsConfigHelper {
         DnsPreset("doh_google", DnsMode.DOH, "Google DoH", "گوگل DoH", "https://8.8.8.8/dns-query"),
         DnsPreset("doh_quad9", DnsMode.DOH, "Quad9 DoH", "کواد۹ DoH", "https://9.9.9.9/dns-query"),
         DnsPreset("doh_adguard", DnsMode.DOH, "AdGuard DoH", "ادگارد DoH", "https://dns.adguard-dns.com/dns-query"),
-        // IPv4 (Global + AdGuard + Iranian Gaming/Anti-Sanction)
+        // IPv4 (Global + AdGuard + Iranian Anti-Sanction)
         DnsPreset("v4_cf", DnsMode.IPV4, "Cloudflare", "کلودفلر", "1.1.1.1", "1.0.0.1"),
         DnsPreset("v4_google", DnsMode.IPV4, "Google", "گوگل", "8.8.8.8", "8.8.4.4"),
         DnsPreset("v4_quad9", DnsMode.IPV4, "Quad9", "کواد۹", "9.9.9.9", "149.112.112.112"),
         DnsPreset("v4_adguard", DnsMode.IPV4, "AdGuard", "ادگارد", "94.140.14.14", "94.140.15.15"),
         DnsPreset("v4_opendns", DnsMode.IPV4, "OpenDNS", "اوپن‌دی‌ان‌اس", "208.67.222.222", "208.67.220.220"),
-    ) + GAMING_PRESETS + listOf(
+    ) + ANTI_SANCTION_PRESETS + listOf(
         // IPv6
         DnsPreset("v6_cf", DnsMode.IPV6, "Cloudflare IPv6", "کلودفلر IPv6", "2606:4700:4700::1111", "2606:4700:4700::1001"),
         DnsPreset("v6_google", DnsMode.IPV6, "Google IPv6", "گوگل IPv6", "2001:4860:4860::8888", "2001:4860:4860::8844"),
@@ -69,9 +68,6 @@ object DnsConfigHelper {
     fun presetsFor(mode: DnsMode): List<DnsPreset> = PRESETS.filter { it.mode == mode }
 
     fun presetById(id: String): DnsPreset? = PRESETS.firstOrNull { it.id == id }
-
-    fun gamingPresetById(id: String): DnsPreset =
-        GAMING_PRESETS.firstOrNull { it.id == id } ?: GAMING_PRESETS.first()
 
     fun normalizeDotHost(raw: String): String = raw.trim()
         .removePrefix("tls://")

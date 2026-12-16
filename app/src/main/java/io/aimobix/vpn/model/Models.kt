@@ -164,7 +164,6 @@ data class InstalledAppInfo(
     val packageName: String,
     val label: String,
     val isIranian: Boolean,
-    val isGame: Boolean = false,
 )
 
 enum class DnsMode(val key: String) {
@@ -188,7 +187,6 @@ data class DnsPreset(
     val labelFa: String,
     val primary: String,
     val secondary: String = "",
-    val isGaming: Boolean = false,
 )
 
 data class DnsConfig(
@@ -236,7 +234,7 @@ data class ProtonSettings(
 
 /**
  * Shared global policy injected into Lantern, Proton VPN, AND every future VPN method so
- * AdBlock, DNS, Split Tunnel app routing, Gaming Mode, and Auto MTU work uniformly with zero drift.
+ * AdBlock, DNS, Split Tunnel app routing, and Auto MTU work uniformly with zero drift.
  */
 data class GlobalVpnPolicy(
     val smartRouting: Boolean = true,
@@ -244,19 +242,13 @@ data class GlobalVpnPolicy(
     val excludedPackages: Set<String> = emptySet(),
     val blockAds: Boolean = false,
     val dnsConfig: DnsConfig = DnsConfig(),
-    val gamingMode: Boolean = false,
-    val gamingDnsId: String = "game_electro",
-    val gamingDirectPackages: Set<String> = emptySet(),
     val protonSettings: ProtonSettings = ProtonSettings(),
 ) {
-    /** Effective excluded packages for VpnService.Builder (merges Split Tunnel + Gaming direct apps). */
+    /** Effective excluded packages for VpnService.Builder. */
     fun effectiveExcludedPackages(selfPackage: String): Set<String> {
         val merged = LinkedHashSet<String>()
         if (appRoutingMode == AppRoutingMode.EXCLUDE_SELECTED) {
             merged.addAll(excludedPackages)
-        }
-        if (gamingMode) {
-            merged.addAll(gamingDirectPackages)
         }
         merged.remove(selfPackage)
         return merged
@@ -280,7 +272,6 @@ enum class LogCategory(val tag: String) {
     ADBLOCK("ADS"),
     MTU("MTU"),
     CORE("CORE"),
-    GAME("GAME"),
     PROTON("PRT"),
 }
 
@@ -299,9 +290,6 @@ data class AppSettings(
     val excludedPackages: Set<String> = emptySet(),
     val blockAds: Boolean = false,
     val dnsConfig: DnsConfig = DnsConfig(),
-    val gamingMode: Boolean = false,
-    val gamingDnsId: String = "game_electro",
-    val gamingDirectPackages: Set<String> = emptySet(),
     val protonSettings: ProtonSettings = ProtonSettings(),
     val autoRefreshIp: Boolean = true,
     val dailyEngineSync: Boolean = true,
@@ -313,9 +301,6 @@ data class AppSettings(
         excludedPackages = excludedPackages,
         blockAds = blockAds,
         dnsConfig = dnsConfig,
-        gamingMode = gamingMode,
-        gamingDnsId = gamingDnsId,
-        gamingDirectPackages = gamingDirectPackages,
         protonSettings = protonSettings,
     )
 }

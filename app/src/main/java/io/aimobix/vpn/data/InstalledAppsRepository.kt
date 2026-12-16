@@ -2,14 +2,12 @@ package io.aimobix.vpn.data
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
-import io.aimobix.vpn.engine.GamingAppsDetector
 import io.aimobix.vpn.engine.IranianAppsDetector
 import io.aimobix.vpn.model.InstalledAppInfo
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +15,7 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Play-Protect-safe installed app enumerator for Split Tunneling & Gaming Mode.
+ * Play-Protect-safe installed app enumerator for Split Tunneling.
  * Queries ONLY launchable user apps via `<queries>` (`ACTION_MAIN` + `CATEGORY_LAUNCHER`),
  * avoiding the sensitive `QUERY_ALL_PACKAGES` permission altogether.
  */
@@ -56,10 +54,7 @@ object InstalledAppsRepository {
                 if (pkg == selfPkg || !seen.add(pkg)) continue
                 val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault(pkg).trim().ifEmpty { pkg }
                 val isIr = IranianAppsDetector.isIranianApp(pkg, label)
-                val hasGameCat = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    ai.applicationInfo?.category == ApplicationInfo.CATEGORY_GAME
-                val isGame = GamingAppsDetector.isGameApp(pkg, label, hasGameCat)
-                out.add(InstalledAppInfo(packageName = pkg, label = label, isIranian = isIr, isGame = isGame))
+                out.add(InstalledAppInfo(packageName = pkg, label = label, isIranian = isIr))
             }
 
             val sorted = out.sortedWith(
@@ -71,9 +66,6 @@ object InstalledAppsRepository {
 
     fun detectIranianPackages(apps: List<InstalledAppInfo>): Set<String> =
         apps.filter { it.isIranian }.map { it.packageName }.toSet()
-
-    fun detectGamePackages(apps: List<InstalledAppInfo>): Set<String> =
-        apps.filter { it.isGame }.map { it.packageName }.toSet()
 
     fun loadIconBitmap(context: Context, packageName: String, sizePx: Int = 72): Bitmap? {
         iconCache[packageName]?.let { return it }

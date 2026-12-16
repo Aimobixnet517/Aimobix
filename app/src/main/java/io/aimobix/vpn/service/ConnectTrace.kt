@@ -110,7 +110,6 @@ object ConnectTrace {
         }
         val cat = when {
             lower.contains("proton") || lower.contains("wireguard") -> LogCategory.PROTON
-            lower.contains("game") || lower.contains("gaming") -> LogCategory.GAME
             lower.contains("mtu") -> LogCategory.MTU
             lower.contains("dns") -> LogCategory.DNS
             lower.contains("server") || lower.contains("url test") -> LogCategory.SERVER

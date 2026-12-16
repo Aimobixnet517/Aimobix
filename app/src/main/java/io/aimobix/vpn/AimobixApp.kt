@@ -47,7 +47,6 @@ class AimobixApp : Application() {
         ProtonStore.init(this)
         AdBlockRepository.init(this, current.blockAds)
         GlobalDnsResolver.updateConfig(current.dnsConfig)
-        AppLog.setLowOverheadMode(current.gamingMode)
 
         AimobixVpnService.ensureNotificationChannel(this)
 

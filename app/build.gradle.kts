@@ -56,15 +56,15 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = aimobixVersionCode
-        versionName = "1.0.0-draft"
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
-        buildConfigField("boolean", "IS_DRAFT", "true")
+        buildConfigField("boolean", "IS_DRAFT", "false")
         buildConfigField("boolean", "LANTERN_CORE_BUNDLED", hasLanternAar.toString())
         buildConfigField("String", "LANTERN_CORE_VERSION", "\"$lanternCoreVersion\"")
-        buildConfigField("String", "ENGINE_CHANNEL", "\"draft\"")
+        buildConfigField("String", "ENGINE_CHANNEL", "\"stable\"")
         buildConfigField(
             "String",
             "ENGINE_MANIFEST_URL",

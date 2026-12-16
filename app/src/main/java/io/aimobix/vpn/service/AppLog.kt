@@ -61,7 +61,7 @@ object AppLog {
     private val _entries = MutableStateFlow<List<LogEntry>>(emptyList())
     val entries: StateFlow<List<LogEntry>> = _entries.asStateFlow()
 
-    /** Reduce disk write churn while Gaming Mode is active (keeps live in-memory logs). */
+    /** Reduce disk write churn when needed (keeps live in-memory logs). */
     fun setLowOverheadMode(enabled: Boolean) {
         suppressDiskFlush = enabled
     }

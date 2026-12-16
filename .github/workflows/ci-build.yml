@@ -285,7 +285,7 @@ jobs:
               ls -la app/build/outputs/apk/release/
               exit 1
             fi
-            APK_NAME="Aimobix-v1.0.0-draft-vc${AIMOBIX_VERSION_CODE}-${ABI}.apk"
+            APK_NAME="Aimobix-v1.0.0-vc${AIMOBIX_VERSION_CODE}-${ABI}.apk"
             OUT_APK="dist-apks/${APK_NAME}"
             cp "${SRC_APK}" "${OUT_APK}"
             SIZE_H=$(ls -lh "${OUT_APK}" | awk '{print $5}')
@@ -345,8 +345,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v1.0.0-draft"
-          ARM64_NAME="Aimobix-v1.0.0-draft-vc${{ github.run_number }}-arm64-v8a.apk"
-          ARM32_NAME="Aimobix-v1.0.0-draft-vc${{ github.run_number }}-armeabi-v7a.apk"
+          ARM64_NAME="Aimobix-v1.0.0-vc${{ github.run_number }}-arm64-v8a.apk"
+          ARM32_NAME="Aimobix-v1.0.0-vc${{ github.run_number }}-armeabi-v7a.apk"
           ARM64_SZ=$(ls -lh "dist-apks/${ARM64_NAME}" | awk '{print $5}')
           ARM32_SZ=$(ls -lh "dist-apks/${ARM32_NAME}" | awk '{print $5}')
           NOTES="Aimobix v1.0.0 (Draft vc${{ github.run_number }}) — Lean per-ABI split APKs (no bloated universal bundle): \`${ARM64_NAME}\` (${ARM64_SZ}, most modern phones) & \`${ARM32_NAME}\` (${ARM32_SZ}, older 32-bit phones). Commit \`${GITHUB_SHA::7}\`, signed v1+v2+v3=${{ steps.signing.outputs.configured }}. Verify with SHA256SUMS.txt."

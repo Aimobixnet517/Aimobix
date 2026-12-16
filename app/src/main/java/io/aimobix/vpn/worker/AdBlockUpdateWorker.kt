@@ -26,7 +26,7 @@ class AdBlockUpdateWorker(
         val settings = prefs.settings.value
         val enabled = settings.blockAds
         AdBlockRepository.init(applicationContext, enabled)
-        if (!enabled || settings.gamingMode) return Result.success()
+        if (!enabled) return Result.success()
         val updated = AdBlockRepository.updateLists(applicationContext, reason = "auto-15m")
         return if (updated.activeSources > 0) Result.success() else Result.retry()
     }

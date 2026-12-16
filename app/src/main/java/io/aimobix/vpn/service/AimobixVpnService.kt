@@ -17,6 +17,7 @@ import io.aimobix.vpn.MainActivity
 import io.aimobix.vpn.R
 import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.PreferencesStore
+import io.aimobix.vpn.engine.DnsFailoverManager
 import io.aimobix.vpn.engine.EngineStartGate
 import io.aimobix.vpn.engine.GlobalDnsResolver
 import io.aimobix.vpn.engine.LanternEngine
@@ -63,7 +64,6 @@ class AimobixVpnService : VpnService() {
         preferencesStore = PreferencesStore(this)
         ProtonStore.init(this)
         val settings = preferencesStore.settings.value
-        AppLog.setLowOverheadMode(settings.gamingMode)
         AdBlockRepository.init(this, settings.blockAds)
         GlobalDnsResolver.updateConfig(settings.dnsConfig)
         ensureNotificationChannel(this)
@@ -72,7 +72,6 @@ class AimobixVpnService : VpnService() {
 
     private fun currentPolicy(): GlobalVpnPolicy {
         val settings = preferencesStore.settings.value
-        AppLog.setLowOverheadMode(settings.gamingMode)
         AdBlockRepository.setEnabled(settings.blockAds)
         return settings.toPolicy()
     }
@@ -92,6 +91,7 @@ class AimobixVpnService : VpnService() {
                 }
             }
             ACTION_STOP -> {
+                userDisconnected = true
                 serviceScope.launch { stopTunnel(stopServiceAfter = true) }
             }
             ACTION_REFRESH_CONFIG -> {
@@ -136,6 +136,23 @@ class AimobixVpnService : VpnService() {
                     }
                 }
             }
+            ACTION_DNS_FAILOVER -> {
+                if (userDisconnected) return START_NOT_STICKY
+                val methodAtTrigger = activeMethodId
+                serviceScope.launch {
+                    DnsFailoverManager.runIfNeeded(
+                        preferencesStore = preferencesStore,
+                        activeMethodId = methodAtTrigger,
+                        disconnectNow = { stopTunnel(stopServiceAfter = false) },
+                        reconnectNow = {
+                            if (!userDisconnected) {
+                                promoteForeground(getString(R.string.vpn_notification_connecting))
+                                startTunnel(methodAtTrigger, currentPolicy())
+                            }
+                        },
+                    )
+                }
+            }
             ACTION_SELECT_SERVER -> {
                 val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
                 val tag = intent.getStringExtra(EXTRA_SERVER_TAG).orEmpty()
@@ -145,6 +162,7 @@ class AimobixVpnService : VpnService() {
                 }
             }
             else -> {
+                userDisconnected = false
                 val methodId = intent?.getStringExtra(EXTRA_METHOD_ID) ?: LanternEngine.ID
                 val previousMethod = activeMethodId
                 activeMethodId = methodId
@@ -212,6 +230,9 @@ class AimobixVpnService : VpnService() {
                 val published = session.publishIfCurrent {
                     ConnectTrace.record("CONNECTED${if (location.isNotBlank()) " ($location)" else ""}")
                     VpnStateBus.setConnected(methodId, location)
+                    LiveTelemetryTracker.start(
+                        onStallDetected = { requestDnsFailover(this@AimobixVpnService) }
+                    )
                     promoteForeground(getString(R.string.vpn_notification_connected))
                     refreshQuickTile()
                 }
@@ -255,6 +276,7 @@ class AimobixVpnService : VpnService() {
                 Log.w(TAG, "Error stopping engine", t)
                 ConnectTrace.record("Stop warning: ${describeThrowable(t)}")
             }
+            LiveTelemetryTracker.stop()
             ConnectTrace.record("Disconnected")
             VpnStateBus.setDisconnected()
             stopForegroundCompat()
@@ -275,6 +297,7 @@ class AimobixVpnService : VpnService() {
             return
         }
         ConnectTrace.record("Service.onRevoke() (another VPN took over)")
+        LiveTelemetryTracker.stop()
         teardownScope.launch {
             startGate.runStop(onMarkStopping = { VpnStateBus.setDisconnecting() }) {
                 runCatching { MethodRegistry.engineFor(currentMethod).stop() }
@@ -287,6 +310,7 @@ class AimobixVpnService : VpnService() {
 
     override fun onDestroy() {
         ConnectTrace.record("Service.onDestroy()")
+        LiveTelemetryTracker.stop()
         val currentMethod = activeMethodId
         teardownScope.launch {
             startGate.runStop {
@@ -400,7 +424,10 @@ class AimobixVpnService : VpnService() {
         const val ACTION_REFRESH_SERVERS = "io.aimobix.vpn.action.REFRESH_SERVERS"
         const val ACTION_TEST_SERVERS = "io.aimobix.vpn.action.TEST_SERVERS"
         const val ACTION_TEST_SINGLE_SERVER = "io.aimobix.vpn.action.TEST_SINGLE_SERVER"
+        const val ACTION_DNS_FAILOVER = "io.aimobix.vpn.action.DNS_FAILOVER"
         const val ACTION_SELECT_SERVER = "io.aimobix.vpn.action.SELECT_SERVER"
+        @Volatile
+        private var userDisconnected: Boolean = false
         const val EXTRA_METHOD_ID = "extra_method_id"
         const val EXTRA_SMART_ROUTING = "extra_smart_routing"
         const val EXTRA_RESTART_IF_NEEDED = "extra_restart_if_needed"
@@ -494,6 +521,16 @@ class AimobixVpnService : VpnService() {
                         action = ACTION_TEST_SINGLE_SERVER
                         putExtra(EXTRA_METHOD_ID, methodId)
                         putExtra(EXTRA_SERVER_TAG, tag)
+                    }
+                )
+            }
+        }
+
+        fun requestDnsFailover(context: Context) {
+            runCatching {
+                context.startService(
+                    Intent(context, AimobixVpnService::class.java).apply {
+                        action = ACTION_DNS_FAILOVER
                     }
                 )
             }

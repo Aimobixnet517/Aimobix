@@ -94,7 +94,6 @@ class ProtonEngine : VpnMethodEngine {
             appContext = ctx
             currentPolicy = policy
             ProtonStore.init(ctx)
-            AppLog.setLowOverheadMode(policy.gamingMode)
 
             val session = ProtonStore.getSession()
             val servers = ProtonStore.getServers()
@@ -111,7 +110,7 @@ class ProtonEngine : VpnMethodEngine {
                 )
             }
 
-            val mtu = computeMtu(ctx, policy.gamingMode)
+            val mtu = computeMtu(ctx)
             VpnStateBus.updateAutoMtu(mtu)
             VpnStateBus.updateDetail("Connecting WireGuard (${target.city.ifBlank { target.name }})…")
 
@@ -129,7 +128,7 @@ class ProtonEngine : VpnMethodEngine {
             val goBackend = backend ?: GoBackend(ctx).also { backend = it }
 
             ConnectTrace.record(
-                "Proton WG connect -> ${target.name} (${target.entryIp}) mtu=$mtu dns=${ProtonConfigBuilder.resolveDnsList(policy).joinToString(",")} gaming=${policy.gamingMode} ads=${policy.blockAds}"
+                "Proton WG connect -> ${target.name} (${target.entryIp}) mtu=$mtu dns=${ProtonConfigBuilder.resolveDnsList(policy).joinToString(",")} ads=${policy.blockAds}"
             )
             goBackend.setState(wgTunnel, Tunnel.State.UP, wgConfig)
             activeServer = target
@@ -170,14 +169,13 @@ class ProtonEngine : VpnMethodEngine {
     override suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean) {
         withContext(Dispatchers.IO) {
             currentPolicy = policy
-            AppLog.setLowOverheadMode(policy.gamingMode)
             val ctx = appContext ?: return@withContext
             val srv = activeServer ?: return@withContext
             if (!tunnelUp || !restartIfNeeded) return@withContext
             val b = backend ?: return@withContext
             val session = ProtonStore.getSession()
             runCatching {
-                val mtu = computeMtu(ctx, policy.gamingMode)
+                val mtu = computeMtu(ctx)
                 VpnStateBus.updateAutoMtu(mtu)
                 val confText = ProtonConfigBuilder.buildWireGuardConf(
                     server = srv,
@@ -265,7 +263,7 @@ class ProtonEngine : VpnMethodEngine {
             if (tunnelUp) {
                 val target = resolveTargetWgServer(ProtonStore.getServers(), clean) ?: return@withContext
                 val b = backend ?: return@withContext
-                val mtu = computeMtu(ctx, currentPolicy.gamingMode)
+                val mtu = computeMtu(ctx)
                 runCatching {
                     val confText = ProtonConfigBuilder.buildWireGuardConf(
                         server = target,
@@ -315,7 +313,7 @@ class ProtonEngine : VpnMethodEngine {
         return items
     }
 
-    private fun computeMtu(context: Context, gamingMode: Boolean): Int {
+    private fun computeMtu(context: Context): Int {
         val cm = context.getSystemService(ConnectivityManager::class.java)
         val caps = cm?.activeNetwork?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
         val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&
@@ -325,7 +323,6 @@ class ProtonEngine : VpnMethodEngine {
             physicalLinkMtu = 1500,
             isCellular = isCellular,
             hasIpv6 = true,
-            gamingMode = gamingMode,
         )
     }
 
@@ -334,7 +331,7 @@ class ProtonEngine : VpnMethodEngine {
         statsJob = scope.launch {
             var tick = 0
             while (isActive && tunnelUp) {
-                delay(if (currentPolicy.gamingMode) 30_000L else 12_000L)
+                delay(12_000L)
                 runCatching {
                     val stats = goBackend.getStatistics(wgTunnel)
                     val rxKb = stats.totalRx() / 1024L

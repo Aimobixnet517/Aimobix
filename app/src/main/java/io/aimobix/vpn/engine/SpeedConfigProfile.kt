@@ -4,13 +4,11 @@ package io.aimobix.vpn.engine
  * Pure policy & tuning constants for Aimobix's tunnel engines (Lantern, Proton VPN, future methods).
  * Tuned from real on-device Iranian mobile logs (`ccmni1` dual-stack 4G/5G):
  *  - Calm watchdog prevents tearing down working multiplexed streams during 2-4s latency spikes.
- *  - Auto MTU uses conservative cellular headroom (1320-1340) + optional Gaming Mode jitter cap.
+ *  - Auto MTU uses conservative cellular headroom (1340) for reliable mobile throughput.
  */
 object SpeedConfigProfile {
     const val OPTIMAL_LOCAL_MTU = 1420
     const val CELLULAR_SAFE_MTU = 1340
-    const val GAMING_CELLULAR_MTU = 1320
-    const val GAMING_WIFI_MTU = 1400
     const val MIN_VALID_MTU = 1280
     const val MAX_VALID_MTU = 1500
     const val ENCAP_HEADROOM_V4 = 60
@@ -27,10 +25,10 @@ object SpeedConfigProfile {
     const val KEY_LAST_RESET_UPDATE_TIME = "last_reset_apk_update_time"
 
     // Calmer watchdog thresholds so Iranian mobile spikes NEVER trigger false resetNetwork storms!
-    const val HEALTH_CHECK_INTERVAL_MS = 25_000L
-    const val GAMING_HEALTH_CHECK_INTERVAL_MS = 45_000L
+    const val HEALTH_CHECK_INTERVAL_MS = 20_000L
     const val HEALTH_PROBE_TIMEOUT_MS = 7_000
-    const val HEALTH_FAILURE_THRESHOLD = 4
+    const val HEALTH_FAILURE_THRESHOLD = 3
+    const val DNS_FAILOVER_COOLDOWN_MS = 60_000L
     const val NETWORK_RESET_COOLDOWN_MS = 12_000L
     const val TUNNEL_RESTART_COOLDOWN_MS = 20_000L
     const val CONFIG_REFRESH_COOLDOWN_MS = 60_000L
@@ -59,28 +57,25 @@ object SpeedConfigProfile {
         if (requested >= MIN_VALID_MTU) requested else OPTIMAL_LOCAL_MTU
 
     /**
-     * Truly automatic MTU calculation using physical link MTU, carrier type, IPv6 overhead,
-     * and optional Gaming Mode (low fragmentation / low jitter cap).
+     * Truly automatic MTU calculation using physical link MTU, carrier type, and IPv6 overhead.
      */
     fun resolveAutoMtu(
         requestedMtu: Int,
         physicalLinkMtu: Int,
         isCellular: Boolean,
         hasIpv6: Boolean,
-        gamingMode: Boolean = false,
     ): Int {
         val headroom = if (hasIpv6) ENCAP_HEADROOM_V6 else ENCAP_HEADROOM_V4
         val linkDerived = when {
             physicalLinkMtu in MIN_VALID_MTU..MAX_VALID_MTU -> (physicalLinkMtu - headroom).coerceIn(MIN_VALID_MTU, MAX_VALID_MTU)
             physicalLinkMtu > MAX_VALID_MTU -> OPTIMAL_LOCAL_MTU
-            isCellular -> if (gamingMode) GAMING_CELLULAR_MTU else CELLULAR_SAFE_MTU
-            else -> if (gamingMode) GAMING_WIFI_MTU else OPTIMAL_LOCAL_MTU
+            isCellular -> CELLULAR_SAFE_MTU
+            else -> OPTIMAL_LOCAL_MTU
         }
-        val cappedByCarrier = when {
-            gamingMode && isCellular -> linkDerived.coerceAtMost(GAMING_CELLULAR_MTU)
-            gamingMode -> linkDerived.coerceAtMost(GAMING_WIFI_MTU)
-            isCellular -> linkDerived.coerceAtMost(CELLULAR_SAFE_MTU)
-            else -> linkDerived
+        val cappedByCarrier = if (isCellular) {
+            linkDerived.coerceAtMost(CELLULAR_SAFE_MTU)
+        } else {
+            linkDerived
         }
         val candidate = if (requestedMtu in MIN_VALID_MTU..MAX_VALID_MTU) {
             minOf(requestedMtu, cappedByCarrier)

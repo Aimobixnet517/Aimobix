@@ -28,7 +28,6 @@ class PreferencesStore(context: Context) {
 
     private fun readSettings(): AppSettings {
         val rawExcluded = prefs.getStringSet(KEY_EXCLUDED_PACKAGES, emptySet())?.toSet().orEmpty()
-        val rawGameDirect = prefs.getStringSet(KEY_GAMING_DIRECT_PKGS, emptySet())?.toSet().orEmpty()
         val dns = DnsConfig(
             mode = DnsMode.fromKey(prefs.getString(KEY_DNS_MODE, DnsMode.AUTO.key)),
             presetId = prefs.getString(KEY_DNS_PRESET_ID, DnsConfigHelper.AUTO_ID) ?: DnsConfigHelper.AUTO_ID,
@@ -55,9 +54,6 @@ class PreferencesStore(context: Context) {
             excludedPackages = rawExcluded,
             blockAds = prefs.getBoolean(KEY_BLOCK_ADS, false),
             dnsConfig = dns,
-            gamingMode = prefs.getBoolean(KEY_GAMING_MODE, false),
-            gamingDnsId = prefs.getString(KEY_GAMING_DNS_ID, "game_electro") ?: "game_electro",
-            gamingDirectPackages = rawGameDirect,
             protonSettings = proton,
             autoRefreshIp = prefs.getBoolean(KEY_AUTO_IP, true),
             dailyEngineSync = prefs.getBoolean(KEY_DAILY_SYNC, true),
@@ -107,25 +103,6 @@ class PreferencesStore(context: Context) {
             .putString(KEY_DNS_CUSTOM_V6_2, dns.customIpv6Secondary.trim())
             .apply()
         _settings.value = readSettings()
-    }
-
-    fun setGamingMode(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_GAMING_MODE, enabled).apply()
-        _settings.value = readSettings()
-        AppLog.setLowOverheadMode(enabled)
-        AppLog.info(LogCategory.GAME, "Gaming Mode -> $enabled")
-    }
-
-    fun setGamingDnsId(presetId: String) {
-        prefs.edit().putString(KEY_GAMING_DNS_ID, presetId).apply()
-        _settings.value = readSettings()
-        AppLog.info(LogCategory.GAME, "Gaming DNS preset -> $presetId")
-    }
-
-    fun setGamingDirectPackages(packages: Set<String>) {
-        prefs.edit().putStringSet(KEY_GAMING_DIRECT_PKGS, packages.toSet()).apply()
-        _settings.value = readSettings()
-        AppLog.info(LogCategory.GAME, "Gaming direct (Iran IP) apps -> count=${packages.size}")
     }
 
     fun setProtonSettings(proton: ProtonSettings) {
@@ -202,9 +179,6 @@ class PreferencesStore(context: Context) {
         private const val KEY_DNS_CUSTOM_V4_2 = "dns_custom_v4_2"
         private const val KEY_DNS_CUSTOM_V6_1 = "dns_custom_v6_1"
         private const val KEY_DNS_CUSTOM_V6_2 = "dns_custom_v6_2"
-        private const val KEY_GAMING_MODE = "gaming_mode"
-        private const val KEY_GAMING_DNS_ID = "gaming_dns_id"
-        private const val KEY_GAMING_DIRECT_PKGS = "gaming_direct_packages"
         private const val KEY_PRT_PREFER_OVPN = "prt_prefer_ovpn"
         private const val KEY_PRT_NETSHIELD = "prt_netshield"
         private const val KEY_PRT_MODERATE_NAT = "prt_moderate_nat"

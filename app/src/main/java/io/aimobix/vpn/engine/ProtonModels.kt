@@ -167,10 +167,6 @@ object ProtonConfigBuilder {
         if ((mode == DnsMode.IPV4 || mode == DnsMode.IPV6) && endpoints.isNotEmpty()) {
             return endpoints
         }
-        if (policy.gamingMode) {
-            val preset = DnsConfigHelper.gamingPresetById(policy.gamingDnsId)
-            return listOf(preset.primary, preset.secondary).filter { it.isNotBlank() }
-        }
         if (policy.blockAds) {
             return SpeedConfigProfile.ADGUARD_DNS_IPV4
         }
@@ -239,10 +235,10 @@ object ProtonConfigBuilder {
         }
         val dnsList = resolveDnsList(policy)
         val excluded = if (selfPackage.isNotBlank()) policy.effectiveExcludedPackages(selfPackage) else emptySet()
-        val keepalive = when {
-            policy.gamingMode -> 15
-            policy.protonSettings.persistentKeepaliveSec in 10..120 -> policy.protonSettings.persistentKeepaliveSec
-            else -> 0
+        val keepalive = if (policy.protonSettings.persistentKeepaliveSec in 10..120) {
+            policy.protonSettings.persistentKeepaliveSec
+        } else {
+            0
         }
         val wgPort = server.ports.firstOrNull { it > 0 } ?: PROTON_DEFAULT_WG_PORT
         return buildString {
@@ -277,7 +273,7 @@ object ProtonConfigBuilder {
         val excluded = if (selfPackage.isNotBlank()) policy.effectiveExcludedPackages(selfPackage) else emptySet()
         val hasCustomDns = DnsConfigHelper.activeEndpoints(policy.dnsConfig).first.let {
             it == DnsMode.IPV4 || it == DnsMode.IPV6
-        } || policy.blockAds || policy.gamingMode
+        } || policy.blockAds
         val dnsOverride = if (hasCustomDns) resolveDnsList(policy).joinToString(", ") else null
 
         val lines = rawConf.lines()

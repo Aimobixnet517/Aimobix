@@ -4,7 +4,6 @@ import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.engine.AdBlockRuleServer
 import io.aimobix.vpn.engine.DnsConfigHelper
 import io.aimobix.vpn.engine.EngineStartGate
-import io.aimobix.vpn.engine.GamingAppsDetector
 import io.aimobix.vpn.engine.IranBypassProfile
 import io.aimobix.vpn.engine.IranianAppsDetector
 import io.aimobix.vpn.engine.LanternEngine
@@ -341,8 +340,7 @@ class AimobixUnitTest {
     fun speedConfigProfile_resolveAutoMtuRespectsCarrierAndIpv6Headroom() {
         assertEquals(1440, SpeedConfigProfile.resolveAutoMtu(0, 1500, isCellular = false, hasIpv6 = false))
         assertEquals(1340, SpeedConfigProfile.resolveAutoMtu(0, 0, isCellular = true, hasIpv6 = false))
-        assertEquals(1320, SpeedConfigProfile.resolveAutoMtu(0, 0, isCellular = true, hasIpv6 = true, gamingMode = true))
-        assertEquals(1400, SpeedConfigProfile.resolveAutoMtu(0, 1500, isCellular = false, hasIpv6 = false, gamingMode = true))
+        assertEquals(1340, SpeedConfigProfile.resolveAutoMtu(0, 0, isCellular = true, hasIpv6 = true))
         assertEquals(1340, SpeedConfigProfile.resolveAutoMtu(1500, 1420, isCellular = true, hasIpv6 = true))
         assertEquals(1280, SpeedConfigProfile.resolveAutoMtu(1200, 1280, isCellular = true, hasIpv6 = true))
     }
@@ -382,13 +380,12 @@ class AimobixUnitTest {
         assertEquals("NL-FREE#1", filtered.first().name)
 
         val session = ProtonSession(uid = "u1", authToken = "t1", clientPrivateKey = "privKey=", clientPublicKey = "pubKey=")
-        val gamingPolicy = GlobalVpnPolicy(gamingMode = true, gamingDnsId = "game_electro", gamingDirectPackages = setOf("com.tencent.ig"))
-        val wg = ProtonConfigBuilder.buildWireGuardConf(filtered.first(), session, gamingPolicy, mtu = 1320, selfPackage = "io.aimobix.vpn")
+        val policy = GlobalVpnPolicy(excludedPackages = setOf("cab.snapp.passenger"), protonSettings = ProtonSettings(persistentKeepaliveSec = 15))
+        val wg = ProtonConfigBuilder.buildWireGuardConf(filtered.first(), session, policy, mtu = 1340, selfPackage = "io.aimobix.vpn")
         assertTrue(wg.contains("PrivateKey = privKey="))
-        assertTrue(wg.contains("DNS = 78.157.42.100, 78.157.42.101"))
-        assertTrue(wg.contains("ExcludedApplications = com.tencent.ig"))
+        assertTrue(wg.contains("ExcludedApplications = cab.snapp.passenger"))
         assertTrue(wg.contains("PersistentKeepalive = 15"))
-        assertTrue(wg.contains("MTU = 1320"))
+        assertTrue(wg.contains("MTU = 1340"))
 
         val ovpn = ProtonConfigBuilder.buildOpenVpnProfile(filtered.first(), ProtonSettings())
         assertTrue(ovpn.contains("remote 185.159.156.1 1194"))
@@ -465,17 +462,12 @@ class AimobixUnitTest {
     }
 
     @Test
-    fun gamingAppsDetectorAndGamingDnsPresets_workAccurately() {
-        assertTrue(GamingAppsDetector.isGameApp("com.tencent.ig", "PUBG Mobile"))
-        assertTrue(GamingAppsDetector.isGameApp("com.example.x", "کالاف دیوتی"))
-        assertTrue(GamingAppsDetector.isGameApp("com.supercell.clashroyale", "Clash Royale"))
-        assertFalse(GamingAppsDetector.isGameApp("com.whatsapp", "WhatsApp"))
-        assertFalse(GamingAppsDetector.isGameApp("ir.divar", "دیوار"))
-
-        val electro = DnsConfigHelper.gamingPresetById("game_electro")
+    fun dnsConfigHelper_includesAntiSanctionPresetsInIpv4Catalog() {
+        val electro = DnsConfigHelper.presetById("ir_electro")!!
         assertEquals("78.157.42.100", electro.primary)
-        val radar = DnsConfigHelper.gamingPresetById("game_radar")
+        val radar = DnsConfigHelper.presetById("ir_radar")!!
         assertEquals("10.202.10.10", radar.primary)
+        assertTrue(DnsConfigHelper.presetsFor(DnsMode.IPV4).any { it.id == "ir_shecan" })
     }
 
     @Test

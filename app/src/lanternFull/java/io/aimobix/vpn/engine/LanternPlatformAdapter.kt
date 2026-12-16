@@ -115,12 +115,11 @@ internal class LanternPlatformAdapter(
             physicalLinkMtu = linkProfile.mtu,
             isCellular = linkProfile.isCellular,
             hasIpv6 = linkProfile.hasGlobalIpv6,
-            gamingMode = policy.gamingMode,
         )
         VpnStateBus.updateAutoMtu(mtu)
         AppLog.info(
             LogCategory.MTU,
-            "Auto MTU=$mtu (req=$rawMtu linkMtu=${linkProfile.mtu} cellular=${linkProfile.isCellular} v6=${linkProfile.hasGlobalIpv6} gaming=${policy.gamingMode} if=${linkProfile.interfaceName})"
+            "Auto MTU=$mtu (req=$rawMtu linkMtu=${linkProfile.mtu} cellular=${linkProfile.isCellular} v6=${linkProfile.hasGlobalIpv6} if=${linkProfile.interfaceName})"
         )
 
         val builder = createBuilder()
@@ -248,7 +247,7 @@ internal class LanternPlatformAdapter(
             }
         }
 
-        // Split Tunnel App Routing + Gaming Mode hybrid direct games (merges both cleanly)
+        // Split Tunnel App Routing
         var excludedApps = 0
         val targets = policy.effectiveExcludedPackages(vpnService.packageName)
         for (pkg in targets) {
@@ -260,7 +259,7 @@ internal class LanternPlatformAdapter(
         ConnectTrace.record(
             "openTun(mtu=$mtu v4=${v4Addrs.size} v6=${v6Addrs.size} " +
                 "dns=${dnsServers.joinToString(",")} r4=$r4Count r6=$r6Count " +
-                "smart=${policy.smartRouting} appMode=${policy.appRoutingMode.key} excluded=$excludedApps gaming=${policy.gamingMode} ads=${policy.blockAds})"
+                "smart=${policy.smartRouting} appMode=${policy.appRoutingMode.key} excluded=$excludedApps ads=${policy.blockAds})"
         )
 
         val pfd = try {

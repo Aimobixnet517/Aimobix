@@ -103,7 +103,7 @@ jobs:
               echo "::error::Missing split APK for ${ABI}"
               exit 1
             fi
-            OUT_NAME="Aimobix-v1.0.0-draft-${ABI}.apk"
+            OUT_NAME="Aimobix-v1.0.0-${ABI}.apk"
             cp "${SRC_APK}" "release-out/${OUT_NAME}"
             if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
               VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs "release-out/${OUT_NAME}")

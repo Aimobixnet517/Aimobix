@@ -33,8 +33,8 @@ import java.util.concurrent.TimeUnit
 internal class TunnelHealthWatchdog(
     @Suppress("UNUSED_PARAMETER") context: Context,
     private val isTunnelActive: () -> Boolean,
-    private val isGamingMode: () -> Boolean = { false },
     private val onRecoverNetwork: (reason: String) -> Unit,
+    private val onStallDnsFailover: () -> Unit = {},
     private val onUnexpectedDisconnect: (reason: String) -> Unit,
     private val onRequestConfigRefresh: () -> Unit,
     private val onLinkStateChanged: (online: Boolean) -> Unit,
@@ -73,12 +73,7 @@ internal class TunnelHealthWatchdog(
         loopJob = newScope.launch {
             AppLog.info(LogCategory.VPN, "Watchdog started (interval=${SpeedConfigProfile.HEALTH_CHECK_INTERVAL_MS}ms threshold=${SpeedConfigProfile.HEALTH_FAILURE_THRESHOLD})")
             while (isActive) {
-                val interval = if (isGamingMode()) {
-                    SpeedConfigProfile.GAMING_HEALTH_CHECK_INTERVAL_MS
-                } else {
-                    SpeedConfigProfile.HEALTH_CHECK_INTERVAL_MS
-                }
-                delay(interval)
+                delay(SpeedConfigProfile.HEALTH_CHECK_INTERVAL_MS)
                 val online = hasPhysicalRoute()
                 if (online != lastReportedOnline) {
                     lastReportedOnline = online
@@ -126,8 +121,9 @@ internal class TunnelHealthWatchdog(
                         if (now - lastRecoveryAtMs >= SpeedConfigProfile.TUNNEL_RESTART_COOLDOWN_MS) {
                             lastRecoveryAtMs = now
                             consecutiveFailures = 0
-                            Log.i(TAG, "Data path stalled across probes; resetting tunnel network")
-                            AppLog.warn(LogCategory.NET, "Watchdog stall -> triggering network reset/recovery")
+                            Log.i(TAG, "Data path stalled across probes; triggering DNS check & failover")
+                            AppLog.warn(LogCategory.NET, "Watchdog stall -> checking active DNS & failover")
+                            runCatching { onStallDnsFailover() }
                             runCatching { onRecoverNetwork("watchdog probe stall") }
                         } else if (now - lastRefreshAtMs >= SpeedConfigProfile.CONFIG_REFRESH_COOLDOWN_MS) {
                             lastRefreshAtMs = now

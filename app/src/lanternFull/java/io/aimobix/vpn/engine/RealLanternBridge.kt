@@ -572,7 +572,6 @@ private class RealLanternBridge : LanternBridge {
 
                 // Keep remote GitHub smart_routing OFF (blocked in Iran -> stalls); apply offline
                 // Iran domain bypass + REAL sing-box local AdBlock rule-set via AdBlockRuleServer!
-                AppLog.setLowOverheadMode(policy.gamingMode)
                 val dataDirForRules = resolveDataDir(vpnService)
                 ensureAdBlockRuleServer(dataDirForRules, policy.blockAds)
                 runCatching { Mobile.setSmartRoutingEnabled(false) }
@@ -686,7 +685,6 @@ private class RealLanternBridge : LanternBridge {
             val prev = currentPolicy
             currentPolicy = policy
             GlobalDnsResolver.updateConfig(policy.dnsConfig)
-            AppLog.setLowOverheadMode(policy.gamingMode)
 
             val svc = activeVpnService
             if (svc != null) {
@@ -699,23 +697,18 @@ private class RealLanternBridge : LanternBridge {
                     if (prev.blockAds != policy.blockAds) {
                         runCatching { Mobile.setBlockAdsEnabled(policy.blockAds) }
                         AppLog.info(LogCategory.ADBLOCK, "Lantern core BlockAds + sing-box ruleset -> ${policy.blockAds}")
+                    } else if (policy.blockAds && !restartIfNeeded) {
+                        // Live AdBlock list update while connected: push fresh ruleset to core immediately!
+                        runCatching { Mobile.setBlockAdsEnabled(false) }
+                        runCatching { Mobile.setBlockAdsEnabled(true) }
+                        runCatching { Mobile.sendConfigRequest() }
+                        AppLog.info(LogCategory.ADBLOCK, "Live AdBlock ruleset reloaded in active Lantern tunnel")
                     }
                     if (prev.smartRouting != policy.smartRouting) {
                         applyIranBypassRules(policy.smartRouting)
                     }
                     val tunnelUp = runCatching { Mobile.isVPNConnected() }.getOrDefault(false)
-                    val needTunRebuild = prev.appRoutingMode != policy.appRoutingMode ||
-                        prev.excludedPackages != policy.excludedPackages ||
-                        prev.smartRouting != policy.smartRouting ||
-                        prev.blockAds != policy.blockAds ||
-                        prev.gamingMode != policy.gamingMode ||
-                        prev.gamingDirectPackages != policy.gamingDirectPackages ||
-                        prev.gamingDnsId != policy.gamingDnsId ||
-                        prev.dnsConfig.mode != policy.dnsConfig.mode ||
-                        prev.dnsConfig.presetId != policy.dnsConfig.presetId ||
-                        prev.dnsConfig.customIpv4Primary != policy.dnsConfig.customIpv4Primary ||
-                        prev.dnsConfig.customIpv6Primary != policy.dnsConfig.customIpv6Primary
-                    if (tunnelUp && (restartIfNeeded || needTunRebuild)) {
+                    if (tunnelUp && restartIfNeeded) {
                         GlobalDnsResolver.clearCache()
                         AppLog.info(LogCategory.VPN, "Rebuilding tunnel to apply updated policy")
                         Mobile.restartVPN()
@@ -999,9 +992,11 @@ private class RealLanternBridge : LanternBridge {
         val wd = TunnelHealthWatchdog(
             context = vpnService,
             isTunnelActive = { isRunning() },
-            isGamingMode = { currentPolicy.gamingMode },
             onRecoverNetwork = { reason ->
                 scheduleNetworkRecovery(vpnService, reason)
+            },
+            onStallDnsFailover = {
+                io.aimobix.vpn.service.AimobixVpnService.requestDnsFailover(vpnService)
             },
             onUnexpectedDisconnect = { reason ->
                 scheduleAutoReconnect(vpnService, reason)
