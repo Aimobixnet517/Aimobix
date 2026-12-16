@@ -34,6 +34,10 @@ object VpnStateBus {
     private val _selectedConfigTag = MutableStateFlow(LanternServers.AUTO_TAG)
     val selectedConfigTag: StateFlow<String> = _selectedConfigTag.asStateFlow()
 
+    /** Tags currently being latency-tested individually so rows show per-item spinners. */
+    private val _testingServerTags = MutableStateFlow<Set<String>>(emptySet())
+    val testingServerTags: StateFlow<Set<String>> = _testingServerTags.asStateFlow()
+
     @Volatile
     var lastConnectAttemptMs: Long = 0L
         private set
@@ -134,5 +138,14 @@ object VpnStateBus {
         val clean = tag.ifBlank { LanternServers.AUTO_TAG }
         _selectedConfigTag.value = clean
         _serverConfigs.update { list -> list.map { it.copy(isSelected = it.tag == clean) } }
+    }
+
+    fun setSingleServerTesting(tag: String, testing: Boolean) {
+        _testingServerTags.update { cur ->
+            if (testing) cur + tag else cur - tag
+        }
+        _serverConfigs.update { list ->
+            list.map { if (it.tag == tag) it.copy(isTesting = testing) else it }
+        }
     }
 }

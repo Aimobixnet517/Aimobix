@@ -26,15 +26,10 @@ import java.io.BufferedReader
 import java.io.StringReader
 
 /**
- * Second real connection method for Aimobix: **Proton VPN** powered natively by the official
- * Apache-2.0 WireGuard Android library (`com.wireguard.android:tunnel:1.0.20260102`, `GoBackend`).
- *
- * Fully honors [GlobalVpnPolicy]:
- *  - Global Split Tunnel (`ALL_APPS` vs `EXCLUDE_SELECTED`)
- *  - Global Gaming Mode (`gamingDirectPackages` excluded, `PersistentKeepalive=15`, low-jitter MTU, anti-sanction DNS)
- *  - Global DNS (`Auto` -> Proton `10.2.0.1` / AdGuard when `Block ads` is ON, or user's chosen IPv4/IPv6)
- *  - Global `Block ads` (Proton NetShield Level 2 + AdGuard DNS filtering fallback)
- *  - Also generates & exports full OpenVPN `.ovpn` profiles for every server.
+ * Second real connection method for Aimobix: **Proton VPN**.
+ *  - **WireGuard** configs connect natively in-app via `com.wireguard.android:tunnel:1.0.20260102` (`GoBackend`).
+ *  - **OpenVPN UDP** and **OpenVPN TCP** configs are synced from ALL countries with real Proton CA/TLS-crypt
+ *    certs & credentials, testable individually & in bulk, and open/share cleanly as `.ovpn` files.
  */
 class ProtonEngine : VpnMethodEngine {
 
@@ -42,7 +37,7 @@ class ProtonEngine : VpnMethodEngine {
         id = ID,
         nameFa = "پروتون",
         nameEn = "Proton VPN",
-        engineTag = "WireGuard",
+        engineTag = "WG+OVPN",
         supportsConfigs = true,
         supportsMethodSettings = true,
         supportsAuthWebView = true,
@@ -105,14 +100,14 @@ class ProtonEngine : VpnMethodEngine {
             val servers = ProtonStore.getServers()
             val selectedTag = ProtonStore.getSelectedTag()
 
-            val target = resolveTargetServer(servers, selectedTag)
+            val target = resolveTargetWgServer(servers, selectedTag)
                 ?: throw IllegalStateException(
-                    "No Proton WireGuard config available — tap Sign In / Up on Home or import a .conf file"
+                    "No WireGuard config available — tap Sign In / Up on Home or import a .conf file"
                 )
 
             if (!target.isCustomImported && !session.hasKeyPair) {
                 throw IllegalStateException(
-                    "Proton WireGuard keypair missing — please complete WebView Sign In / Up first"
+                    "Proton WireGuard keypair missing — complete WebView Sign In / Up first"
                 )
             }
 
@@ -127,7 +122,7 @@ class ProtonEngine : VpnMethodEngine {
                 mtu = mtu,
                 selfPackage = ctx.packageName,
             )
-            val ovpnText = ProtonConfigBuilder.buildOpenVpnProfile(target, policy.protonSettings)
+            val ovpnText = ProtonConfigBuilder.buildOpenVpnProfile(target, policy.protonSettings, session)
             ProtonStore.writeExportFiles(target, confText, ovpnText)
 
             val wgConfig = Config.parse(BufferedReader(StringReader(confText)))
@@ -222,9 +217,11 @@ class ProtonEngine : VpnMethodEngine {
             VpnStateBus.setTestingConfigs(true)
             try {
                 val list = ProtonStore.getServers()
-                AppLog.info(LogCategory.PROTON, "Testing ${minOf(list.size, 32)} Proton endpoints…")
-                ProtonApiClient.probeServersLatency(list, limit = 32) {
-                    pushServersToBus(isTesting = true)
+                AppLog.info(LogCategory.PROTON, "Testing ALL ${list.size} Proton configs (deduped by host+protocol)…")
+                ProtonApiClient.probeServersLatency(list) { updated ->
+                    val selected = ProtonStore.getSelectedTag()
+                    val items = updated.map { it.toConfigItem(selected, isTesting = true) }
+                    VpnStateBus.updateServerConfigs(items, selected)
                 }
             } finally {
                 VpnStateBus.setTestingConfigs(false)
@@ -233,15 +230,40 @@ class ProtonEngine : VpnMethodEngine {
         }
     }
 
+    override suspend fun testSingleServerConfig(tag: String) {
+        withContext(Dispatchers.IO) {
+            appContext?.let { ProtonStore.init(it) }
+            val target = ProtonStore.getServers().firstOrNull { it.tag == tag } ?: return@withContext
+            VpnStateBus.setSingleServerTesting(tag, true)
+            try {
+                val measured = ProtonApiClient.probeSingleServerLatency(target)
+                ProtonStore.updateSingleServer(measured)
+                AppLog.info(
+                    LogCategory.PROTON,
+                    "Test ${measured.name} [${measured.protocol.badge}] -> ${if (measured.delayMs > 0) "${measured.delayMs}ms" else "failed"}"
+                )
+            } finally {
+                VpnStateBus.setSingleServerTesting(tag, false)
+                pushServersToBus(isTesting = VpnStateBus.isTestingConfigs.value)
+            }
+        }
+    }
+
     override suspend fun selectServerConfig(tag: String) {
         withContext(Dispatchers.IO) {
             val clean = tag.trim().ifBlank { ProtonConfigBuilder.AUTO_TAG }
+            val chosen = ProtonStore.getServers().firstOrNull { it.tag == clean }
+            // Only persist WireGuard/auto tags as the native in-app connection selection.
+            if (chosen != null && chosen.protocol != ProtonProtocol.WIREGUARD) {
+                AppLog.info(LogCategory.PROTON, "OpenVPN profile ${chosen.name} [${chosen.protocol.badge}] ready to share/export")
+                return@withContext
+            }
             ProtonStore.setSelectedTag(clean)
             VpnStateBus.setSelectedConfigTag(clean)
-            AppLog.info(LogCategory.PROTON, "Selected Proton config -> $clean")
+            AppLog.info(LogCategory.PROTON, "Selected Proton WireGuard config -> $clean")
             val ctx = appContext ?: return@withContext
             if (tunnelUp) {
-                val target = resolveTargetServer(ProtonStore.getServers(), clean) ?: return@withContext
+                val target = resolveTargetWgServer(ProtonStore.getServers(), clean) ?: return@withContext
                 val b = backend ?: return@withContext
                 val mtu = computeMtu(ctx, currentPolicy.gamingMode)
                 runCatching {
@@ -270,8 +292,10 @@ class ProtonEngine : VpnMethodEngine {
 
     override fun currentLocation(): String = activeLocation
 
-    private fun resolveTargetServer(servers: List<ProtonServer>, selectedTag: String): ProtonServer? {
-        val wgUsable = servers.filter { it.publicKey.isNotBlank() || it.customWgConf.isNotBlank() }
+    private fun resolveTargetWgServer(servers: List<ProtonServer>, selectedTag: String): ProtonServer? {
+        val wgUsable = servers.filter {
+            it.protocol == ProtonProtocol.WIREGUARD && (it.publicKey.isNotBlank() || it.customWgConf.isNotBlank())
+        }
         if (wgUsable.isEmpty()) return null
         if (selectedTag.isNotBlank() && selectedTag != ProtonConfigBuilder.AUTO_TAG) {
             wgUsable.firstOrNull { it.tag == selectedTag }?.let { return it }
@@ -283,7 +307,10 @@ class ProtonEngine : VpnMethodEngine {
 
     private fun pushServersToBus(isTesting: Boolean): List<ServerConfigItem> {
         val selected = ProtonStore.getSelectedTag()
-        val items = ProtonStore.getServers().map { it.toConfigItem(selected, isTesting) }
+        val singleBusy = VpnStateBus.testingServerTags.value
+        val items = ProtonStore.getServers().map {
+            it.toConfigItem(selected, isTesting || it.tag in singleBusy)
+        }
         VpnStateBus.updateServerConfigs(items, selected)
         return items
     }

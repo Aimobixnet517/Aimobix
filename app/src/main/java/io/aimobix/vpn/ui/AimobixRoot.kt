@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.EngineUpdateRepository
 import io.aimobix.vpn.data.PreferencesStore
@@ -89,6 +90,7 @@ fun AimobixRoot(
     val vpnState by VpnStateBus.state.collectAsState()
     val serverConfigs by VpnStateBus.serverConfigs.collectAsState()
     val isTestingConfigs by VpnStateBus.isTestingConfigs.collectAsState()
+    val testingServerTags by VpnStateBus.testingServerTags.collectAsState()
     val selectedConfigTag by VpnStateBus.selectedConfigTag.collectAsState()
     val ipSignal by VpnStateBus.ipRefreshSignal.collectAsState()
     val manifest by engineUpdateRepository.manifest.collectAsState()
@@ -128,14 +130,14 @@ fun AimobixRoot(
                         if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
                     }.orEmpty().ifBlank { "imported.conf" }
                     val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    val parsed = ProtonConfigBuilder.parseCustomWgConfig(name, raw)
+                    val parsed = ProtonConfigBuilder.parseCustomConfig(name, raw)
                     if (parsed != null) {
                         ProtonStore.init(context)
                         ProtonStore.addCustomServer(parsed)
-                        AppLog.info(LogCategory.PROTON, "Imported WireGuard config: ${parsed.name}")
+                        AppLog.info(LogCategory.PROTON, "Imported config: ${parsed.name} (${parsed.protocol.badge})")
                         true
                     } else {
-                        AppLog.warn(LogCategory.PROTON, "Imported file was not a valid WireGuard .conf")
+                        AppLog.warn(LogCategory.PROTON, "Imported file was not a valid WireGuard .conf or OpenVPN .ovpn")
                         false
                     }
                 }.getOrDefault(false)
@@ -347,12 +349,13 @@ fun AimobixRoot(
                 }
             }
 
-            // Shared Configs Sheet (Lantern AND Proton WireGuard/OpenVPN!)
+            // Shared Configs Sheet (Lantern AND Proton WireGuard / OpenVPN UDP / OpenVPN TCP!)
             LanternConfigsSheet(
                 visible = configsOpen,
                 configs = serverConfigs,
                 selectedTag = selectedConfigTag,
                 isTesting = isTestingConfigs,
+                testingTags = testingServerTags,
                 copy = copy,
                 isProtonMode = isProtonSelected,
                 onSelectConfig = { tag ->
@@ -364,17 +367,45 @@ fun AimobixRoot(
                 onManualUpdate = {
                     AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = true)
                 },
+                onTestAll = if (isProtonSelected) {
+                    { AimobixVpnService.testServers(context, ProtonEngine.ID) }
+                } else null,
+                onTestSingle = if (isProtonSelected) {
+                    { tag -> AimobixVpnService.testSingleServer(context, ProtonEngine.ID, tag) }
+                } else null,
                 onExportOvpn = if (isProtonSelected) {
                     { tag ->
                         val srv = ProtonStore.getServers().firstOrNull { it.tag == tag }
                         if (srv != null) {
-                            val ovpn = ProtonConfigBuilder.buildOpenVpnProfile(srv, settings.protonSettings)
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "${srv.name}.ovpn")
-                                putExtra(Intent.EXTRA_TEXT, ovpn)
+                            val ovpn = ProtonConfigBuilder.buildOpenVpnProfile(
+                                server = srv,
+                                settings = settings.protonSettings,
+                                session = ProtonStore.getSession(),
+                            )
+                            val suffix = if (srv.protocol == io.aimobix.vpn.engine.ProtonProtocol.OPENVPN_TCP) "tcp" else "udp"
+                            val safeName = "${srv.name}_${suffix}".replace(Regex("[^a-zA-Z0-9_-]"), "_") + ".ovpn"
+                            val file = ProtonStore.writeExportFile(safeName, ovpn)
+                            val shared = if (file != null) {
+                                runCatching {
+                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/x-openvpn-profile"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(Intent.EXTRA_SUBJECT, safeName)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(send, safeName))
+                                    true
+                                }.getOrDefault(false)
+                            } else false
+                            if (!shared) {
+                                val fallback = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, safeName)
+                                    putExtra(Intent.EXTRA_TEXT, ovpn)
+                                }
+                                runCatching { context.startActivity(Intent.createChooser(fallback, safeName)) }
                             }
-                            runCatching { context.startActivity(Intent.createChooser(send, "${srv.name}.ovpn")) }
                         }
                     }
                 } else null,
@@ -416,23 +447,29 @@ fun AimobixRoot(
                 onDismiss = { methodSettingsOpen = false },
             )
 
-            // In-app Proton VPN WebView signup/login -> automatic WireGuard & OpenVPN sync + latency test!
+            // In-app Proton VPN WebView signup/login -> `/downloads` full WG + OpenVPN UDP/TCP auto-sync!
             ProtonAuthWebViewDialog(
                 visible = protonAuthOpen,
                 language = settings.language,
+                protonSettings = settings.protonSettings,
                 copy = copy,
-                onAuthenticated = { session ->
-                    protonAuthOpen = false
-                    ProtonStore.saveSession(session)
-                    scope.launch {
-                        val res = ProtonApiClient.syncAccountConfigs(session, settings.protonSettings)
-                        AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
-                        if (res.ok) {
-                            AimobixVpnService.testServers(context, ProtonEngine.ID)
-                        }
+                onSyncCompleted = { _, res ->
+                    AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                    if (res.ok) {
+                        AimobixVpnService.testServers(context, ProtonEngine.ID)
                     }
                 },
-                onDismiss = { protonAuthOpen = false },
+                onConfigImported = {
+                    AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                },
+                onDismiss = {
+                    protonAuthOpen = false
+                    if (ProtonStore.getServers().isNotEmpty()) {
+                        preferencesStore.setSelectedMethod(ProtonEngine.ID)
+                        AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                        configsOpen = true
+                    }
+                },
             )
 
             // Method selector sheet (strictly single-language method name only!)

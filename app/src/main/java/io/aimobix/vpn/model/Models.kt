@@ -54,6 +54,9 @@ data class ServerConfigItem(
     val loadPercent: Int = -1,
     val tier: Int = -1,
     val protocolBadge: String = "",
+    val protocolKind: String = "",
+    val logicalId: String = "",
+    val isConnectableInApp: Boolean = true,
     val canExportOvpn: Boolean = false,
 ) {
     val status: ServerProbeStatus
@@ -228,7 +231,7 @@ data class ProtonSettings(
     val vpnAccelerator: Boolean = true,
     val persistentKeepaliveSec: Int = 25, // 0=off, 15, 25
     val freeOnly: Boolean = false,
-    val hideHighLoad: Boolean = true,
+    val hideHighLoad: Boolean = false,
 )
 
 /**

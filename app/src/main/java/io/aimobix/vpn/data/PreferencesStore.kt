@@ -46,7 +46,7 @@ class PreferencesStore(context: Context) {
             vpnAccelerator = prefs.getBoolean(KEY_PRT_ACCEL, true),
             persistentKeepaliveSec = prefs.getInt(KEY_PRT_KEEPALIVE, 25),
             freeOnly = prefs.getBoolean(KEY_PRT_FREE_ONLY, false),
-            hideHighLoad = prefs.getBoolean(KEY_PRT_HIDE_HIGH_LOAD, true),
+            hideHighLoad = prefs.getBoolean(KEY_PRT_HIDE_HIGH_LOAD, false),
         )
         return AppSettings(
             language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),

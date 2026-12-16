@@ -1,5 +1,10 @@
 package io.aimobix.vpn.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -43,8 +48,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,6 +102,10 @@ fun MethodSettingsSheet(
 
     val methodTitle = "${activeMethod.localizedName(language)} — ${copy.methodSettingsTab}"
     val isProton = activeMethod.id == ProtonEngine.ID
+
+    if (visible) {
+        BackHandler { onDismiss() }
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -337,6 +348,62 @@ fun MethodSettingsSheet(
                             onCheckedChange = { onUpdateProtonSettings(protonSettings.copy(hideHighLoad = it)) },
                         )
 
+                        // OpenVPN UDP/TCP credentials card + honest protocol note
+                        val ctx = LocalContext.current
+                        val hasOvpnCreds = protonState.openVpnUsername.isNotBlank() || protonState.openVpnPassword.isNotBlank()
+                        if (hasOvpnCreds) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color(0xFF141826).copy(alpha = 0.90f))
+                                    .border(0.8.dp, Color(0xFF8B5CF6).copy(alpha = 0.36f), RoundedCornerShape(18.dp))
+                                    .padding(13.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = copy.protonOvpnHint,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 14.sp,
+                                    color = Color(0xFFC4B5FD),
+                                )
+                                if (protonState.openVpnUsername.isNotBlank()) {
+                                    CredentialCopyRow(
+                                        label = copy.protonOvpnUsername,
+                                        value = protonState.openVpnUsername,
+                                        onCopy = {
+                                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("Proton OpenVPN User", protonState.openVpnUsername))
+                                            Toast.makeText(ctx, copy.copiedLabel, Toast.LENGTH_SHORT).show()
+                                        },
+                                    )
+                                }
+                                if (protonState.openVpnPassword.isNotBlank()) {
+                                    CredentialCopyRow(
+                                        label = copy.protonOvpnPassword,
+                                        value = "••••••••••••",
+                                        onCopy = {
+                                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("Proton OpenVPN Pass", protonState.openVpnPassword))
+                                            Toast.makeText(ctx, copy.copiedLabel, Toast.LENGTH_SHORT).show()
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = copy.protonOvpnHint,
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                                color = AimobixColors.TextSecondary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = 0.05f))
+                                    .padding(11.dp),
+                            )
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -434,6 +501,42 @@ private fun MethodChip(
             color = if (selected) Color.Black else AimobixColors.TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun CredentialCopyRow(
+    label: String,
+    value: String,
+    onCopy: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.06f))
+            .clickable(onClick = onCopy)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = label, fontSize = 9.5.sp, color = AimobixColors.TextSecondary)
+            Text(
+                text = value,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = AimobixColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = "⧉",
+            fontSize = 14.sp,
+            color = AimobixColors.AmberGold,
+            modifier = Modifier.padding(start = 8.dp),
         )
     }
 }

@@ -7,6 +7,22 @@ import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.model.ServerConfigItem
 import java.util.Locale
 
+enum class ProtonProtocol(
+    val key: String,
+    val badge: String,
+    val isConnectableInApp: Boolean,
+    val defaultPorts: List<Int>,
+) {
+    WIREGUARD("wireguard", "WireGuard", true, listOf(51820, 443, 88, 1224, 500, 4500)),
+    OPENVPN_UDP("openvpn_udp", "OpenVPN UDP", false, listOf(1194, 4569, 5060, 51820, 80)),
+    OPENVPN_TCP("openvpn_tcp", "OpenVPN TCP", false, listOf(443, 7770, 8443));
+
+    companion object {
+        fun fromKey(raw: String?): ProtonProtocol =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: WIREGUARD
+    }
+}
+
 data class ProtonSession(
     val uid: String = "",
     val authToken: String = "",
@@ -19,12 +35,19 @@ data class ProtonSession(
     val accountEmail: String = "",
     val fetchedAtEpochMs: Long = 0L,
     val certificateId: String = "",
+    val openVpnUsername: String = "",
+    val openVpnPassword: String = "",
+    val maxTier: Int = 0,
+    val ovpnCaCertPem: String = "",
+    val ovpnTlsCryptPem: String = "",
 ) {
     val isLoggedIn: Boolean get() = uid.isNotBlank() && authToken.isNotBlank()
     val hasKeyPair: Boolean get() = clientPrivateKey.isNotBlank() && clientPublicKey.isNotBlank()
+    val hasOpenVpnCreds: Boolean get() = openVpnUsername.isNotBlank() && openVpnPassword.isNotBlank()
 
     companion object {
-        const val DEFAULT_WEB_APP_VERSION = "web-vpn-settings@5.0.2.0"
+        const val DEFAULT_WEB_APP_VERSION = "web-vpn-settings@5.0.432.0"
+        const val FULL_LIST_APP_VERSION = "linux-vpn@4.14.1"
     }
 }
 
@@ -38,6 +61,9 @@ data class ProtonServer(
     val exitIp: String,
     val publicKey: String,
     val domain: String = "",
+    val logicalId: String = "",
+    val protocol: ProtonProtocol = ProtonProtocol.WIREGUARD,
+    val ports: List<Int> = protocol.defaultPorts,
     val loadPercent: Int = 0,
     val score: Double = 0.0,
     val tier: Int = 0, // 0 = Free, 1 = Basic, 2 = Plus/Visionary
@@ -52,11 +78,21 @@ data class ProtonServer(
     val isSecureCore: Boolean get() = (features and 1) != 0
     val isTor: Boolean get() = (features and 2) != 0
     val isP2p: Boolean get() = (features and 4) != 0
+    val isXor: Boolean get() = (features and 8) != 0
+
+    fun featureTags(): List<String> = buildList {
+        if (isCustomImported) add("Imported")
+        else if (isFree) add("Free")
+        else if (tier >= 2) add("Plus")
+        if (isSecureCore) add("SecureCore")
+        if (isP2p) add("P2P")
+        if (isTor) add("Tor")
+    }
 
     fun toConfigItem(selectedTag: String, isTesting: Boolean): ServerConfigItem =
         ServerConfigItem(
             tag = tag,
-            type = if (customOvpnConf.isNotBlank() && customWgConf.isBlank() && publicKey.isBlank()) "openvpn" else "wireguard",
+            type = protocol.key,
             country = country.ifBlank { countryCode },
             countryCode = countryCode,
             city = city.ifBlank { name },
@@ -68,7 +104,10 @@ data class ProtonServer(
             isLantern = true,
             loadPercent = if (isCustomImported) -1 else loadPercent,
             tier = if (isCustomImported) -1 else tier,
-            protocolBadge = if (customOvpnConf.isNotBlank() && publicKey.isBlank() && customWgConf.isBlank()) "OVPN" else "WG+OVPN",
+            protocolBadge = protocol.badge,
+            protocolKind = protocol.key,
+            logicalId = logicalId,
+            isConnectableInApp = protocol.isConnectableInApp,
             canExportOvpn = true,
         )
 }
@@ -79,15 +118,22 @@ data class ProtonUiState(
     val accountHint: String = "",
     val serverCount: Int = 0,
     val wgReadyCount: Int = 0,
+    val ovpnUdpCount: Int = 0,
+    val ovpnTcpCount: Int = 0,
     val ovpnReadyCount: Int = 0,
+    val countryCount: Int = 0,
+    val openVpnUsername: String = "",
+    val openVpnPassword: String = "",
+    val hasRealOvpnCert: Boolean = false,
     val lastSyncEpochMs: Long = 0L,
     val lastError: String? = null,
     val lastStatus: String = "",
 )
 
 /**
- * Pure-Kotlin helpers for Proton VPN API parsing, WireGuard `.conf` synthesis,
- * and OpenVPN `.ovpn` profile synthesis (100% unit-testable on JVM).
+ * Pure-Kotlin helpers for Proton VPN API parsing, full multi-protocol expansion
+ * (`WireGuard`, `OpenVPN UDP`, `OpenVPN TCP`), WireGuard `.conf` synthesis, OpenVPN `.ovpn`
+ * profile synthesis with real CA/TLS-crypt blocks, and imported config auto-detection.
  */
 object ProtonConfigBuilder {
 
@@ -96,32 +142,88 @@ object ProtonConfigBuilder {
     const val PROTON_DEFAULT_WG_PORT = 51820
 
     private val COUNTRY_NAMES = mapOf(
-        "NL" to "Netherlands", "US" to "United States", "JP" to "Japan",
-        "DE" to "Germany", "CH" to "Switzerland", "SE" to "Sweden",
-        "NO" to "Norway", "FR" to "France", "GB" to "United Kingdom",
-        "UK" to "United Kingdom", "CA" to "Canada", "PL" to "Poland",
-        "RO" to "Romania", "IT" to "Italy", "ES" to "Spain", "FI" to "Finland",
-        "AT" to "Austria", "BE" to "Belgium", "SG" to "Singapore",
-        "TR" to "Turkey", "AE" to "UAE", "MX" to "Mexico",
+        "AE" to "UAE", "AL" to "Albania", "AR" to "Argentina", "AT" to "Austria",
+        "AU" to "Australia", "AZ" to "Azerbaijan", "BA" to "Bosnia", "BE" to "Belgium",
+        "BG" to "Bulgaria", "BR" to "Brazil", "CA" to "Canada", "CH" to "Switzerland",
+        "CL" to "Chile", "CO" to "Colombia", "CR" to "Costa Rica", "CY" to "Cyprus",
+        "CZ" to "Czechia", "DE" to "Germany", "DK" to "Denmark", "EC" to "Ecuador",
+        "EE" to "Estonia", "EG" to "Egypt", "ES" to "Spain", "FI" to "Finland",
+        "FR" to "France", "GB" to "United Kingdom", "GE" to "Georgia", "GR" to "Greece",
+        "HK" to "Hong Kong", "HR" to "Croatia", "HU" to "Hungary", "ID" to "Indonesia",
+        "IE" to "Ireland", "IL" to "Israel", "IN" to "India", "IS" to "Iceland",
+        "IT" to "Italy", "JP" to "Japan", "KR" to "South Korea", "LT" to "Lithuania",
+        "LU" to "Luxembourg", "LV" to "Latvia", "MD" to "Moldova", "ME" to "Montenegro",
+        "MK" to "North Macedonia", "MX" to "Mexico", "MY" to "Malaysia", "NG" to "Nigeria",
+        "NL" to "Netherlands", "NO" to "Norway", "NZ" to "New Zealand", "PE" to "Peru",
+        "PH" to "Philippines", "PK" to "Pakistan", "PL" to "Poland", "PT" to "Portugal",
+        "RO" to "Romania", "RS" to "Serbia", "SE" to "Sweden", "SG" to "Singapore",
+        "SI" to "Slovenia", "SK" to "Slovakia", "TH" to "Thailand", "TR" to "Turkey",
+        "TW" to "Taiwan", "UA" to "Ukraine", "UK" to "United Kingdom", "US" to "United States",
+        "VN" to "Vietnam", "ZA" to "South Africa",
     )
 
     fun resolveDnsList(policy: GlobalVpnPolicy): List<String> {
-        // 1. User picked an explicit IPv4 or IPv6 DNS in global Settings -> honor it directly.
         val (mode, endpoints) = DnsConfigHelper.activeEndpoints(policy.dnsConfig)
         if ((mode == DnsMode.IPV4 || mode == DnsMode.IPV6) && endpoints.isNotEmpty()) {
             return endpoints
         }
-        // 2. Gaming Mode ON + AUTO DNS -> apply verified Iranian anti-sanction gaming DNS!
         if (policy.gamingMode) {
             val preset = DnsConfigHelper.gamingPresetById(policy.gamingDnsId)
             return listOf(preset.primary, preset.secondary).filter { it.isNotBlank() }
         }
-        // 3. Block ads ON + AUTO DNS -> AdGuard DNS guarantees real filtering even on Proton Free!
         if (policy.blockAds) {
             return SpeedConfigProfile.ADGUARD_DNS_IPV4
         }
-        // 4. Default Proton tunnel DNS
         return listOf(PROTON_DEFAULT_DNS)
+    }
+
+    /**
+     * Expands every Proton logical server from every country into real protocol-typed configs:
+     *  - `WireGuard` (native in-app connection via `GoBackend`) whenever an X25519 key is present
+     *  - `OpenVPN UDP` (complete `.ovpn` profile using Proton UDP ports `1194, 4569, 5060, 51820, 80`)
+     *  - `OpenVPN TCP` (complete `.ovpn` profile using Proton TCP ports `443, 7770, 8443`)
+     */
+    fun expandAllProtocols(
+        baseServers: List<ProtonServer>,
+        previousByTag: Map<String, ProtonServer> = emptyMap(),
+    ): List<ProtonServer> {
+        val out = ArrayList<ProtonServer>(baseServers.size * 3)
+        val seenTags = HashSet<String>(baseServers.size * 3)
+        for (base in baseServers) {
+            val slug = base.name.replace('#', '-').replace(' ', '_').replace(Regex("[^a-zA-Z0-9_-]"), "")
+            val protocols = buildList {
+                if (base.publicKey.isNotBlank()) add(ProtonProtocol.WIREGUARD)
+                add(ProtonProtocol.OPENVPN_UDP)
+                add(ProtonProtocol.OPENVPN_TCP)
+            }
+            for (proto in protocols) {
+                val tag = when (proto) {
+                    ProtonProtocol.WIREGUARD -> "wg_$slug"
+                    ProtonProtocol.OPENVPN_UDP -> "ovpn_udp_$slug"
+                    ProtonProtocol.OPENVPN_TCP -> "ovpn_tcp_$slug"
+                }
+                if (!seenTags.add(tag)) continue
+                val prev = previousByTag[tag]
+                out.add(
+                    base.copy(
+                        tag = tag,
+                        protocol = proto,
+                        ports = proto.defaultPorts,
+                        delayMs = prev?.delayMs ?: base.delayMs,
+                        consecutiveFailures = prev?.consecutiveFailures ?: base.consecutiveFailures,
+                    )
+                )
+            }
+        }
+        return out.sortedWith(
+            compareBy<ProtonServer>(
+                { it.tier },
+                { it.country },
+                { it.city },
+                { it.protocol.ordinal },
+                { it.loadPercent },
+            )
+        )
     }
 
     /** Builds a full wg-quick `.conf` text consumable by `com.wireguard.config.Config.parse()`. */
@@ -142,9 +244,10 @@ object ProtonConfigBuilder {
             policy.protonSettings.persistentKeepaliveSec in 10..120 -> policy.protonSettings.persistentKeepaliveSec
             else -> 0
         }
+        val wgPort = server.ports.firstOrNull { it > 0 } ?: PROTON_DEFAULT_WG_PORT
         return buildString {
             appendLine("[Interface]")
-            appendLine("# Aimobix Proton VPN - ${server.name}")
+            appendLine("# Aimobix Proton VPN (WireGuard) - ${server.name}")
             appendLine("PrivateKey = ${session.clientPrivateKey.trim()}")
             appendLine("Address = ${session.clientAddress.trim().ifBlank { "10.2.0.2/32" }}")
             appendLine("DNS = ${dnsList.joinToString(", ")}")
@@ -157,14 +260,14 @@ object ProtonConfigBuilder {
             appendLine("# ${server.name} (${server.countryCode})")
             appendLine("PublicKey = ${server.publicKey.trim()}")
             appendLine("AllowedIPs = 0.0.0.0/0")
-            appendLine("Endpoint = ${server.entryIp.trim()}:$PROTON_DEFAULT_WG_PORT")
+            appendLine("Endpoint = ${server.entryIp.trim()}:$wgPort")
             if (keepalive > 0) {
                 appendLine("PersistentKeepalive = $keepalive")
             }
         }
     }
 
-    /** Patches DNS / MTU / ExcludedApplications / Keepalive cleanly into a user-imported `.conf`. */
+    /** Patches DNS / MTU / ExcludedApplications cleanly into a user-imported `.conf`. */
     fun injectPolicyIntoCustomWg(
         rawConf: String,
         policy: GlobalVpnPolicy,
@@ -177,7 +280,7 @@ object ProtonConfigBuilder {
         } || policy.blockAds || policy.gamingMode
         val dnsOverride = if (hasCustomDns) resolveDnsList(policy).joinToString(", ") else null
 
-        val lines = rawConf.lines().toMutableList()
+        val lines = rawConf.lines()
         val out = mutableListOf<String>()
         var inInterface = false
         var wroteMtu = false
@@ -212,7 +315,6 @@ object ProtonConfigBuilder {
                         wroteExcluded = true
                     }
                     trim.startsWith("IncludedApplications", ignoreCase = true) && trim.contains('=') -> {
-                        // Drop IncludedApplications when user uses Aimobix global Split Tunnel exclude list.
                         if (policy.appRoutingMode == AppRoutingMode.ALL_APPS && excluded.isEmpty()) out.add(raw)
                     }
                     trim.startsWith("DNS", ignoreCase = true) && trim.contains('=') && dnsOverride != null -> {
@@ -233,38 +335,79 @@ object ProtonConfigBuilder {
         return out.joinToString("\n")
     }
 
-    /** Generates a standard Proton-compatible OpenVPN `.ovpn` client profile for download/export. */
+    /**
+     * Generates a Proton-compatible OpenVPN `.ovpn` profile for either UDP or TCP,
+     * embedding the live Proton `<ca>` certificate & `<tls-crypt>` static key when captured.
+     */
     fun buildOpenVpnProfile(
         server: ProtonServer,
         settings: ProtonSettings,
+        session: ProtonSession = ProtonSession(),
     ): String {
         if (server.isCustomImported && server.customOvpnConf.isNotBlank()) return server.customOvpnConf
+        val isTcp = server.protocol == ProtonProtocol.OPENVPN_TCP
+        val protoLine = if (isTcp) "tcp-client" else "udp"
+        val ports = if (isTcp) ProtonProtocol.OPENVPN_TCP.defaultPorts else ProtonProtocol.OPENVPN_UDP.defaultPorts
         val remoteIp = server.entryIp.ifBlank { server.domain }
+        val suffix = buildString {
+            if (settings.netShieldLevel == 1) append("+f1")
+            else if (settings.netShieldLevel >= 2) append("+f2")
+            if (settings.moderateNat) append("+nr")
+        }
+        val userHint = if (session.openVpnUsername.isNotBlank()) "${session.openVpnUsername}$suffix" else "your_openvpn_username$suffix"
+
         return buildString {
-            appendLine("# Aimobix Proton VPN OpenVPN Profile - ${server.name} (${server.countryCode})")
-            appendLine("# Note: Use your Proton OpenVPN/IKEv2 username (+f2/+nr/+pm) from account.protonvpn.com")
+            appendLine("# Aimobix Proton VPN - ${server.name} (${server.country}) [${if (isTcp) "OpenVPN TCP" else "OpenVPN UDP"}]")
+            appendLine("# OpenVPN Username: $userHint")
+            if (session.openVpnPassword.isNotBlank()) {
+                appendLine("# OpenVPN Password is available in Aimobix -> Method Settings (copy button)")
+            } else {
+                appendLine("# OpenVPN Password: copy from account.protonvpn.com/account-password")
+            }
             appendLine("client")
             appendLine("dev tun")
-            appendLine("proto udp")
-            appendLine("remote $remoteIp 1194")
-            appendLine("remote $remoteIp 4569")
-            appendLine("remote $remoteIp 5060")
-            appendLine("remote $remoteIp 51820")
+            appendLine("proto $protoLine")
+            for (p in ports) {
+                appendLine("remote $remoteIp $p")
+            }
+            appendLine("remote-random")
             appendLine("resolv-retry infinite")
             appendLine("nobind")
             appendLine("persist-key")
             appendLine("persist-tun")
             appendLine("cipher AES-256-GCM")
+            appendLine("data-ciphers AES-256-GCM:CHACHA20-POLY1305")
             appendLine("auth SHA512")
             appendLine("remote-cert-tls server")
             appendLine("setenv CLIENT_CERT 0")
-            appendLine("tun-mtu 1400")
-            appendLine("mssfix 1360")
+            appendLine("tun-mtu ${if (isTcp) 1420 else 1400}")
+            appendLine("mssfix ${if (isTcp) 1380 else 1360}")
             appendLine("reneg-sec 0")
             appendLine("verb 3")
             appendLine("auth-user-pass")
-            appendLine("# Suggested suffixes: NetShield=${settings.netShieldLevel}, ModerateNAT=${settings.moderateNat}")
+            if (session.ovpnCaCertPem.isNotBlank()) {
+                appendLine("<ca>")
+                appendLine(session.ovpnCaCertPem.trim())
+                appendLine("</ca>")
+            }
+            if (session.ovpnTlsCryptPem.isNotBlank()) {
+                appendLine("<tls-crypt>")
+                appendLine(session.ovpnTlsCryptPem.trim())
+                appendLine("</tls-crypt>")
+            }
         }
+    }
+
+    /** Extracts a PEM block (`<ca>...</ca>`, `<tls-crypt>...</tls-crypt>`, etc.) from a live Proton `.ovpn`. */
+    fun extractPemBlock(ovpnText: String, tagName: String): String {
+        val m = Regex("<$tagName>\\s*([\\s\\S]*?)\\s*</$tagName>", RegexOption.IGNORE_CASE).find(ovpnText) ?: return ""
+        return m.groupValues[1].trim()
+    }
+
+    /** Parses ANY user-imported or WebView-downloaded WireGuard `.conf` OR OpenVPN `.ovpn` (UDP/TCP). */
+    fun parseCustomConfig(label: String, rawText: String): ProtonServer? {
+        parseCustomWgConfig(label, rawText)?.let { return it }
+        return parseCustomOvpnConfig(label, rawText)
     }
 
     /** Parses a user-imported WireGuard `.conf` file into a [ProtonServer] item. */
@@ -274,29 +417,86 @@ object ProtonConfigBuilder {
         val endpoint = Regex("(?im)^\\s*Endpoint\\s*=\\s*([^\\s]+)").find(rawConf)?.groupValues?.getOrNull(1).orEmpty()
         if (!hasPriv || !hasPub || endpoint.isBlank()) return null
         val host = endpoint.substringBeforeLast(':').trim('[', ']')
+        val port = endpoint.substringAfterLast(':', "").toIntOrNull() ?: PROTON_DEFAULT_WG_PORT
         val pubKey = Regex("(?im)^\\s*PublicKey\\s*=\\s*(\\S+)").find(rawConf)?.groupValues?.getOrNull(1).orEmpty()
-        val safeId = label.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(28).ifBlank { "custom" }
+        val ccGuess = guessCountryCode(label)
+        val cleanName = label.removeSuffix(".conf").ifBlank { "Imported WireGuard" }
+        val safeId = cleanName.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(28).ifBlank { "custom" }
         return ProtonServer(
             tag = "wg_custom_${safeId}_${System.currentTimeMillis() % 10000}",
-            name = label.removeSuffix(".conf").ifBlank { "Imported WireGuard" },
-            countryCode = "",
-            country = "Imported",
-            city = label.removeSuffix(".conf").take(26),
+            name = cleanName,
+            countryCode = ccGuess,
+            country = if (ccGuess.isNotBlank()) countryNameFor(ccGuess) else "Imported",
+            city = cleanName.take(28),
             entryIp = host,
             exitIp = host,
             publicKey = pubKey,
+            protocol = ProtonProtocol.WIREGUARD,
+            ports = listOf(port),
             isCustomImported = true,
             customWgConf = rawConf.trim(),
         )
     }
 
-    /** Extracts a country name cleanly from ISO code when API returns null. */
+    /** Parses a user-imported or WebView-downloaded OpenVPN `.ovpn` file (auto-detects UDP vs TCP!). */
+    fun parseCustomOvpnConfig(label: String, rawOvpn: String): ProtonServer? {
+        val remoteMatch = Regex("(?im)^\\s*remote\\s+([^\\s]+)(?:\\s+(\\d+))?").find(rawOvpn) ?: return null
+        val isOpenVpn = rawOvpn.contains("client", ignoreCase = true) ||
+            rawOvpn.contains("<ca>", ignoreCase = true) ||
+            rawOvpn.contains("dev tun", ignoreCase = true)
+        if (!isOpenVpn) return null
+        val host = remoteMatch.groupValues[1].trim()
+        val firstPort = remoteMatch.groupValues.getOrNull(2)?.toIntOrNull() ?: 1194
+        val protoLine = Regex("(?im)^\\s*proto\\s+([^\\s]+)").find(rawOvpn)?.groupValues?.getOrNull(1).orEmpty()
+        val isTcp = protoLine.contains("tcp", ignoreCase = true) ||
+            label.contains(".tcp.", ignoreCase = true) ||
+            label.contains("_tcp", ignoreCase = true) ||
+            firstPort == 443 || firstPort == 8443 || firstPort == 7770
+        val protocol = if (isTcp) ProtonProtocol.OPENVPN_TCP else ProtonProtocol.OPENVPN_UDP
+        val ccGuess = guessCountryCode(label)
+        val cleanName = label.removeSuffix(".ovpn").ifBlank { "Imported OpenVPN" }
+        val safeId = cleanName.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(28).ifBlank { "ovpn" }
+        val prefix = if (isTcp) "ovpn_tcp_custom" else "ovpn_udp_custom"
+        return ProtonServer(
+            tag = "${prefix}_${safeId}_${System.currentTimeMillis() % 10000}",
+            name = cleanName,
+            countryCode = ccGuess,
+            country = if (ccGuess.isNotBlank()) countryNameFor(ccGuess) else "Imported",
+            city = cleanName.take(28),
+            entryIp = host,
+            exitIp = host,
+            publicKey = "",
+            protocol = protocol,
+            ports = listOf(firstPort),
+            isCustomImported = true,
+            customOvpnConf = rawOvpn.trim(),
+        )
+    }
+
+    private fun guessCountryCode(label: String): String {
+        val m = Regex("(?:^|[\\W_])([a-zA-Z]{2})(?:[-_#.]\\d|\\.(?:udp|tcp|conf|ovpn))").find(label)
+            ?: return ""
+        val code = m.groupValues[1].uppercase(Locale.US)
+        return if (COUNTRY_NAMES.containsKey(code)) code else ""
+    }
+
     fun countryNameFor(code: String): String {
         val up = code.trim().uppercase(Locale.US)
         return COUNTRY_NAMES[up] ?: up
     }
 
-    /** Parses Proton's `/api/vpn/logicals` JSON using pure Kotlin string matching (JVM test safe). */
+    /** Extracts Proton OpenVPN credentials (`VPN.Name`, `VPN.Password`, `VPN.MaxTier`) from `/api/vpn/v2`. */
+    fun parseVpnInfoJson(rawJson: String): Triple<String, String, Int>? {
+        if (rawJson.isBlank() || !rawJson.contains("\"VPN\"")) return null
+        val vpnIdx = rawJson.indexOf("\"VPN\"")
+        val sub = rawJson.substring(vpnIdx)
+        val name = extractString(sub, "Name").orEmpty()
+        val pass = extractString(sub, "Password").orEmpty()
+        val maxTier = extractInt(sub, "MaxTier", 0)
+        return if (name.isNotBlank() || pass.isNotBlank()) Triple(name, pass, maxTier) else null
+    }
+
+    /** Parses Proton's `/api/vpn/v1/logicals` (or `/api/vpn/logicals`) JSON using pure Kotlin (JVM test safe). */
     fun parseLogicalsJson(rawJson: String, freeOnly: Boolean = false, hideHighLoad: Boolean = false): List<ProtonServer> {
         if (rawJson.isBlank() || !rawJson.contains("LogicalServers")) return emptyList()
         val arrStart = rawJson.indexOf("[", rawJson.indexOf("LogicalServers"))
@@ -311,25 +511,25 @@ object ProtonConfigBuilder {
             val load = extractInt(obj, "Load", 50)
             if (hideHighLoad && load > 80) continue
             val name = extractString(obj, "Name") ?: continue
-            val exitCountry = extractString(obj, "ExitCountry") ?: ""
-            val city = extractString(obj, "City") ?: ""
-            val domain = extractString(obj, "Domain") ?: ""
+            val logicalId = extractString(obj, "ID").orEmpty()
+            val exitCountry = extractString(obj, "ExitCountry").orEmpty()
+            val city = extractString(obj, "City").orEmpty()
+            val domain = extractString(obj, "Domain").orEmpty()
             val features = extractInt(obj, "Features", 0)
             val score = extractDouble(obj, "Score", 99.0)
 
-            // Grab the first online node entry inside "Servers": [...]
             val srvArrIdx = obj.indexOf("\"Servers\"")
             if (srvArrIdx < 0) continue
             val subStart = obj.indexOf('[', srvArrIdx)
             if (subStart < 0) continue
             val nodes = splitObjectsInArray(obj, subStart)
-            val usableNode = nodes.firstOrNull { extractInt(it, "Status", 1) != 0 && !extractString(it, "X25519PublicKey").isNullOrBlank() }
-                ?: nodes.firstOrNull { !extractString(it, "X25519PublicKey").isNullOrBlank() }
+            val usableNode = nodes.firstOrNull { extractInt(it, "Status", 1) != 0 && !extractString(it, "EntryIP").isNullOrBlank() }
+                ?: nodes.firstOrNull { !extractString(it, "EntryIP").isNullOrBlank() }
                 ?: continue
 
             val entryIp = extractString(usableNode, "EntryIP") ?: continue
             val exitIp = extractString(usableNode, "ExitIP") ?: entryIp
-            val pubKey = extractString(usableNode, "X25519PublicKey") ?: continue
+            val pubKey = extractString(usableNode, "X25519PublicKey").orEmpty()
 
             result.add(
                 ProtonServer(
@@ -342,6 +542,9 @@ object ProtonConfigBuilder {
                     exitIp = exitIp,
                     publicKey = pubKey,
                     domain = domain,
+                    logicalId = logicalId,
+                    protocol = ProtonProtocol.WIREGUARD,
+                    ports = ProtonProtocol.WIREGUARD.defaultPorts,
                     loadPercent = load,
                     score = score,
                     tier = tier,
@@ -349,7 +552,7 @@ object ProtonConfigBuilder {
                 )
             )
         }
-        return result.sortedWith(compareBy<ProtonServer>({ it.tier }, { it.score }, { it.loadPercent }))
+        return result.sortedWith(compareBy<ProtonServer>({ it.tier }, { it.country }, { it.score }, { it.loadPercent }))
     }
 
     private fun splitObjectsInArray(json: String, arrayStart: Int): List<String> {

@@ -126,6 +126,16 @@ class AimobixVpnService : VpnService() {
                         .onFailure { t -> AppLog.warn(LogCategory.SERVER, "testServerConfigs failed: ${describeThrowable(t)}") }
                 }
             }
+            ACTION_TEST_SINGLE_SERVER -> {
+                val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
+                val tag = intent.getStringExtra(EXTRA_SERVER_TAG).orEmpty()
+                if (tag.isNotBlank()) {
+                    serviceScope.launch {
+                        runCatching { MethodRegistry.engineFor(methodId).testSingleServerConfig(tag) }
+                            .onFailure { t -> AppLog.warn(LogCategory.SERVER, "testSingleServerConfig failed: ${describeThrowable(t)}") }
+                    }
+                }
+            }
             ACTION_SELECT_SERVER -> {
                 val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
                 val tag = intent.getStringExtra(EXTRA_SERVER_TAG).orEmpty()
@@ -389,6 +399,7 @@ class AimobixVpnService : VpnService() {
         const val ACTION_APPLY_POLICY = "io.aimobix.vpn.action.APPLY_POLICY"
         const val ACTION_REFRESH_SERVERS = "io.aimobix.vpn.action.REFRESH_SERVERS"
         const val ACTION_TEST_SERVERS = "io.aimobix.vpn.action.TEST_SERVERS"
+        const val ACTION_TEST_SINGLE_SERVER = "io.aimobix.vpn.action.TEST_SINGLE_SERVER"
         const val ACTION_SELECT_SERVER = "io.aimobix.vpn.action.SELECT_SERVER"
         const val EXTRA_METHOD_ID = "extra_method_id"
         const val EXTRA_SMART_ROUTING = "extra_smart_routing"
@@ -471,6 +482,18 @@ class AimobixVpnService : VpnService() {
                     Intent(context, AimobixVpnService::class.java).apply {
                         action = ACTION_TEST_SERVERS
                         putExtra(EXTRA_METHOD_ID, methodId)
+                    }
+                )
+            }
+        }
+
+        fun testSingleServer(context: Context, methodId: String, tag: String) {
+            runCatching {
+                context.startService(
+                    Intent(context, AimobixVpnService::class.java).apply {
+                        action = ACTION_TEST_SINGLE_SERVER
+                        putExtra(EXTRA_METHOD_ID, methodId)
+                        putExtra(EXTRA_SERVER_TAG, tag)
                     }
                 )
             }

@@ -393,6 +393,75 @@ class AimobixUnitTest {
         val ovpn = ProtonConfigBuilder.buildOpenVpnProfile(filtered.first(), ProtonSettings())
         assertTrue(ovpn.contains("remote 185.159.156.1 1194"))
         assertTrue(ovpn.contains("AES-256-GCM"))
+
+        // Multi-protocol expansion: WireGuard + OpenVPN UDP + OpenVPN TCP per logical server!
+        val expanded = ProtonConfigBuilder.expandAllProtocols(filtered)
+        assertEquals(3, expanded.size)
+        assertEquals(io.aimobix.vpn.engine.ProtonProtocol.WIREGUARD, expanded[0].protocol)
+        assertEquals(io.aimobix.vpn.engine.ProtonProtocol.OPENVPN_UDP, expanded[1].protocol)
+        assertEquals(io.aimobix.vpn.engine.ProtonProtocol.OPENVPN_TCP, expanded[2].protocol)
+        val wgItem = expanded[0].toConfigItem("", false)
+        val udpItem = expanded[1].toConfigItem("", false)
+        val tcpItem = expanded[2].toConfigItem("", false)
+        assertTrue(wgItem.isConnectableInApp)
+        assertFalse(udpItem.isConnectableInApp)
+        assertEquals("WireGuard", wgItem.protocolBadge)
+        assertEquals("OpenVPN UDP", udpItem.protocolBadge)
+        assertEquals("OpenVPN TCP", tcpItem.protocolBadge)
+
+        // Real OpenVPN profile embeds live CA/TLS-crypt certs and TCP ports when protocol is TCP
+        val certSession = session.copy(
+            openVpnUsername = "ovpnUser+f2",
+            openVpnPassword = "ovpnPassword123",
+            ovpnCaCertPem = "-----BEGIN CERTIFICATE-----\nFAKECA==\n-----END CERTIFICATE-----",
+            ovpnTlsCryptPem = "-----BEGIN OpenVPN Static key V1-----\nFAKEKEY\n-----END OpenVPN Static key V1-----",
+        )
+        val tcpProfile = ProtonConfigBuilder.buildOpenVpnProfile(expanded[2], ProtonSettings(netShieldLevel = 2), certSession)
+        assertTrue(tcpProfile.contains("proto tcp-client"))
+        assertTrue(tcpProfile.contains("remote 185.159.156.1 443"))
+        assertTrue(tcpProfile.contains("<ca>"))
+        assertTrue(tcpProfile.contains("FAKECA=="))
+        assertTrue(tcpProfile.contains("<tls-crypt>"))
+        assertTrue(tcpProfile.contains("FAKEKEY"))
+        assertTrue(tcpProfile.contains("ovpnUser+f2"))
+
+        // extractPemBlock & parseVpnInfoJson
+        assertTrue(ProtonConfigBuilder.extractPemBlock(tcpProfile, "ca").contains("FAKECA=="))
+        assertTrue(ProtonConfigBuilder.extractPemBlock(tcpProfile, "tls-crypt").contains("FAKEKEY"))
+        val vpnInfo = ProtonConfigBuilder.parseVpnInfoJson(
+            """{"VPN":{"Name":"realOvpnUser","Password":"realOvpnPass","MaxTier":2,"PlanName":"vpn2022"}}"""
+        )!!
+        assertEquals("realOvpnUser", vpnInfo.first)
+        assertEquals("realOvpnPass", vpnInfo.second)
+        assertEquals(2, vpnInfo.third)
+
+        // Auto-detect imported .conf (WireGuard) and .ovpn (OpenVPN UDP / TCP)
+        val wgSample = """
+            [Interface]
+            PrivateKey = myPriv=
+            Address = 10.2.0.2/32
+            [Peer]
+            PublicKey = srvPub=
+            Endpoint = 185.159.156.5:51820
+        """.trimIndent()
+        val parsedWg = ProtonConfigBuilder.parseCustomConfig("de-fra.conf", wgSample)!!
+        assertEquals(io.aimobix.vpn.engine.ProtonProtocol.WIREGUARD, parsedWg.protocol)
+        assertEquals("185.159.156.5", parsedWg.entryIp)
+
+        val ovpnTcpSample = """
+            client
+            proto tcp-client
+            remote 185.159.158.9 443
+            <ca>
+            -----BEGIN CERTIFICATE-----
+            TEST==
+            -----END CERTIFICATE-----
+            </ca>
+        """.trimIndent()
+        val parsedTcp = ProtonConfigBuilder.parseCustomConfig("ch-zurich-tcp.ovpn", ovpnTcpSample)!!
+        assertEquals(io.aimobix.vpn.engine.ProtonProtocol.OPENVPN_TCP, parsedTcp.protocol)
+        assertEquals("185.159.158.9", parsedTcp.entryIp)
+        assertEquals(listOf(443), parsedTcp.ports)
     }
 
     @Test

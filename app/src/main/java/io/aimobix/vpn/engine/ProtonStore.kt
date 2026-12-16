@@ -12,9 +12,9 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Local-only private persistence for Proton VPN session, fetched logical servers,
- * generated WireGuard `.conf` / OpenVPN `.ovpn` files, and user-imported configs.
- * Stored inside `filesDir/proton/` (`allowBackup=false`, zero external storage).
+ * Local-only private persistence for Proton VPN session, OpenVPN credentials, live Proton
+ * CA/TLS-crypt certificates, ALL multi-protocol servers (`WireGuard`, `OpenVPN UDP`, `OpenVPN TCP`),
+ * and user-imported / WebView-downloaded configs (`filesDir/proton/`, `allowBackup=false`).
  */
 object ProtonStore {
 
@@ -29,6 +29,11 @@ object ProtonStore {
     private const val KEY_CERT_ID = "cert_id"
     private const val KEY_EMAIL = "email"
     private const val KEY_FETCHED_MS = "fetched_ms"
+    private const val KEY_OVPN_USER = "ovpn_user"
+    private const val KEY_OVPN_PASS = "ovpn_pass"
+    private const val KEY_MAX_TIER = "max_tier"
+    private const val KEY_OVPN_CA = "ovpn_ca_pem"
+    private const val KEY_OVPN_TLS_CRYPT = "ovpn_tls_crypt_pem"
     private const val KEY_SELECTED_TAG = "selected_tag"
     private const val DIR_NAME = "proton"
     private const val SERVERS_FILE = "servers.json"
@@ -85,6 +90,11 @@ object ProtonStore {
                 ?.putString(KEY_CERT_ID, session.certificateId)
                 ?.putString(KEY_EMAIL, session.accountEmail)
                 ?.putLong(KEY_FETCHED_MS, session.fetchedAtEpochMs)
+                ?.putString(KEY_OVPN_USER, session.openVpnUsername)
+                ?.putString(KEY_OVPN_PASS, session.openVpnPassword)
+                ?.putInt(KEY_MAX_TIER, session.maxTier)
+                ?.putString(KEY_OVPN_CA, session.ovpnCaCertPem)
+                ?.putString(KEY_OVPN_TLS_CRYPT, session.ovpnTlsCryptPem)
                 ?.apply()
             publishUiState()
         }
@@ -111,12 +121,21 @@ object ProtonStore {
         }
     }
 
-    fun addCustomServer(server: ProtonServer) {
+    fun updateSingleServer(updated: ProtonServer) {
         synchronized(lock) {
-            val next = (listOf(server) + serversCache.filterNot { it.tag == server.tag })
+            val next = serversCache.map { if (it.tag == updated.tag) updated else it }
             serversCache = next
             saveServersLocked(next)
-            publishUiState(status = "Imported ${server.name}")
+            publishUiState()
+        }
+    }
+
+    fun addCustomServer(server: ProtonServer) {
+        synchronized(lock) {
+            val next = listOf(server) + serversCache.filterNot { it.tag == server.tag }
+            serversCache = next
+            saveServersLocked(next)
+            publishUiState(status = "Imported ${server.name} (${server.protocol.badge})")
         }
     }
 
@@ -140,19 +159,29 @@ object ProtonStore {
 
     fun exportDirectory(): File? = rootDir
 
+    fun writeExportFile(fileName: String, content: String): File? {
+        val dir = rootDir ?: return null
+        val safe = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(64).ifBlank { "proton_config.ovpn" }
+        val target = File(dir, safe)
+        return runCatching {
+            target.writeText(content, Charsets.UTF_8)
+            target
+        }.getOrNull()
+    }
+
     fun writeExportFiles(server: ProtonServer, wgConf: String, ovpnConf: String): Pair<File?, File?> {
-        val dir = rootDir ?: return null to null
         val safeName = server.name.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(40).ifBlank { server.tag }
-        val wgFile = File(dir, "wg_$safeName.conf")
-        val ovpnFile = File(dir, "ovpn_$safeName.ovpn")
-        runCatching { wgFile.writeText(wgConf, Charsets.UTF_8) }
-        runCatching { ovpnFile.writeText(ovpnConf, Charsets.UTF_8) }
-        return wgFile.takeIf { it.exists() } to ovpnFile.takeIf { it.exists() }
+        val wgFile = if (wgConf.isNotBlank()) writeExportFile("wg_$safeName.conf", wgConf) else null
+        val suffix = if (server.protocol == ProtonProtocol.OPENVPN_TCP) "tcp" else "udp"
+        val ovpnFile = if (ovpnConf.isNotBlank()) writeExportFile("proton_${safeName}_$suffix.ovpn", ovpnConf) else null
+        return wgFile to ovpnFile
     }
 
     private fun publishUiState(status: String = _uiState.value.lastStatus, error: String? = _uiState.value.lastError) {
-        val wgCount = serversCache.count { it.publicKey.isNotBlank() || it.customWgConf.isNotBlank() }
-        val ovpnCount = serversCache.size
+        val wgCount = serversCache.count { it.protocol == ProtonProtocol.WIREGUARD }
+        val udpCount = serversCache.count { it.protocol == ProtonProtocol.OPENVPN_UDP }
+        val tcpCount = serversCache.count { it.protocol == ProtonProtocol.OPENVPN_TCP }
+        val countries = serversCache.mapNotNull { it.countryCode.takeIf { cc -> cc.isNotBlank() } }.toSet().size
         _uiState.value = ProtonUiState(
             isLoggedIn = sessionCache.isLoggedIn,
             isSyncing = _uiState.value.isSyncing,
@@ -161,7 +190,13 @@ object ProtonStore {
             },
             serverCount = serversCache.size,
             wgReadyCount = wgCount,
-            ovpnReadyCount = ovpnCount,
+            ovpnUdpCount = udpCount,
+            ovpnTcpCount = tcpCount,
+            ovpnReadyCount = udpCount + tcpCount,
+            countryCount = countries,
+            openVpnUsername = sessionCache.openVpnUsername,
+            openVpnPassword = sessionCache.openVpnPassword,
+            hasRealOvpnCert = sessionCache.ovpnCaCertPem.isNotBlank(),
             lastSyncEpochMs = sessionCache.fetchedAtEpochMs,
             lastError = error,
             lastStatus = status,
@@ -180,6 +215,11 @@ object ProtonStore {
         certificateId = p.getString(KEY_CERT_ID, "").orEmpty(),
         accountEmail = p.getString(KEY_EMAIL, "").orEmpty(),
         fetchedAtEpochMs = p.getLong(KEY_FETCHED_MS, 0L),
+        openVpnUsername = p.getString(KEY_OVPN_USER, "").orEmpty(),
+        openVpnPassword = p.getString(KEY_OVPN_PASS, "").orEmpty(),
+        maxTier = p.getInt(KEY_MAX_TIER, 0),
+        ovpnCaCertPem = p.getString(KEY_OVPN_CA, "").orEmpty(),
+        ovpnTlsCryptPem = p.getString(KEY_OVPN_TLS_CRYPT, "").orEmpty(),
     )
 
     private fun saveServersLocked(list: List<ProtonServer>) {
@@ -198,6 +238,9 @@ object ProtonStore {
                         .put("exitIp", s.exitIp)
                         .put("pubKey", s.publicKey)
                         .put("domain", s.domain)
+                        .put("logicalId", s.logicalId)
+                        .put("protocol", s.protocol.key)
+                        .put("ports", JSONArray(s.ports))
                         .put("load", s.loadPercent)
                         .put("score", s.score)
                         .put("tier", s.tier)
@@ -226,6 +269,13 @@ object ProtonStore {
             val out = ArrayList<ProtonServer>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                val proto = ProtonProtocol.fromKey(o.optString("protocol"))
+                val portsArr = o.optJSONArray("ports")
+                val ports = if (portsArr != null && portsArr.length() > 0) {
+                    (0 until portsArr.length()).mapNotNull { idx -> portsArr.optInt(idx).takeIf { it > 0 } }
+                } else {
+                    proto.defaultPorts
+                }
                 out.add(
                     ProtonServer(
                         tag = o.optString("tag"),
@@ -237,6 +287,9 @@ object ProtonStore {
                         exitIp = o.optString("exitIp"),
                         publicKey = o.optString("pubKey"),
                         domain = o.optString("domain"),
+                        logicalId = o.optString("logicalId"),
+                        protocol = proto,
+                        ports = ports,
                         loadPercent = o.optInt("load", 0),
                         score = o.optDouble("score", 99.0),
                         tier = o.optInt("tier", 0),
