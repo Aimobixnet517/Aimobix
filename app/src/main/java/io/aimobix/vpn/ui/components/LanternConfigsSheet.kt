@@ -891,7 +891,7 @@ private fun ServerConfigRow(
                 }
             }
 
-            if (isProtonRow && status != ServerProbeStatus.UNKNOWN) {
+            if (isProtonRow && status != ServerProbeStatus.UNTESTED) {
                 Box(
                     modifier = Modifier
                         .padding(start = 6.dp)
