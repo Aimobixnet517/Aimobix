@@ -321,13 +321,27 @@ jobs:
               exit 1
             fi
             "${BUILD_TOOLS}/zipalign" -c 4 "${OUT_APK}" >/dev/null
+            ZIPALIGN_16K="ok"
+            if ! "${BUILD_TOOLS}/zipalign" -c -P 16 4 "${OUT_APK}" >/dev/null 2>&1; then
+              ZIPALIGN_16K="warn-not-16k"
+            fi
+            EXTRACT_NATIVE=$("${BUILD_TOOLS}/aapt2" dump xmltree "${OUT_APK}" --file AndroidManifest.xml 2>/dev/null | grep -i "extractNativeLibs" | head -n 1 | tr -s ' ' || true)
+            DEBUGGABLE=$("${BUILD_TOOLS}/aapt2" dump xmltree "${OUT_APK}" --file AndroidManifest.xml 2>/dev/null | grep -i "debuggable" | head -n 1 | tr -s ' ' || true)
+            FILE_PATHS_CHECK=$("${BUILD_TOOLS}/aapt2" dump xmltree "${OUT_APK}" --file res/xml/file_paths.xml 2>/dev/null | tr '\n' ' ' | tr -s ' ' | cut -c1-240 || true)
+            echo "::notice title=InstallCheck ${ABI}::zipalign4=ok zipalign16k=${ZIPALIGN_16K} ${EXTRACT_NATIVE:-extractNativeLibs=default} ${DEBUGGABLE:-debuggable=false}"
+            echo "::notice title=FilePaths ${ABI}::${FILE_PATHS_CHECK}"
             if [[ "${{ steps.signing.outputs.configured }}" == "true" ]]; then
               APKSIGNER="${BUILD_TOOLS}/apksigner"
-              VERIFY_OUT=$("${APKSIGNER}" verify --verbose --min-sdk-version 23 --max-sdk-version 36 --print-certs "${OUT_APK}")
+              VERIFY_OUT=$("${APKSIGNER}" verify --verbose --min-sdk-version 24 --max-sdk-version 36 --print-certs "${OUT_APK}")
               V1=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v1 scheme' | sed 's/^[[:space:]]*//' || true)
               V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
               V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
               CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
+              echo "::notice title=Signature ${ABI}::${V1} | ${V2} | ${V3} | ${CERT_SHA}"
+              if [[ "${V2}" != *"true"* || "${V3}" != *"true"* ]]; then
+                echo "::error title=Signature ${ABI}::Missing V2 or V3 signature! (${V2} / ${V3})"
+                exit 1
+              fi
               printf '%s: %s | %s | %s | %s\n' "${APK_NAME}" "${V1}" "${V2}" "${V3}" "${CERT_SHA}" >> dist-apks/SIGNATURE_INFO.txt
             fi
             COUNT=$((COUNT + 1))
@@ -338,6 +352,8 @@ jobs:
           fi
           (cd dist-apks && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
           cat dist-apks/SHA256SUMS.txt
+          SHA_SUMMARY=$(tr '\n' ' ' < dist-apks/SHA256SUMS.txt | cut -c1-350)
+          echo "::notice title=SHA256SUMS::${SHA_SUMMARY}"
 
       - name: Publish lean per-ABI APKs on Draft Release v1.0.0-draft
         if: ${{ github.event_name == 'push' }}
@@ -349,19 +365,11 @@ jobs:
           ARM32_NAME="Aimobix-v1.0.0-vc${{ github.run_number }}-armeabi-v7a.apk"
           ARM64_SZ=$(ls -lh "dist-apks/${ARM64_NAME}" | awk '{print $5}')
           ARM32_SZ=$(ls -lh "dist-apks/${ARM32_NAME}" | awk '{print $5}')
-          NOTES="Aimobix v1.0.0 (Draft vc${{ github.run_number }}) — Lean per-ABI split APKs (no bloated universal bundle): \`${ARM64_NAME}\` (${ARM64_SZ}, most modern phones) & \`${ARM32_NAME}\` (${ARM32_SZ}, older 32-bit phones). Commit \`${GITHUB_SHA::7}\`, signed v1+v2+v3=${{ steps.signing.outputs.configured }}. Verify with SHA256SUMS.txt."
+          NOTES="Aimobix v1.0.0 (Draft vc${{ github.run_number }}) — Lean per-ABI split APKs: \`${ARM64_NAME}\` (${ARM64_SZ}, modern 64-bit phones) & \`${ARM32_NAME}\` (${ARM32_SZ}, older 32-bit phones). Commit \`${GITHUB_SHA::7}\`, signed v1+v2+v3=${{ steps.signing.outputs.configured }}. Verify with SHA256SUMS.txt."
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            OLD_ASSETS=$(gh release view "${TAG}" --json assets --jq '.assets[].name | select(endswith(".apk"))' || true)
-            for old in ${OLD_ASSETS}; do
-              if [[ "${old}" != "${ARM64_NAME}" && "${old}" != "${ARM32_NAME}" ]]; then
-                gh release delete-asset "${TAG}" "${old}" --yes || true
-              fi
-            done
-            gh release edit "${TAG}" --draft --prerelease --title "Aimobix v1.0.0 (Draft vc${{ github.run_number }})" --notes "${NOTES}"
-            gh release upload "${TAG}" "dist-apks/${ARM64_NAME}" "dist-apks/${ARM32_NAME}" dist-apks/SHA256SUMS.txt --clobber
-          else
-            gh release create "${TAG}" "dist-apks/${ARM64_NAME}" "dist-apks/${ARM32_NAME}" dist-apks/SHA256SUMS.txt --draft --prerelease --target "${GITHUB_SHA}" --title "Aimobix v1.0.0 (Draft vc${{ github.run_number }})" --notes "${NOTES}"
+            gh release delete "${TAG}" --yes || true
           fi
+          gh release create "${TAG}" "dist-apks/${ARM64_NAME}" "dist-apks/${ARM32_NAME}" dist-apks/SHA256SUMS.txt --draft --prerelease --target "${GITHUB_SHA}" --title "Aimobix v1.0.0 (Draft vc${{ github.run_number }})" --notes "${NOTES}"
           echo "::notice title=Draft Release::Published ${ARM64_NAME} (${ARM64_SZ}) & ${ARM32_NAME} (${ARM32_SZ})"
 
       - name: Upload Aimobix v1.0.0-draft split APKs
