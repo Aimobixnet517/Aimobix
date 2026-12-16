@@ -92,7 +92,7 @@ fun MethodsRibbon(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.54f))
+                .background(Color.Black.copy(alpha = 0.72f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -127,14 +127,14 @@ fun MethodsRibbon(
                     }
                     .glassSurface(
                         shape = RoundedCornerShape(30.dp),
-                        topAlpha = 0.19f,
-                        bottomAlpha = 0.07f,
-                        borderTopAlpha = 0.42f,
+                        topAlpha = 0.14f,
+                        bottomAlpha = 0.05f,
+                        borderTopAlpha = 0.40f,
                         borderBottomAlpha = 0.12f,
                         accentTint = AimobixColors.AmberMid,
                         borderWidth = 1.dp,
-                        tintColor = Color(0xFF10121E),
-                        tintAlpha = 0.78f,
+                        tintColor = Color(0xFF0D0F1B),
+                        tintAlpha = 0.94f,
                     )
                     .pointerInput(Unit) {
                         detectVerticalDragGestures(

@@ -1,20 +1,23 @@
 package io.aimobix.vpn.engine
 
 import io.aimobix.vpn.model.ServerConfigItem
+import io.aimobix.vpn.model.ServerLocationGroup
 import java.util.Locale
 
 /**
- * Pure-Kotlin parser & formatter for Lantern's `Mobile.getAvailableServers()` JSON.
- * Matches `getlantern/lantern` `available_servers.dart` schema cleanly with zero
- * Android `org.json` dependency so every rule is JVM unit-testable.
+ * Pure-Kotlin parser & location grouper for Lantern's `Mobile.getAvailableServers()` JSON.
+ * Matches `getlantern/lantern` `available_servers.dart` schema cleanly:
+ *  - Respects `isLantern` (defaulting to `true` only if absent on older payloads) while keeping
+ *    private/other non-helper servers visible in a separate group so NOTHING is ever dropped.
+ *  - Groups Lantern servers by `(countryCode, country, city)` selecting the fastest reachable
+ *    representative server per location, while preserving ALL individual endpoints inside each group.
+ *  - Zero Android `org.json` dependency so every rule is JVM unit-testable.
  */
 object LanternServers {
 
     const val AUTO_TAG = "auto"
 
-    /**
-     * Converts a 2-letter ISO country code (e.g. "DE", "NL", "US") to a flag emoji.
-     */
+    /** Converts a 2-letter ISO country code (e.g. "DE", "NL", "US") to a flag emoji. */
     fun countryFlag(countryCode: String?): String {
         val code = countryCode?.trim()?.uppercase(Locale.US).orEmpty()
         if (code.length != 2 || !code[0].isLetter() || !code[1].isLetter()) return "🌐"
@@ -25,7 +28,7 @@ object LanternServers {
 
     /**
      * Parses Lantern's JSON array of server objects into UI-ready [ServerConfigItem]s.
-     * Excludes internal helper outbounds and personal proxy group tags just like upstream Lantern.
+     * Excludes internal helper/selector tags matching upstream `isHelperTag` / `isPersonalProxyGroup`.
      * Sorts fastest reachable servers first, then untested/testing, then failed.
      */
     fun parseServersJson(
@@ -46,6 +49,9 @@ object LanternServers {
             if (isInternalTag(tag)) continue
 
             val type = extractString(obj, "type").orEmpty().trim()
+            val isLantern = extractBoolean(obj, "isLantern")
+                ?: extractBoolean(obj, "is_lantern")
+                ?: true
             val locationObj = extractObject(obj, "location")
             val historyObj = extractObject(obj, "selection_history")
             val outboundObj = extractObject(obj, "outbound")
@@ -74,22 +80,16 @@ object LanternServers {
                     isSelected = tag.equals(effectiveSelected, ignoreCase = false),
                     isAuto = false,
                     isTesting = isTesting,
+                    isLantern = isLantern,
                 )
             )
         }
 
-        // Deduplicate by tag keeping the newest/fastest entry, then sort like Lantern.
         val deduped = result
             .groupBy { it.tag }
             .values
             .map { group ->
-                group.minByOrNull { item ->
-                    when {
-                        item.consecutiveFailures == 0 && item.delayMs > 0 -> item.delayMs
-                        item.consecutiveFailures == 0 -> 1_000_000
-                        else -> 2_000_000 + item.consecutiveFailures
-                    }
-                } ?: group.first()
+                group.minByOrNull { item -> serverRank(item) } ?: group.first()
             }
 
         return deduped.sortedWith(
@@ -109,6 +109,63 @@ object LanternServers {
         )
     }
 
+    /**
+     * Groups servers into clean Lantern Location rows (matching `available_servers.dart`
+     * `lanternServerLocations`) while preserving every individual endpoint inside `servers`.
+     * Lantern locations appear first, sorted by health/latency then country/city;
+     * any non-Lantern/private servers follow separately so zero configs are missed.
+     */
+    fun groupByLocation(servers: List<ServerConfigItem>): List<ServerLocationGroup> {
+        if (servers.isEmpty()) return emptyList()
+
+        val lanternPart = servers.filter { it.isLantern }
+        val otherPart = servers.filterNot { it.isLantern }
+
+        fun buildGroups(list: List<ServerConfigItem>, isLanternGroup: Boolean): List<ServerLocationGroup> {
+            return list
+                .groupBy { node ->
+                    val cc = node.countryCode.trim().uppercase(Locale.US)
+                    val c = node.country.trim().lowercase(Locale.US)
+                    val ct = node.city.trim().lowercase(Locale.US)
+                    if (cc.isEmpty() && c.isEmpty() && ct.isEmpty()) "tag:${node.tag}" else "$cc|$c|$ct"
+                }
+                .map { (key, members) ->
+                    val sortedMembers = members.sortedWith(
+                        compareBy<ServerConfigItem>(
+                            { serverRank(it) },
+                            { it.tag.lowercase(Locale.US) },
+                        )
+                    )
+                    val best = sortedMembers.first()
+                    ServerLocationGroup(
+                        key = "${if (isLanternGroup) "L" else "P"}:$key",
+                        country = best.country,
+                        countryCode = best.countryCode,
+                        city = best.city,
+                        bestServer = best,
+                        servers = sortedMembers,
+                        isLanternGroup = isLanternGroup,
+                    )
+                }
+                .sortedWith(
+                    compareBy<ServerLocationGroup>(
+                        {
+                            when {
+                                it.bestServer.consecutiveFailures == 0 && it.bestServer.delayMs > 0 -> 0
+                                it.bestServer.consecutiveFailures == 0 -> 1
+                                else -> 2
+                            }
+                        },
+                        { if (it.bestServer.delayMs > 0) it.bestServer.delayMs else Int.MAX_VALUE },
+                        { it.country.lowercase(Locale.US) },
+                        { it.city.lowercase(Locale.US) },
+                    )
+                )
+        }
+
+        return buildGroups(lanternPart, true) + buildGroups(otherPart, false)
+    }
+
     /** Formats a human-readable location title from `GetAutoLocation()` JSON or plain text. */
     fun formatLocationText(raw: String?): String {
         val text = raw?.trim().orEmpty()
@@ -125,6 +182,12 @@ object LanternServers {
             city.isNotEmpty() -> "$flag$city"
             else -> extractString(text, "tag").orEmpty().trim()
         }
+    }
+
+    private fun serverRank(item: ServerConfigItem): Int = when {
+        item.consecutiveFailures == 0 && item.delayMs > 0 -> item.delayMs
+        item.consecutiveFailures == 0 -> 1_000_000
+        else -> 2_000_000 + item.consecutiveFailures
     }
 
     private fun isInternalTag(tag: String): Boolean {
@@ -250,6 +313,15 @@ object LanternServers {
         }
         if (end == valueStart) return null
         return json.substring(valueStart, end).toIntOrNull()
+    }
+
+    private fun extractBoolean(json: String, key: String): Boolean? {
+        val valueStart = findKeyValueStart(json, key) ?: return null
+        return when {
+            json.startsWith("true", startIndex = valueStart) -> true
+            json.startsWith("false", startIndex = valueStart) -> false
+            else -> null
+        }
     }
 
     /** Finds the first non-whitespace char after `"key":` at top level of a JSON object. */

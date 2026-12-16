@@ -1,13 +1,18 @@
 package io.aimobix.vpn
 
+import io.aimobix.vpn.data.AdBlockRepository
+import io.aimobix.vpn.engine.DnsConfigHelper
 import io.aimobix.vpn.engine.EngineStartGate
 import io.aimobix.vpn.engine.IranBypassProfile
+import io.aimobix.vpn.engine.IranianAppsDetector
 import io.aimobix.vpn.engine.LanternEngine
 import io.aimobix.vpn.engine.LanternServers
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.SpeedConfigProfile
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
+import io.aimobix.vpn.model.DnsConfig
+import io.aimobix.vpn.model.DnsMode
 import io.aimobix.vpn.model.ServerProbeStatus
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
@@ -265,5 +270,92 @@ class AimobixUnitTest {
         assertEquals("https://t.me/aimobix", AimobixLinks.TELEGRAM_URL)
         assertEquals("https://youtube.com/@aimobix", AimobixLinks.YOUTUBE_1_URL)
         assertEquals("https://youtube.com/@aimobixnet", AimobixLinks.YOUTUBE_2_URL)
+        assertTrue(lantern.supportsMethodSettings)
+    }
+
+    @Test
+    fun dnsConfigHelper_validatesSingleAndDualCustomEndpointsAndWirePackets() {
+        assertTrue(DnsConfigHelper.isValidDotHost("dns.quad9.net"))
+        assertTrue(DnsConfigHelper.isValidDotHost("tls://dns.adguard-dns.com:853"))
+        assertFalse(DnsConfigHelper.isValidDotHost("not a host"))
+
+        assertTrue(DnsConfigHelper.isValidDohUrl("https://1.1.1.1/dns-query"))
+        assertFalse(DnsConfigHelper.isValidDohUrl("http://1.1.1.1/dns-query"))
+
+        assertTrue(DnsConfigHelper.isValidIpv4("1.1.1.1"))
+        assertFalse(DnsConfigHelper.isValidIpv4("999.1.1.1"))
+
+        assertTrue(DnsConfigHelper.isValidIpv6("2606:4700:4700::1111"))
+        assertFalse(DnsConfigHelper.isValidIpv6("not-ipv6"))
+
+        // Single custom IPv4 DNS MUST be accepted without requiring Secondary.
+        val singleV4 = DnsConfig(
+            mode = DnsMode.IPV4,
+            presetId = DnsConfigHelper.CUSTOM_ID_IPV4,
+            customIpv4Primary = "9.9.9.9",
+            customIpv4Secondary = "",
+        )
+        val (m, eps) = DnsConfigHelper.activeEndpoints(singleV4)
+        assertEquals(DnsMode.IPV4, m)
+        assertEquals(listOf("9.9.9.9"), eps)
+
+        // Wire round-trip check
+        val query = DnsConfigHelper.buildQueryPacket("example.com", DnsConfigHelper.QTYPE_A)
+        assertEquals("example.com", DnsConfigHelper.extractQueryDomain(query))
+        val nx = DnsConfigHelper.buildSyntheticResponse(query, DnsConfigHelper.RCODE_NXDOMAIN)
+        val (rcode, ips) = DnsConfigHelper.parseResponseAddresses(nx)
+        assertEquals(DnsConfigHelper.RCODE_NXDOMAIN, rcode)
+        assertTrue(ips.isEmpty())
+    }
+
+    @Test
+    fun iranianAppsDetector_matchesPersianEnglishAndExcludesGlobalApps() {
+        assertTrue(IranianAppsDetector.isIranianApp("cab.snapp.passenger", "Snapp"))
+        assertTrue(IranianAppsDetector.isIranianApp("com.example.shop", "دیجی‌کالا"))
+        assertTrue(IranianAppsDetector.isIranianApp("ir.divar", "دیوار"))
+        assertTrue(IranianAppsDetector.isIranianApp("com.example.bank", "بانک ملت"))
+        assertFalse(IranianAppsDetector.isIranianApp("com.whatsapp", "WhatsApp"))
+        assertFalse(IranianAppsDetector.isIranianApp("org.telegram.messenger", "Telegram"))
+        assertFalse(IranianAppsDetector.isIranianApp("com.instagram.android", "Instagram"))
+    }
+
+    @Test
+    fun adBlockRepository_parsesMultipleFormatsAndRespectsAllowlist() {
+        assertEquals("ads.example.com", AdBlockRepository.parseBlocklistLine("0.0.0.0 ads.example.com"))
+        assertEquals("track.foo.bar", AdBlockRepository.parseBlocklistLine("127.0.0.1 track.foo.bar # comment"))
+        assertEquals("banner.net", AdBlockRepository.parseBlocklistLine("||banner.net^"))
+        assertEquals(null, AdBlockRepository.parseBlocklistLine("# pure comment"))
+        assertEquals(null, AdBlockRepository.parseBlocklistLine("0.0.0.0 localhost"))
+        assertTrue(AdBlockRepository.isAllowlisted("github.com"))
+        assertFalse(AdBlockRepository.isAllowlisted("doubleclick.net"))
+    }
+
+    @Test
+    fun speedConfigProfile_resolveAutoMtuRespectsCarrierAndIpv6Headroom() {
+        assertEquals(1420, SpeedConfigProfile.resolveAutoMtu(0, 1500, isCellular = false, hasIpv6 = false))
+        assertEquals(1380, SpeedConfigProfile.resolveAutoMtu(0, 0, isCellular = true, hasIpv6 = false))
+        assertEquals(1340, SpeedConfigProfile.resolveAutoMtu(1500, 1420, isCellular = true, hasIpv6 = true))
+        assertEquals(1280, SpeedConfigProfile.resolveAutoMtu(1200, 1280, isCellular = true, hasIpv6 = true))
+    }
+
+    @Test
+    fun lanternServers_groupsByLocationAndSeparatesNonLantern() {
+        val raw = """
+            [
+              {"tag":"de-fra-1","type":"samizdat","is_lantern":true,"location":{"country":"Germany","country_code":"DE","city":"Frankfurt"},"selection_history":{"last_success_delay_ms":210,"consecutive_failures":0}},
+              {"tag":"de-fra-2","type":"vless","is_lantern":true,"location":{"country":"Germany","country_code":"DE","city":"Frankfurt"},"selection_history":{"last_success_delay_ms":120,"consecutive_failures":0}},
+              {"tag":"custom-node","type":"shadowsocks","is_lantern":false,"location":{"country":"Netherlands","country_code":"NL","city":"Amsterdam"}}
+            ]
+        """.trimIndent()
+        val servers = LanternServers.parseServersJson(raw, selectedTag = "auto", isTesting = false)
+        assertEquals(3, servers.size)
+        val groups = LanternServers.groupByLocation(servers)
+        val lanternGroups = groups.filter { it.isLanternGroup }
+        val otherGroups = groups.filterNot { it.isLanternGroup }
+        assertEquals(1, lanternGroups.size)
+        assertEquals("de-fra-2", lanternGroups.first().bestServer.tag)
+        assertEquals(2, lanternGroups.first().servers.size)
+        assertEquals(1, otherGroups.size)
+        assertEquals("custom-node", otherGroups.first().bestServer.tag)
     }
 }

@@ -1,10 +1,17 @@
 package io.aimobix.vpn
 
 import android.app.Application
+import android.os.Build
+import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.EngineUpdateRepository
 import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
+import io.aimobix.vpn.engine.GlobalDnsResolver
+import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.service.AimobixVpnService
+import io.aimobix.vpn.service.AppLog
+import io.aimobix.vpn.service.ConnectTrace
+import io.aimobix.vpn.worker.AdBlockUpdateWorker
 import io.aimobix.vpn.worker.EngineUpdateWorker
 import java.io.File
 import java.io.PrintWriter
@@ -27,21 +34,28 @@ class AimobixApp : Application() {
     override fun onCreate() {
         super.onCreate()
         installLocalCrashRecorder()
+        val dataRoot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) dataDir else filesDir
+        ConnectTrace.attachStorage(filesDir, dataRoot)
+        AppLog.info(LogCategory.APP, "Aimobix starting (sdk=${Build.VERSION.SDK_INT})")
+
         preferencesStore = PreferencesStore(this)
         publicIpService = PublicIpService()
         engineUpdateRepository = EngineUpdateRepository(this, preferencesStore)
 
+        val current = preferencesStore.settings.value
+        AdBlockRepository.init(this, current.blockAds)
+        GlobalDnsResolver.updateConfig(current.dnsConfig)
+
         AimobixVpnService.ensureNotificationChannel(this)
 
-        if (preferencesStore.settings.value.dailyEngineSync) {
+        if (current.dailyEngineSync) {
             EngineUpdateWorker.schedule(this)
+        }
+        if (current.blockAds) {
+            AdBlockUpdateWorker.schedule(this)
         }
     }
 
-    /**
-     * Records the last uncaught JVM exception locally inside app-private storage (no network,
-     * no telemetry, no extra permission) so crashes on any device can be inspected in Settings.
-     */
     private fun installLocalCrashRecorder() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
@@ -51,6 +65,7 @@ class AimobixApp : Application() {
                 val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                 val body = "[$stamp] Thread=${thread.name}\n${sw.toString().take(3500)}"
                 crashLogFile(this).writeText(body)
+                AppLog.error(LogCategory.APP, "CRASH on ${thread.name}: ${throwable::class.java.simpleName}: ${throwable.message}")
             }
             previous?.uncaughtException(thread, throwable)
         }

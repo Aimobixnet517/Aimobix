@@ -1,6 +1,7 @@
 package io.aimobix.vpn.engine
 
 import android.content.Context
+import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
 
@@ -8,13 +9,14 @@ import io.aimobix.vpn.model.VpnMethodDescriptor
  * Pluggable contract for every VPN connection method registered in Aimobix.
  * Adding a future method (e.g. Xray, WireGuard, Hysteria, Psiphon) only requires
  * implementing this interface and registering it in [MethodRegistry].
+ * Global DNS, AdBlock, Split Tunnel app routing, and Auto MTU flow uniformly via [GlobalVpnPolicy].
  */
 interface VpnMethodEngine {
     val descriptor: VpnMethodDescriptor
     val isCoreBundled: Boolean
 
-    /** True when this method exposes selectable & testable configs/servers under the IP. */
     val supportsServerConfigs: Boolean get() = descriptor.supportsConfigs
+    val supportsMethodSettings: Boolean get() = descriptor.supportsMethodSettings
 
     /** Optional background pre-warm so tapping Connect is responsive. */
     suspend fun warmUp(context: Context) {}
@@ -22,14 +24,14 @@ interface VpnMethodEngine {
     suspend fun start(
         vpnService: android.net.VpnService,
         createBuilder: () -> android.net.VpnService.Builder,
-        smartRouting: Boolean,
+        policy: GlobalVpnPolicy,
     )
     suspend fun stop()
     suspend fun refreshConfig()
-    suspend fun setSmartRouting(enabled: Boolean) {}
+    suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean = false) {}
 
-    /** Optional server/config listing & live latency probing for methods with [supportsServerConfigs]. */
-    suspend fun refreshServerConfigs(): List<ServerConfigItem> = emptyList()
+    /** Server/config listing & manual refresh/update + live latency probing. */
+    suspend fun refreshServerConfigs(fetchRemote: Boolean = false): List<ServerConfigItem> = emptyList()
     suspend fun testServerConfigs() {}
     suspend fun selectServerConfig(tag: String) {}
     fun selectedServerTag(): String = LanternServers.AUTO_TAG

@@ -2,6 +2,7 @@ package io.aimobix.vpn.engine
 
 import android.content.Context
 import android.net.VpnService
+import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.ServerConfigItem
 
 /**
@@ -18,15 +19,15 @@ interface LanternBridge {
     suspend fun start(
         vpnService: VpnService,
         createBuilder: () -> VpnService.Builder,
-        smartRouting: Boolean,
+        policy: GlobalVpnPolicy,
         onStatus: (String) -> Unit,
         onLocation: (String) -> Unit,
     )
 
     suspend fun stop()
     suspend fun refreshConfig()
-    suspend fun setSmartRouting(enabled: Boolean) {}
-    suspend fun refreshServerConfigs(): List<ServerConfigItem> = emptyList()
+    suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean = false) {}
+    suspend fun refreshServerConfigs(fetchRemote: Boolean = false): List<ServerConfigItem> = emptyList()
     suspend fun testServerConfigs() {}
     suspend fun selectServerConfig(tag: String) {}
     fun selectedServerTag(): String = LanternServers.AUTO_TAG

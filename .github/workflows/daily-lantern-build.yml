@@ -76,7 +76,7 @@ jobs:
             echo "signed=true" >> "${GITHUB_OUTPUT}"
           else
             echo "signed=false" >> "${GITHUB_OUTPUT}"
-            echo "NOTE: Release keystore secrets are not configured yet; producing unsigned release APK artifact."
+            echo "NOTE: Release keystore secrets are not configured yet; producing unsigned release APKs."
           fi
 
       - name: Setup Gradle
@@ -84,24 +84,36 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Build single universal Aimobix v1.0.0 release APK
+      - name: Build lean per-ABI Aimobix release APKs
+        env:
+          AIMOBIX_VERSION_CODE: ${{ github.run_number }}
         run: gradle --no-daemon assembleRelease
 
-      - name: Prepare release assets & SHA-256 checksums
+      - name: Prepare per-ABI release assets & SHA-256 checksums
+        env:
+          AIMOBIX_VERSION_CODE: ${{ github.run_number }}
         run: |
           mkdir -p release-out
-          SRC_APK=$(ls -1 app/build/outputs/apk/release/*.apk | head -n 1)
-          cp "${SRC_APK}" release-out/Aimobix-v1.0.0-draft.apk
           cp engine/lantern-manifest.json release-out/
-          if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
-            APKSIGNER="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0/apksigner"
-            VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs release-out/Aimobix-v1.0.0-draft.apk)
-            V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
-            V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
-            CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
-            printf 'Aimobix-v1.0.0-draft.apk: %s | %s | %s\n' "${V2}" "${V3}" "${CERT_SHA}" > release-out/SIGNATURE_INFO.txt
-          fi
-          (cd release-out && sha256sum Aimobix-v1.0.0-draft.apk lantern-manifest.json > SHA256SUMS.txt)
+          APKSIGNER="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0/apksigner"
+          : > release-out/SIGNATURE_INFO.txt
+          for ABI in arm64-v8a armeabi-v7a; do
+            SRC_APK=$(ls -1 app/build/outputs/apk/release/*${ABI}*.apk | head -n 1 || true)
+            if [[ -z "${SRC_APK}" || ! -f "${SRC_APK}" ]]; then
+              echo "::error::Missing split APK for ${ABI}"
+              exit 1
+            fi
+            OUT_NAME="Aimobix-v1.0.0-draft-${ABI}.apk"
+            cp "${SRC_APK}" "release-out/${OUT_NAME}"
+            if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
+              VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs "release-out/${OUT_NAME}")
+              V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
+              V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
+              CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
+              printf '%s: %s | %s | %s\n' "${OUT_NAME}" "${V2}" "${V3}" "${CERT_SHA}" >> release-out/SIGNATURE_INFO.txt
+            fi
+          done
+          (cd release-out && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
           cat release-out/SHA256SUMS.txt
 
       - name: Commit updated engine manifest (if changed)
@@ -118,7 +130,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v1.0.0-draft"
-          NOTES="Aimobix v1.0.0 (Draft) — Daily Lantern engine sync (${{ steps.sync.outputs.upstream_tag }}, commit \`${{ steps.sync.outputs.upstream_commit }}\`). Signed: ${{ steps.signing.outputs.signed }}. Verify checksums with SHA256SUMS.txt."
+          NOTES="Aimobix v1.0.0 (Draft) — Daily Lantern engine sync (${{ steps.sync.outputs.upstream_tag }}, commit \`${{ steps.sync.outputs.upstream_commit }}\`). Lean per-ABI APKs (arm64-v8a & armeabi-v7a). Signed: ${{ steps.signing.outputs.signed }}. Verify with SHA256SUMS.txt."
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release edit "${TAG}" --draft --prerelease --title "Aimobix v1.0.0 (Draft)" --notes "${NOTES}"
             gh release upload "${TAG}" release-out/* --clobber

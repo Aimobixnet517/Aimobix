@@ -17,6 +17,14 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
+    <!-- Discover launchable user apps for Split Tunnel without QUERY_ALL_PACKAGES (Play Protect safe). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".AimobixApp"
         android:allowBackup="false"

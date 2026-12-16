@@ -1,6 +1,7 @@
 package io.aimobix.vpn.engine
 
 import android.net.VpnService
+import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.service.VpnStateBus
@@ -18,6 +19,7 @@ class LanternEngine(
         nameEn = "Lantern",
         engineTag = "Radiance",
         supportsConfigs = true,
+        supportsMethodSettings = true,
         isAvailable = true,
         isComingSoon = false,
     )
@@ -32,12 +34,12 @@ class LanternEngine(
     override suspend fun start(
         vpnService: VpnService,
         createBuilder: () -> VpnService.Builder,
-        smartRouting: Boolean,
+        policy: GlobalVpnPolicy,
     ) {
         bridge.start(
             vpnService = vpnService,
             createBuilder = createBuilder,
-            smartRouting = smartRouting,
+            policy = policy,
             onStatus = { detail -> VpnStateBus.updateDetail(detail) },
             onLocation = { location -> VpnStateBus.updateLocation(location) },
         )
@@ -51,12 +53,12 @@ class LanternEngine(
         bridge.refreshConfig()
     }
 
-    override suspend fun setSmartRouting(enabled: Boolean) {
-        bridge.setSmartRouting(enabled)
+    override suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean) {
+        bridge.applyPolicy(policy, restartIfNeeded)
     }
 
-    override suspend fun refreshServerConfigs(): List<ServerConfigItem> =
-        bridge.refreshServerConfigs()
+    override suspend fun refreshServerConfigs(fetchRemote: Boolean): List<ServerConfigItem> =
+        bridge.refreshServerConfigs(fetchRemote)
 
     override suspend fun testServerConfigs() {
         bridge.testServerConfigs()

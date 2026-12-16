@@ -1,5 +1,6 @@
 package io.aimobix.vpn.ui
 
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -25,22 +26,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.EngineUpdateRepository
 import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
+import io.aimobix.vpn.engine.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.model.AppScreen
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
+import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.service.AimobixVpnService
+import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
 import io.aimobix.vpn.ui.components.CircularBottomDock
 import io.aimobix.vpn.ui.components.LanternConfigsSheet
+import io.aimobix.vpn.ui.components.MethodSettingsSheet
 import io.aimobix.vpn.ui.components.MethodsRibbon
 import io.aimobix.vpn.ui.components.SplashOverlay
 import io.aimobix.vpn.ui.components.YouTubeChooserDialog
@@ -48,6 +56,7 @@ import io.aimobix.vpn.ui.screens.HomeScreen
 import io.aimobix.vpn.ui.screens.SettingsScreen
 import io.aimobix.vpn.ui.strings.AimobixLinks
 import io.aimobix.vpn.ui.strings.copyFor
+import io.aimobix.vpn.worker.AdBlockUpdateWorker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -79,6 +88,7 @@ fun AimobixRoot(
     var currentScreen by remember { mutableStateOf(AppScreen.HOME) }
     var methodsOpen by remember { mutableStateOf(false) }
     var configsOpen by remember { mutableStateOf(false) }
+    var methodSettingsOpen by remember { mutableStateOf(false) }
     var youtubeChooserOpen by remember { mutableStateOf(false) }
 
     val initialIp = remember { preferencesStore.getLastIp() }
@@ -99,6 +109,7 @@ fun AimobixRoot(
             val fresh = publicIpService.fetchCurrentIp()
             ipInfo = if (fresh.ip.isNotBlank()) {
                 preferencesStore.saveLastIp(fresh.ip, fresh.countryCode, fresh.countryName, fresh.city)
+                AppLog.info(LogCategory.NET, "Public IP updated -> ${fresh.ip} (${fresh.countryCode})")
                 fresh
             } else {
                 ipInfo.copy(isRefreshing = false, errorMessage = fresh.errorMessage)
@@ -121,91 +132,132 @@ fun AimobixRoot(
     }
 
     val isConnected = vpnState.phase == ConnectionPhase.CONNECTED
+    val anyOverlayOpen = methodsOpen || configsOpen || methodSettingsOpen || youtubeChooserOpen
+    val backdropBlurModifier = if (anyOverlayOpen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(18.dp)
+    } else {
+        Modifier
+    }
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
         Box(modifier = Modifier.fillMaxSize()) {
-            AmbientGlassBackdrop(isConnected = isConnected)
-
-            AnimatedContent(
-                targetState = currentScreen,
-                transitionSpec = {
-                    val forward = targetState == AppScreen.SETTINGS
-                    val dir = if (forward) 1 else -1
-                    (fadeIn(tween(260)) +
-                        scaleIn(initialScale = 0.96f, animationSpec = tween(260)) +
-                        slideInHorizontally(
-                            initialOffsetX = { it / 7 * dir },
-                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
-                        )) togetherWith (
-                        fadeOut(tween(170)) +
-                            slideOutHorizontally(
-                                targetOffsetX = { -it / 7 * dir },
-                                animationSpec = tween(200),
-                            )
-                        )
-                },
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding(),
-                label = "screenSwitch",
-            ) { screen ->
-                when (screen) {
-                    AppScreen.HOME -> HomeScreen(
-                        vpnState = vpnState,
-                        ipInfo = ipInfo,
-                        activeMethod = activeMethod,
-                        configCount = serverConfigs.size,
-                        isTestingConfigs = isTestingConfigs,
-                        language = settings.language,
-                        copy = copy,
-                        onConnectToggle = {
-                            when (vpnState.phase) {
-                                ConnectionPhase.CONNECTED -> onRequestDisconnect()
-                                ConnectionPhase.CONNECTING -> {
-                                    val elapsed = System.currentTimeMillis() - VpnStateBus.lastConnectAttemptMs
-                                    if (elapsed >= 1_500L) {
-                                        onRequestDisconnect()
-                                    } else {
-                                        ConnectTrace.record("Ignored rapid double-tap (${elapsed}ms)")
+                    .then(backdropBlurModifier),
+            ) {
+                AmbientGlassBackdrop(isConnected = isConnected)
+
+                AnimatedContent(
+                    targetState = currentScreen,
+                    transitionSpec = {
+                        val forward = targetState == AppScreen.SETTINGS
+                        val dir = if (forward) 1 else -1
+                        (fadeIn(tween(240)) +
+                            scaleIn(initialScale = 0.96f, animationSpec = tween(240)) +
+                            slideInHorizontally(
+                                initialOffsetX = { it / 7 * dir },
+                                animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+                            )) togetherWith (
+                            fadeOut(tween(160)) +
+                                slideOutHorizontally(
+                                    targetOffsetX = { -it / 7 * dir },
+                                    animationSpec = tween(190),
+                                )
+                            )
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding(),
+                    label = "screenSwitch",
+                ) { screen ->
+                    when (screen) {
+                        AppScreen.HOME -> HomeScreen(
+                            vpnState = vpnState,
+                            ipInfo = ipInfo,
+                            activeMethod = activeMethod,
+                            configCount = serverConfigs.size,
+                            isTestingConfigs = isTestingConfigs,
+                            language = settings.language,
+                            copy = copy,
+                            onConnectToggle = {
+                                when (vpnState.phase) {
+                                    ConnectionPhase.CONNECTED -> onRequestDisconnect()
+                                    ConnectionPhase.CONNECTING -> {
+                                        val elapsed = System.currentTimeMillis() - VpnStateBus.lastConnectAttemptMs
+                                        if (elapsed >= 1_500L) {
+                                            onRequestDisconnect()
+                                        } else {
+                                            ConnectTrace.record("Ignored rapid double-tap (${elapsed}ms)")
+                                        }
+                                    }
+                                    ConnectionPhase.DISCONNECTING -> {
+                                        ConnectTrace.record("Disconnect already in progress")
+                                    }
+                                    else -> {
+                                        onRequestConnect(settings.selectedMethodId, settings.smartRouting)
                                     }
                                 }
-                                ConnectionPhase.DISCONNECTING -> {
-                                    ConnectTrace.record("Disconnect already in progress")
-                                }
-                                else -> {
-                                    onRequestConnect(settings.selectedMethodId, settings.smartRouting)
-                                }
-                            }
-                        },
-                        onForceStop = onRequestDisconnect,
-                        onRefreshIp = { refreshIpNow() },
-                        onOpenConfigs = {
-                            methodsOpen = false
-                            configsOpen = true
-                            AimobixVpnService.refreshServers(context, settings.selectedMethodId)
-                            AimobixVpnService.testServers(context, settings.selectedMethodId)
-                        },
-                        onGitHubClick = { onOpenExternalUrl(AimobixLinks.GITHUB_URL) },
-                        onTelegramClick = { onOpenExternalUrl(AimobixLinks.TELEGRAM_URL) },
-                        onYouTubeClick = { youtubeChooserOpen = true },
-                    )
+                            },
+                            onForceStop = onRequestDisconnect,
+                            onRefreshIp = { refreshIpNow() },
+                            onOpenConfigs = {
+                                // Strictly NO auto-refresh / auto-test on open!
+                                // Only read cached servers currently in Lantern; user taps Update manually.
+                                methodsOpen = false
+                                methodSettingsOpen = false
+                                configsOpen = true
+                                AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = false)
+                            },
+                            onOpenMethodSettings = {
+                                methodsOpen = false
+                                configsOpen = false
+                                methodSettingsOpen = true
+                            },
+                            onGitHubClick = { onOpenExternalUrl(AimobixLinks.GITHUB_URL) },
+                            onTelegramClick = { onOpenExternalUrl(AimobixLinks.TELEGRAM_URL) },
+                            onYouTubeClick = { youtubeChooserOpen = true },
+                        )
 
-                    AppScreen.SETTINGS -> SettingsScreen(
-                        settings = settings,
-                        copy = copy,
-                        onToggleSmartRouting = { enabled ->
-                            preferencesStore.setSmartRouting(enabled)
-                            if (vpnState.phase == ConnectionPhase.CONNECTED) {
-                                AimobixVpnService.setSmartRouting(context, enabled)
-                            }
-                        },
-                        onToggleAutoRefreshIp = { preferencesStore.setAutoRefreshIp(it) },
-                        onChangeLanguage = { preferencesStore.setLanguage(it) },
-                    )
+                        AppScreen.SETTINGS -> SettingsScreen(
+                            settings = settings,
+                            copy = copy,
+                            onToggleAutoRefreshIp = { preferencesStore.setAutoRefreshIp(it) },
+                            onChangeLanguage = { preferencesStore.setLanguage(it) },
+                            onToggleBlockAds = { enabled ->
+                                preferencesStore.setBlockAds(enabled)
+                                AdBlockRepository.setEnabled(enabled)
+                                if (enabled) {
+                                    AdBlockUpdateWorker.schedule(context)
+                                    scope.launch { AdBlockRepository.updateLists(context, "toggle-on") }
+                                } else {
+                                    AdBlockUpdateWorker.cancel(context)
+                                }
+                                if (isConnected) {
+                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = false)
+                                }
+                            },
+                            onManualUpdateAdBlock = {
+                                scope.launch {
+                                    AdBlockRepository.updateLists(context, "manual")
+                                    if (isConnected) {
+                                        AimobixVpnService.applyPolicy(context, restartIfNeeded = false)
+                                    }
+                                }
+                            },
+                            onUpdateDnsConfig = { newDns ->
+                                preferencesStore.setDnsConfig(newDns)
+                                GlobalDnsResolver.updateConfig(newDns)
+                                if (isConnected) {
+                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                                }
+                            },
+                        )
+                    }
                 }
             }
 
-            // Liquid-glass Lantern configs sheet (opens from Configs tab under IP, live testing!)
+            // High-opacity Lantern configs sheet (manual Update only!)
             LanternConfigsSheet(
                 visible = configsOpen,
                 configs = serverConfigs,
@@ -214,17 +266,47 @@ fun AimobixRoot(
                 copy = copy,
                 onSelectConfig = { tag ->
                     AimobixVpnService.selectServer(context, settings.selectedMethodId, tag)
-                    if (vpnState.phase == ConnectionPhase.CONNECTED && settings.autoRefreshIp) {
+                    if (isConnected && settings.autoRefreshIp) {
                         refreshIpNow(settleDelayMs = 850L)
                     }
                 },
-                onRetest = {
-                    AimobixVpnService.testServers(context, settings.selectedMethodId)
+                onManualUpdate = {
+                    AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = true)
                 },
                 onDismiss = { configsOpen = false },
             )
 
-            // Liquid-glass method selector sheet (strictly single-language method name only!)
+            // Dedicated Method Settings sheet (Smart Routing + Split Tunnel / Iranian app detector)
+            MethodSettingsSheet(
+                visible = methodSettingsOpen,
+                activeMethod = activeMethod,
+                language = settings.language,
+                smartRouting = settings.smartRouting,
+                appRoutingMode = settings.appRoutingMode,
+                excludedPackages = settings.excludedPackages,
+                copy = copy,
+                onToggleSmartRouting = { enabled ->
+                    preferencesStore.setSmartRouting(enabled)
+                    if (isConnected) {
+                        AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                    }
+                },
+                onChangeAppRoutingMode = { mode ->
+                    preferencesStore.setAppRoutingMode(mode)
+                    if (isConnected) {
+                        AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                    }
+                },
+                onUpdateExcludedPackages = { pkgs ->
+                    preferencesStore.setExcludedPackages(pkgs)
+                    if (isConnected) {
+                        AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                    }
+                },
+                onDismiss = { methodSettingsOpen = false },
+            )
+
+            // Method selector sheet (strictly single-language method name only!)
             MethodsRibbon(
                 visible = methodsOpen,
                 methods = MethodRegistry.methods,
@@ -240,7 +322,6 @@ fun AimobixRoot(
                 onDismiss = { methodsOpen = false },
             )
 
-            // Liquid-glass floating bottom dock
             CircularBottomDock(
                 currentScreen = currentScreen,
                 methodsOpen = methodsOpen,
@@ -248,19 +329,23 @@ fun AimobixRoot(
                 onHomeClick = {
                     methodsOpen = false
                     configsOpen = false
+                    methodSettingsOpen = false
                     currentScreen = AppScreen.HOME
                 },
                 onCenterAClick = {
                     configsOpen = false
+                    methodSettingsOpen = false
                     methodsOpen = !methodsOpen
                 },
                 onSettingsClick = {
                     methodsOpen = false
                     configsOpen = false
+                    methodSettingsOpen = false
                     currentScreen = AppScreen.SETTINGS
                 },
                 onSwipeUpPopup = {
                     configsOpen = false
+                    methodSettingsOpen = false
                     methodsOpen = true
                 },
                 modifier = Modifier
@@ -268,7 +353,6 @@ fun AimobixRoot(
                     .navigationBarsPadding(),
             )
 
-            // Liquid-glass YouTube channel chooser modal
             YouTubeChooserDialog(
                 visible = youtubeChooserOpen,
                 copy = copy,
@@ -281,7 +365,6 @@ fun AimobixRoot(
 
             if (showSplash) {
                 SplashOverlay(
-                    draftBadge = copy.draftBadge,
                     onFinished = {
                         showSplash = false
                         onSplashFinished()

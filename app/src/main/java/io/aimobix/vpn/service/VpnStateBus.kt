@@ -34,7 +34,6 @@ object VpnStateBus {
     private val _selectedConfigTag = MutableStateFlow(LanternServers.AUTO_TAG)
     val selectedConfigTag: StateFlow<String> = _selectedConfigTag.asStateFlow()
 
-    /** Timestamp of the most recent user-initiated connect transition (guards accidental rapid self-cancel). */
     @Volatile
     var lastConnectAttemptMs: Long = 0L
         private set
@@ -85,6 +84,7 @@ object VpnStateBus {
                 serverLocation = "",
                 statusDetail = "",
                 errorMessage = null,
+                lastPingMs = 0L,
             )
         }
         _ipRefreshSignal.update { it + 1L }
@@ -97,6 +97,7 @@ object VpnStateBus {
                 connectedAtEpochMs = null,
                 statusDetail = "",
                 errorMessage = message,
+                lastPingMs = 0L,
             )
         }
     }
@@ -107,6 +108,14 @@ object VpnStateBus {
 
     fun updateLocation(location: String) {
         _state.update { it.copy(serverLocation = location) }
+    }
+
+    fun updateAutoMtu(mtu: Int) {
+        _state.update { it.copy(lastAutoMtu = mtu) }
+    }
+
+    fun updatePingMs(pingMs: Long) {
+        _state.update { it.copy(lastPingMs = pingMs) }
     }
 
     fun updateServerConfigs(configs: List<ServerConfigItem>, selectedTag: String? = null) {

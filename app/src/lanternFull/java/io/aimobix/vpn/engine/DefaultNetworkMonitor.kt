@@ -11,6 +11,8 @@ import android.os.Handler
 import android.os.Looper
 import android.system.Os
 import android.util.Log
+import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.service.AppLog
 import lantern.io.libbox.InterfaceUpdateListener
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -20,23 +22,28 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Physical-first network monitor aligned with official `getlantern/lantern` AND hardened
- * for real-world cellular voice-call handovers (LTE <-> 3G/2G/suspended <-> LTE) and Wi-Fi swaps:
+ * for real-world cellular voice-call handovers (LTE <-> 3G/2G/suspended <-> LTE), weak signal,
+ * blocked-status transitions, and Wi-Fi swaps:
  *
  *  - Uses `registerBestMatchingNetworkCallback` (API 31+) or `requestNetwork` (API 28-30) with
- *    `NET_CAPABILITY_INTERNET + NOT_RESTRICTED + NOT_VPN` so background/IMS/secondary networks
- *    cannot hijack the tunnel or trigger constant reconnect storms.
- *  - Deduplicates `(interfaceName, interfaceIndex)` before calling `updateDefaultInterface(...)`
- *    so noisy `onCapabilitiesChanged` signal-strength ticks NEVER churn sing-box sockets.
- *  - Watches `onLinkPropertiesChanged` and API 28+ `NET_CAPABILITY_NOT_SUSPENDED` transitions
- *    (which Android fires during phone calls on cellular!) and triggers `onRecoveryNeeded` so
- *    Radiance cleanly resets stale pre-call sockets instead of hanging dead.
- *  - Uses monotonic generation stamps so rapid handovers never publish a stale interface.
+ *    `NET_CAPABILITY_INTERNET + NOT_RESTRICTED + NOT_VPN`.
+ *  - Deduplicates `(interfaceName, interfaceIndex)` before calling `updateDefaultInterface(...)`.
+ *  - Watches `onLinkPropertiesChanged`, `onBlockedStatusChanged`, and API 28+
+ *    `NET_CAPABILITY_NOT_SUSPENDED` transitions (fired during incoming phone calls on cellular!).
+ *  - Reports live physical link MTU + cellular/IPv6 flags for truly automatic MTU calculation.
  */
 object DefaultNetworkMonitor {
 
     private const val TAG = "DefaultNetworkMonitor"
     private const val RETRY_COUNT = 10
     private const val RETRY_DELAY_MS = 100L
+
+    data class PhysicalLinkProfile(
+        val interfaceName: String,
+        val mtu: Int,
+        val isCellular: Boolean,
+        val hasGlobalIpv6: Boolean,
+    )
 
     private data class ResolvedInterface(val name: String, val index: Int)
 
@@ -63,6 +70,9 @@ object DefaultNetworkMonitor {
 
     @Volatile
     private var lastSuspended: Boolean = false
+
+    @Volatile
+    private var lastBlocked: Boolean = false
 
     @Volatile
     private var lastLinkFingerprint: String = ""
@@ -110,6 +120,7 @@ object DefaultNetworkMonitor {
             runCatching { linkFingerprint(cm.getLinkProperties(it)) }.getOrDefault("")
         }.orEmpty()
         lastSuspended = physical?.let { isSuspended(cm, it) } ?: false
+        lastBlocked = false
         runCatching { onUnderlyingChanged?.invoke(defaultNetwork) }
 
         if (networkCallback != null) {
@@ -130,8 +141,6 @@ object DefaultNetworkMonitor {
                 val cameBackFromOffline = wasOffline
                 val switchedNetwork = previous != null && previous != network
 
-                // On API < 28 fallback callback, don't let an unvalidated secondary link clobber
-                // an already-validated primary network.
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P &&
                     previous != null && previous != network &&
                     isValidatedPhysical(cm, previous) && !isValidatedPhysical(cm, network)
@@ -147,6 +156,10 @@ object DefaultNetworkMonitor {
                 val fpChanged = fp.isNotEmpty() && lastLinkFingerprint.isNotEmpty() && fp != lastLinkFingerprint
                 if (fp.isNotEmpty()) lastLinkFingerprint = fp
 
+                AppLog.info(
+                    LogCategory.NET,
+                    "onAvailable net=$network (restored=$cameBackFromOffline switched=$switchedNetwork fpChanged=$fpChanged)"
+                )
                 runCatching { onUnderlyingChanged?.invoke(network) }
                 publishInterfaceUpdate(network, force = false)
 
@@ -171,18 +184,36 @@ object DefaultNetworkMonitor {
 
                 if (current == null || current == network) {
                     val resumedFromSuspension = lastSuspended && !suspendedNow
+                    if (suspendedNow && !lastSuspended) {
+                        AppLog.warn(LogCategory.CALL, "Cellular network suspended (possible incoming call/handover)")
+                    } else if (resumedFromSuspension) {
+                        AppLog.info(LogCategory.CALL, "Cellular network resumed after call/suspension")
+                    }
                     lastSuspended = suspendedNow
                     seedNetwork = null
                     callbackNetwork = network
                     wasOffline = false
 
-                    // Never spam updateDefaultInterface on signal-bar / bandwidth ticks;
-                    // publishInterfaceUpdate deduplicates (interfaceName, interfaceIndex).
                     publishInterfaceUpdate(network, force = false)
 
                     if (recoveryArmed && resumedFromSuspension) {
                         runCatching { onUnderlyingChanged?.invoke(network) }
                         runCatching { onRecoveryNeeded?.invoke("cellular resumed after call/suspension") }
+                    }
+                }
+            }
+
+            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+                val current = callbackNetwork ?: seedNetwork
+                if (current != null && current != network) return
+                val wasBlocked = lastBlocked
+                lastBlocked = blocked
+                if (blocked && !wasBlocked) {
+                    AppLog.warn(LogCategory.NET, "Underlying network blocked status=true")
+                } else if (!blocked && wasBlocked) {
+                    AppLog.info(LogCategory.NET, "Underlying network unblocked; recovering")
+                    if (recoveryArmed) {
+                        runCatching { onRecoveryNeeded?.invoke("network unblocked") }
                     }
                 }
             }
@@ -200,6 +231,7 @@ object DefaultNetworkMonitor {
                 lastLinkFingerprint = fp
                 seedNetwork = null
                 callbackNetwork = network
+                AppLog.info(LogCategory.NET, "Link properties changed: ${linkProperties.interfaceName} mtu=${linkProperties.mtu}")
                 runCatching { onUnderlyingChanged?.invoke(network) }
                 publishInterfaceUpdate(network, force = false)
 
@@ -218,6 +250,7 @@ object DefaultNetworkMonitor {
                     lastLinkFingerprint = replacement?.let {
                         runCatching { linkFingerprint(cm.getLinkProperties(it)) }.getOrDefault("")
                     }.orEmpty()
+                    AppLog.warn(LogCategory.NET, "onLost net=$network -> replacement=${replacement != null}")
                     runCatching { onUnderlyingChanged?.invoke(replacement) }
                     publishInterfaceUpdate(replacement, force = false)
                     if (recoveryArmed && replacement != null) {
@@ -260,6 +293,32 @@ object DefaultNetworkMonitor {
     fun physicalNetwork(): Network? {
         val cm = connectivityManager ?: return defaultNetwork
         return defaultNetwork?.takeIf { isPhysicalInternet(cm, it) } ?: findPhysicalNetwork(cm)
+    }
+
+    /** Returns live physical link metadata used by Auto MTU calculation. */
+    fun inspectPhysicalLink(context: Context): PhysicalLinkProfile {
+        val cm = connectivityManager
+            ?: context.applicationContext.getSystemService(ConnectivityManager::class.java)
+            ?: return PhysicalLinkProfile("", 0, false, false)
+        val net = physicalNetwork() ?: return PhysicalLinkProfile("", 0, false, false)
+        val lp = runCatching { cm.getLinkProperties(net) }.getOrNull()
+        val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull()
+        val ifName = lp?.interfaceName.orEmpty()
+        val niMtu = if (ifName.isNotEmpty()) {
+            runCatching { NetworkInterface.getByName(ifName)?.mtu ?: 0 }.getOrDefault(0)
+        } else 0
+        val linkMtu = when {
+            lp != null && lp.mtu > 0 -> lp.mtu
+            niMtu > 0 -> niMtu
+            else -> 0
+        }
+        val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true
+        val hasGlobalIpv6 = lp?.linkAddresses?.any { la ->
+            val a = la.address
+            a is Inet6Address && !a.isLinkLocalAddress && !a.isLoopbackAddress && !a.isSiteLocalAddress
+        } ?: false
+        return PhysicalLinkProfile(ifName, linkMtu, isCellular, hasGlobalIpv6)
     }
 
     fun physicalDnsServers(context: Context): List<String> {
@@ -318,6 +377,7 @@ object DefaultNetworkMonitor {
         seedNetwork = null
         wasOffline = false
         lastSuspended = false
+        lastBlocked = false
         lastLinkFingerprint = ""
     }
 
@@ -357,7 +417,6 @@ object DefaultNetworkMonitor {
 
         @Suppress("DEPRECATION")
         val all = cm.allNetworks
-        // Prefer validated, non-suspended Wi-Fi/Ethernet/cellular first, then unvalidated physical links.
         all.firstOrNull { net ->
             isValidatedPhysical(cm, net) &&
                 cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
@@ -404,8 +463,6 @@ object DefaultNetworkMonitor {
             if (resolved != null) {
                 sub.reportedNetwork = network
                 boundInterfaceSummary = "${resolved.name}#${resolved.index}"
-                // CRITICAL: Skip duplicate JNI updates when the interface did NOT actually change.
-                // Prevents signal-strength / capability ticks from tearing down active sing-box sockets!
                 if (!force &&
                     sub.lastInterfaceName == resolved.name &&
                     sub.lastInterfaceIndex == resolved.index
@@ -415,6 +472,7 @@ object DefaultNetworkMonitor {
                 sub.lastInterfaceName = resolved.name
                 sub.lastInterfaceIndex = resolved.index
                 Log.i(TAG, "Bound default interface: ${resolved.name} (idx=${resolved.index})")
+                AppLog.info(LogCategory.NET, "Bound interface -> ${resolved.name}#${resolved.index}")
                 runCatching { sub.listener.updateDefaultInterface(resolved.name, resolved.index, false, false) }
             } else if (network != sub.reportedNetwork) {
                 if (!force && sub.lastInterfaceName == "" && sub.lastInterfaceIndex == -1) return@execute

@@ -50,6 +50,7 @@ data class ServerConfigItem(
     val isSelected: Boolean = false,
     val isAuto: Boolean = false,
     val isTesting: Boolean = false,
+    val isLantern: Boolean = true,
 ) {
     val status: ServerProbeStatus
         get() = when {
@@ -62,6 +63,24 @@ data class ServerConfigItem(
         }
 }
 
+/**
+ * Grouped location representation matching official Lantern (`available_servers.dart`):
+ * one clean row per city/country backed by all underlying endpoints so nothing is dropped.
+ */
+data class ServerLocationGroup(
+    val key: String,
+    val country: String,
+    val countryCode: String,
+    val city: String,
+    val bestServer: ServerConfigItem,
+    val servers: List<ServerConfigItem>,
+    val isLanternGroup: Boolean = true,
+) {
+    val isSelected: Boolean get() = servers.any { it.isSelected }
+    val status: ServerProbeStatus get() = bestServer.status
+    val bestDelayMs: Int get() = bestServer.delayMs
+}
+
 data class VpnRuntimeState(
     val phase: ConnectionPhase = ConnectionPhase.DISCONNECTED,
     val activeMethodId: String = "lantern",
@@ -71,6 +90,8 @@ data class VpnRuntimeState(
     val errorMessage: String? = null,
     val coreBundled: Boolean = false,
     val supportsServerConfigs: Boolean = true,
+    val lastAutoMtu: Int = 0,
+    val lastPingMs: Long = 0L,
 ) {
     val isActiveOrTransitioning: Boolean
         get() = phase == ConnectionPhase.CONNECTING ||
@@ -84,6 +105,7 @@ data class VpnMethodDescriptor(
     val nameEn: String,
     val engineTag: String,
     val supportsConfigs: Boolean = false,
+    val supportsMethodSettings: Boolean = true,
     val isAvailable: Boolean = true,
     val isComingSoon: Boolean = false,
 ) {
@@ -119,10 +141,132 @@ data class EngineManifest(
     val lastCheckError: String? = null,
 )
 
+enum class AppRoutingMode(val key: String) {
+    ALL_APPS("all"),
+    EXCLUDE_SELECTED("exclude"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): AppRoutingMode =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: EXCLUDE_SELECTED
+    }
+}
+
+data class InstalledAppInfo(
+    val packageName: String,
+    val label: String,
+    val isIranian: Boolean,
+)
+
+enum class DnsMode(val key: String) {
+    AUTO("auto"),
+    DOT("dot"),
+    DOH("doh"),
+    IPV4("ipv4"),
+    IPV6("ipv6"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): DnsMode =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: AUTO
+    }
+}
+
+data class DnsPreset(
+    val id: String,
+    val mode: DnsMode,
+    val labelEn: String,
+    val labelFa: String,
+    val primary: String,
+    val secondary: String = "",
+)
+
+data class DnsConfig(
+    val mode: DnsMode = DnsMode.AUTO,
+    val presetId: String = "auto",
+    val customDot: String = "",
+    val customDoh: String = "",
+    val customIpv4Primary: String = "",
+    val customIpv4Secondary: String = "",
+    val customIpv6Primary: String = "",
+    val customIpv6Secondary: String = "",
+)
+
+data class DnsTestResult(
+    val targetId: String,
+    val isTesting: Boolean = false,
+    val ok: Boolean = false,
+    val latencyMs: Long = 0L,
+    val resolvedIp: String = "",
+    val error: String? = null,
+)
+
+data class AdBlockStatus(
+    val enabled: Boolean = false,
+    val isUpdating: Boolean = false,
+    val totalDomains: Int = 0,
+    val activeSources: Int = 0,
+    val totalSources: Int = 5,
+    val blockedHits: Long = 0L,
+    val lastUpdatedEpochMs: Long = 0L,
+    val lastError: String? = null,
+    val isBaselineOnly: Boolean = true,
+)
+
+/**
+ * Shared global policy injected into Lantern AND every future VPN method so AdBlock, DNS,
+ * Split Tunnel app routing, and Auto MTU work uniformly with zero per-method drift.
+ */
+data class GlobalVpnPolicy(
+    val smartRouting: Boolean = true,
+    val appRoutingMode: AppRoutingMode = AppRoutingMode.EXCLUDE_SELECTED,
+    val excludedPackages: Set<String> = emptySet(),
+    val blockAds: Boolean = false,
+    val dnsConfig: DnsConfig = DnsConfig(),
+)
+
+enum class LogLevel {
+    INFO,
+    WARN,
+    ERROR,
+}
+
+enum class LogCategory(val tag: String) {
+    APP("APP"),
+    VPN("VPN"),
+    NET("NET"),
+    CALL("CALL"),
+    SPEED("SPEED"),
+    SERVER("SRV"),
+    DNS("DNS"),
+    ADBLOCK("ADS"),
+    MTU("MTU"),
+    CORE("CORE"),
+}
+
+data class LogEntry(
+    val timestampMs: Long,
+    val level: LogLevel,
+    val category: LogCategory,
+    val message: String,
+)
+
 data class AppSettings(
     val language: AppLanguage = AppLanguage.FA,
     val smartRouting: Boolean = true,
+    val appRoutingMode: AppRoutingMode = AppRoutingMode.EXCLUDE_SELECTED,
+    val excludedPackages: Set<String> = emptySet(),
+    val blockAds: Boolean = false,
+    val dnsConfig: DnsConfig = DnsConfig(),
     val autoRefreshIp: Boolean = true,
     val dailyEngineSync: Boolean = true,
     val selectedMethodId: String = "lantern",
-)
+) {
+    fun toPolicy(): GlobalVpnPolicy = GlobalVpnPolicy(
+        smartRouting = smartRouting,
+        appRoutingMode = appRoutingMode,
+        excludedPackages = excludedPackages,
+        blockAds = blockAds,
+        dnsConfig = dnsConfig,
+    )
+}

@@ -8,12 +8,9 @@ plugins {
 }
 
 // Automatically wire the real Lantern native engine when app/libs/liblantern.aar is present.
-// Built automatically by GitHub Actions or via ./scripts/build-lantern-aar.sh.
 val lanternAarFile = file("libs/liblantern.aar")
 val hasLanternAar = lanternAarFile.exists()
 
-// Derive the bundled Lantern engine version from engine/lantern-manifest.json so Radiance
-// reports the real upstream engine version (never Aimobix's 1.0.0-draft app tag, which /config-new rejects with HTTP 400).
 val lanternManifestText = rootProject.file("engine/lantern-manifest.json")
     .takeIf { it.exists() }
     ?.readText(Charsets.UTF_8)
@@ -55,10 +52,8 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // Dedicated, permanent applicationId (never com.example.*) for Play Protect reputation stability.
         applicationId = "io.aimobix.vpn"
         minSdk = 24
-        // API 36 keeps targetSdk within 1 level of Android 17 (API 37), avoiding Play Protect outdated-SDK warnings.
         targetSdk = 36
         versionCode = aimobixVersionCode
         versionName = "1.0.0-draft"
@@ -80,15 +75,20 @@ android {
             "RELEASES_URL",
             "\"https://github.com/Aimobixnet517/Aimobix/releases\""
         )
+    }
 
-        ndk {
-            // Single universal APK covering modern 64-bit and older 32-bit Android phones.
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    // Lean per-ABI split APKs (no bloated Universal APK bundling both arm64 + armv7 libgojni.so).
+    // Each user downloads only their CPU ABI (~30 MB instead of ~61 MB).
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
 
     androidResources {
-        // Strip unused translations from AndroidX/Material/Compose to keep APK lean.
         localeFilters += listOf("en", "fa")
     }
 
@@ -121,7 +121,6 @@ android {
             versionNameSuffix = "-dev"
         }
         release {
-            // Keep R8 enabled with conservative rules for clean size & no suspicious debuggable flag.
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
@@ -129,7 +128,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Never silently sign release APKs with debug.keystore (a known Play Protect false-positive trigger).
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -152,8 +150,6 @@ android {
 
     packaging {
         jniLibs {
-            // Compress libgojni.so inside the APK (same production choice as getlantern/lantern)
-            // to dramatically reduce APK download size while keeping 16 KB ELF LOAD alignment.
             useLegacyPackaging = true
             excludes += listOf("**/x86/**", "**/x86_64/**", "**/mips/**", "**/mips64/**")
         }
@@ -167,8 +163,21 @@ android {
         }
     }
 
-    // Also copy engine manifest as a bundled baseline asset so the app shows real metadata offline.
     sourceSets.getByName("main").assets.srcDir(rootProject.file("engine"))
+}
+
+// Assign distinct monotonic versionCodes per ABI split so arm64-v8a & armeabi-v7a coexist cleanly.
+val abiVersionOffsets = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2)
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abi = output.filters
+                .find { it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI }
+                ?.identifier
+            val offset = abiVersionOffsets[abi] ?: 0
+            output.versionCode.set(aimobixVersionCode * 10 + offset)
+        }
+    }
 }
 
 dependencies {

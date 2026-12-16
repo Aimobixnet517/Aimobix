@@ -64,7 +64,7 @@ fun YouTubeChooserDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.62f))
+                .background(Color.Black.copy(alpha = 0.72f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -86,14 +86,14 @@ fun YouTubeChooserDialog(
                         .fillMaxWidth()
                         .glassSurface(
                             shape = RoundedCornerShape(30.dp),
-                            topAlpha = 0.20f,
-                            bottomAlpha = 0.08f,
-                            borderTopAlpha = 0.46f,
+                            topAlpha = 0.14f,
+                            bottomAlpha = 0.05f,
+                            borderTopAlpha = 0.44f,
                             borderBottomAlpha = 0.14f,
                             accentTint = Color(0xFFFF4D61),
                             borderWidth = 1.1.dp,
-                            tintColor = Color(0xFF14111A),
-                            tintAlpha = 0.84f,
+                            tintColor = Color(0xFF131018),
+                            tintAlpha = 0.94f,
                         )
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },

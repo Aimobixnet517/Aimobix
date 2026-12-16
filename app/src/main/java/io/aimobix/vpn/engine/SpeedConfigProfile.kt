@@ -3,18 +3,21 @@ package io.aimobix.vpn.engine
 /**
  * Pure policy & tuning constants for Aimobix's Lantern tunnel engine.
  * Distilled from real-world Android TUN + Go/sing-box proxy behavior:
- *  - Userspace-terminated TUN never puts raw inner IP frames onto the carrier wire,
- *    so a full 1500-byte local buffer maximizes throughput with minimal syscall overhead.
+ *  - Auto MTU respects physical link MTU minus encapsulation headroom (preventing PMTU
+ *    blackholes on cellular networks that cause half-loaded pages & stalls).
  *  - Physical DNS resolvers are filtered to avoid link-local IPv6 zone-ID issues and
  *    prevent Go from falling back to 127.0.0.1:53 (blackhole on Android).
- *  - Warm config caches stay intact across restarts; only stale tunnel state resets once
- *    after an APK upgrade.
+ *  - Tighter watchdog & DNS timeouts keep reconnects snappy across voice calls & drops.
  */
 object SpeedConfigProfile {
-    const val OPTIMAL_LOCAL_MTU = 1500
+    const val OPTIMAL_LOCAL_MTU = 1420
+    const val CELLULAR_SAFE_MTU = 1380
     const val MIN_VALID_MTU = 1280
+    const val MAX_VALID_MTU = 1500
+    const val ENCAP_HEADROOM_V4 = 60
+    const val ENCAP_HEADROOM_V6 = 80
     const val DEFAULT_ENGINE_CLIENT_VERSION = "11.0.0"
-    // Cold first-run config fetches via kindling/domain-fronting on censored networks can exceed 45s.
+
     const val CONNECT_TIMEOUT_MS = 95_000L
     const val CONFIG_WAIT_TIMEOUT_MS = 45_000L
     const val CONFIG_POLL_INTERVAL_MS = 1_000L
@@ -24,16 +27,18 @@ object SpeedConfigProfile {
     const val PREFS_NAME = "aimobix_engine_runtime"
     const val KEY_LAST_RESET_UPDATE_TIME = "last_reset_apk_update_time"
 
-    const val HEALTH_CHECK_INTERVAL_MS = 20_000L
-    const val HEALTH_PROBE_TIMEOUT_MS = 4_500
+    const val HEALTH_CHECK_INTERVAL_MS = 12_000L
+    const val HEALTH_PROBE_TIMEOUT_MS = 4_000
     const val HEALTH_FAILURE_THRESHOLD = 2
-    const val NETWORK_RESET_COOLDOWN_MS = 1_800L
-    const val TUNNEL_RESTART_COOLDOWN_MS = 22_000L
-    const val CONFIG_REFRESH_COOLDOWN_MS = 90_000L
-    const val DNS_QUERY_TIMEOUT_MS = 8_000L
+    const val NETWORK_RESET_COOLDOWN_MS = 1_600L
+    const val TUNNEL_RESTART_COOLDOWN_MS = 15_000L
+    const val CONFIG_REFRESH_COOLDOWN_MS = 60_000L
+    const val DNS_QUERY_TIMEOUT_MS = 4_500L
 
     val FALLBACK_DNS: List<String> = listOf("1.1.1.1", "8.8.8.8")
     val PROBE_HOSTS: List<String> = listOf("www.cloudflare.com", "1.1.1.1")
+    const val HTTP_PROBE_URL = "https://www.gstatic.com/generate_204"
+    const val HTTP_PROBE_FALLBACK_URL = "https://cp.cloudflare.com/generate_204"
 
     /**
      * Sanitizes OS-reported DNS addresses for a Go/sing-box runtime.
@@ -53,12 +58,37 @@ object SpeedConfigProfile {
         return if (cleaned.isEmpty()) FALLBACK_DNS else cleaned.toList()
     }
 
-    /**
-     * Preserves upstream Lantern's requested TUN MTU (matching official LanternVpnService)
-     * whenever it meets IPv6's minimum (1280), falling back to 1500 only if unset/too small.
-     */
+    /** Backwards-compatible wrapper preferring safe auto MTU when unset. */
     fun resolveTunMtu(requested: Int): Int =
         if (requested >= MIN_VALID_MTU) requested else OPTIMAL_LOCAL_MTU
+
+    /**
+     * Truly automatic MTU calculation using actual underlying physical link MTU,
+     * transport type (cellular vs Wi-Fi/Ethernet), IPv6 overhead, and core request.
+     * Prevents PMTU blackholing on mobile carriers (MCI/Irancell/Rightel) where oversized
+     * 1500-byte packets cause pages to load partially or stall mid-transfer.
+     */
+    fun resolveAutoMtu(
+        requestedMtu: Int,
+        physicalLinkMtu: Int,
+        isCellular: Boolean,
+        hasIpv6: Boolean,
+    ): Int {
+        val headroom = if (hasIpv6) ENCAP_HEADROOM_V6 else ENCAP_HEADROOM_V4
+        val linkDerived = when {
+            physicalLinkMtu in MIN_VALID_MTU..MAX_VALID_MTU -> (physicalLinkMtu - headroom).coerceIn(MIN_VALID_MTU, MAX_VALID_MTU)
+            physicalLinkMtu > MAX_VALID_MTU -> OPTIMAL_LOCAL_MTU
+            isCellular -> CELLULAR_SAFE_MTU
+            else -> OPTIMAL_LOCAL_MTU
+        }
+        val cappedByCarrier = if (isCellular) linkDerived.coerceAtMost(CELLULAR_SAFE_MTU + 20) else linkDerived
+        val candidate = if (requestedMtu in MIN_VALID_MTU..MAX_VALID_MTU) {
+            minOf(requestedMtu, cappedByCarrier)
+        } else {
+            cappedByCarrier
+        }
+        return candidate.coerceIn(MIN_VALID_MTU, MAX_VALID_MTU)
+    }
 
     /**
      * Maps device locale + timezone to Radiance's `opts.locale`.
@@ -92,7 +122,6 @@ object SpeedConfigProfile {
     /**
      * Normalizes the bundled Lantern core release tag (e.g. "v11.0.1-beta.4" -> "11.0.1-beta.4")
      * for Radiance's `opts.appVersion` / `X-Lantern-App-Version`.
-     * Rejects empty or non-semver strings so `/v1/config-new` never rejects client factors.
      */
     fun resolveEngineClientVersion(rawTag: String?): String {
         val cleaned = rawTag?.trim()?.removePrefix("v")?.removePrefix("V").orEmpty()

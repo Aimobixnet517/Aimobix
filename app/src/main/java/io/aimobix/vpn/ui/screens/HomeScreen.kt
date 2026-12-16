@@ -107,6 +107,7 @@ fun HomeScreen(
     onForceStop: () -> Unit,
     onRefreshIp: () -> Unit,
     onOpenConfigs: () -> Unit,
+    onOpenMethodSettings: () -> Unit,
     onGitHubClick: () -> Unit,
     onTelegramClick: () -> Unit,
     onYouTubeClick: () -> Unit,
@@ -296,63 +297,101 @@ fun HomeScreen(
                 )
             }
 
-            // Configs tab placed directly beneath the IP (shown for Lantern & future config-capable methods)
-            if (activeMethod.supportsConfigs) {
+            // Method tabs placed directly beneath the IP: Configs + dedicated Method Settings tab
+            if (activeMethod.supportsConfigs || activeMethod.supportsMethodSettings) {
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
-                    modifier = Modifier
-                        .glassSurface(
-                            shape = RoundedCornerShape(percent = 50),
-                            topAlpha = 0.20f,
-                            bottomAlpha = 0.06f,
-                            borderTopAlpha = if (isTestingConfigs) 0.56f else 0.36f,
-                            borderBottomAlpha = 0.12f,
-                            accentTint = if (isConnected || configCount > 0) AimobixColors.ConnectedGreen else Color(0xFF60A5FA),
-                            borderWidth = 1.dp,
-                            tintColor = Color(0xFF121626),
-                            tintAlpha = 0.54f,
-                        )
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenConfigs()
-                        }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ConfigsGlassBadge(size = 24.dp, isActive = isTestingConfigs || isConnected)
-                    Text(
-                        text = copy.configsTab,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AimobixColors.TextPrimary,
-                    )
-                    if (isTestingConfigs) {
-                        Box(
+                    if (activeMethod.supportsConfigs) {
+                        Row(
                             modifier = Modifier
-                                .size(7.dp)
-                                .graphicsLayer { alpha = pulseAlpha }
-                                .clip(CircleShape)
-                                .background(AimobixColors.AmberGold),
-                        )
-                    } else if (configCount > 0) {
-                        Text(
-                            text = "$configCount",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isConnected) AimobixColors.ConnectedGreen else Color(0xFF93C5FD),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(percent = 50))
-                                .background(Color.White.copy(alpha = 0.10f))
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
+                                .glassSurface(
+                                    shape = RoundedCornerShape(percent = 50),
+                                    topAlpha = 0.20f,
+                                    bottomAlpha = 0.06f,
+                                    borderTopAlpha = if (isTestingConfigs) 0.56f else 0.36f,
+                                    borderBottomAlpha = 0.12f,
+                                    accentTint = if (isConnected || configCount > 0) AimobixColors.ConnectedGreen else Color(0xFF60A5FA),
+                                    borderWidth = 1.dp,
+                                    tintColor = Color(0xFF121626),
+                                    tintAlpha = 0.54f,
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenConfigs()
+                                }
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            ConfigsGlassBadge(size = 22.dp, isActive = isTestingConfigs || isConnected)
+                            Text(
+                                text = copy.configsTab,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.TextPrimary,
+                            )
+                            if (isTestingConfigs) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.5.dp)
+                                        .graphicsLayer { alpha = pulseAlpha }
+                                        .clip(CircleShape)
+                                        .background(AimobixColors.AmberGold),
+                                )
+                            } else if (configCount > 0) {
+                                Text(
+                                    text = "$configCount",
+                                    fontSize = 10.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isConnected) AimobixColors.ConnectedGreen else Color(0xFF93C5FD),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(percent = 50))
+                                        .background(Color.White.copy(alpha = 0.10f))
+                                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                )
+                            }
+                        }
                     }
-                    Text(
-                        text = "▲",
-                        fontSize = 8.sp,
-                        color = AimobixColors.TextSecondary,
-                    )
+
+                    if (activeMethod.supportsMethodSettings) {
+                        Row(
+                            modifier = Modifier
+                                .glassSurface(
+                                    shape = RoundedCornerShape(percent = 50),
+                                    topAlpha = 0.20f,
+                                    bottomAlpha = 0.06f,
+                                    borderTopAlpha = 0.36f,
+                                    borderBottomAlpha = 0.12f,
+                                    accentTint = AimobixColors.AmberMid,
+                                    borderWidth = 1.dp,
+                                    tintColor = Color(0xFF151626),
+                                    tintAlpha = 0.54f,
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenMethodSettings()
+                                }
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "⚙",
+                                fontSize = 13.sp,
+                                color = AimobixColors.AmberGold,
+                            )
+                            Text(
+                                text = copy.methodSettingsTab,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.TextPrimary,
+                            )
+                        }
+                    }
                 }
             }
 

@@ -53,7 +53,6 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun SplashOverlay(
-    draftBadge: String,
     onFinished: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -208,20 +207,6 @@ fun SplashOverlay(
                 modifier = Modifier.graphicsLayer {
                     alpha = textAlpha.value
                     translationY = (1f - textAlpha.value) * 16f
-                },
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = draftBadge,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.5.sp,
-                color = AimobixColors.AmberMid.copy(alpha = 0.88f),
-                modifier = Modifier.graphicsLayer {
-                    alpha = textAlpha.value * 0.9f
-                    translationY = (1f - textAlpha.value) * 10f
                 },
             )
         }

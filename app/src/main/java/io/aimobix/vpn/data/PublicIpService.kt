@@ -114,7 +114,7 @@ class PublicIpService {
     private fun getString(url: String): String {
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "Aimobix/1.0.0-draft")
+            .header("User-Agent", "Aimobix/1.0.0")
             .header("Cache-Control", "no-cache")
             .build()
         client.newCall(request).execute().use { response ->

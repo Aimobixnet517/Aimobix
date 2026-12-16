@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -63,15 +64,20 @@ import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
 import io.aimobix.vpn.engine.LanternServers
 import io.aimobix.vpn.model.ServerConfigItem
+import io.aimobix.vpn.model.ServerLocationGroup
 import io.aimobix.vpn.model.ServerProbeStatus
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
 import kotlinx.coroutines.launch
 
 /**
- * Interactive liquid-glass bottom sheet displaying Lantern server configs with
- * live Lantern-style testing shimmer, spinning re-test trigger, per-node ms latency dots,
- * and instant Auto / specific server selection.
+ * High-opacity frosted liquid-glass Lantern locations sheet:
+ *  - ZERO background bleed-through (tintAlpha=0.95f + scrim=0.74f + API 31+ backdrop blur).
+ *  - Groups official Lantern servers by Country/City just like Lantern itself (representative
+ *    best node per location + expandable sub-list so every single endpoint is accessible).
+ *  - Separates non-Lantern / auxiliary endpoints beneath so nothing from the core is hidden.
+ *  - Strictly MANUAL refresh: opening this sheet never auto-refreshes or auto-tests; user taps
+ *    the Update button to call `sendConfigRequest` + `getAvailableServers` + `runURLTests`.
  */
 @Composable
 fun LanternConfigsSheet(
@@ -81,7 +87,7 @@ fun LanternConfigsSheet(
     isTesting: Boolean,
     copy: AimobixCopy,
     onSelectConfig: (String) -> Unit,
-    onRetest: () -> Unit,
+    onManualUpdate: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -89,9 +95,18 @@ fun LanternConfigsSheet(
     val density = LocalDensity.current
     val dragOffsetY = remember { Animatable(0f) }
     val dismissThresholdPx = with(density) { 100.dp.toPx() }
+    val expandedLocations = remember { mutableStateMapOf<String, Boolean>() }
 
     LaunchedEffect(visible) {
         if (visible) dragOffsetY.snapTo(0f)
+    }
+
+    val allGroups = remember(configs) {
+        LanternServers.groupByLocation(configs)
+    }
+    val lanternGroups = remember(allGroups) { allGroups.filter { it.isLanternGroup } }
+    val nonLanternNodes = remember(allGroups) {
+        allGroups.filterNot { it.isLanternGroup }.flatMap { it.servers }
     }
 
     val infinite = rememberInfiniteTransition(label = "configsTestAnim")
@@ -102,7 +117,7 @@ fun LanternConfigsSheet(
             animation = tween(950, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "retestSpin",
+        label = "updateSpin",
     )
     val shimmerX by infinite.animateFloat(
         initialValue = -1f,
@@ -123,16 +138,15 @@ fun LanternConfigsSheet(
         label = "testingDotPulse",
     )
 
-    // Scrim backdrop
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(220)),
-        exit = fadeOut(tween(180)),
+        enter = fadeIn(tween(200)),
+        exit = fadeOut(tween(170)),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.56f))
+                .background(Color.Black.copy(alpha = 0.74f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -145,37 +159,35 @@ fun LanternConfigsSheet(
         visible = visible,
         enter = slideInVertically(
             initialOffsetY = { it },
-            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
-        ) + fadeIn(tween(220)),
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+        ) + fadeIn(tween(200)),
         exit = slideOutVertically(
             targetOffsetY = { it },
-            animationSpec = tween(220),
+            animationSpec = tween(200),
         ) + fadeOut(tween(160)),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding()
-                .padding(start = 12.dp, end = 12.dp, bottom = 104.dp, top = 76.dp),
+                .padding(start = 12.dp, end = 12.dp, bottom = 104.dp, top = 72.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
-                    .graphicsLayer {
-                        translationY = dragOffsetY.value.coerceAtLeast(0f)
-                    }
+                    .heightIn(max = 560.dp)
+                    .graphicsLayer { translationY = dragOffsetY.value.coerceAtLeast(0f) }
                     .glassSurface(
                         shape = RoundedCornerShape(30.dp),
-                        topAlpha = 0.18f,
-                        bottomAlpha = 0.07f,
-                        borderTopAlpha = 0.42f,
+                        topAlpha = 0.14f,
+                        bottomAlpha = 0.05f,
+                        borderTopAlpha = 0.40f,
                         borderBottomAlpha = 0.12f,
                         accentTint = AimobixColors.ConnectedGreen,
-                        borderWidth = 1.dp,
-                        tintColor = Color(0xFF0E111D),
-                        tintAlpha = 0.80f,
+                        borderWidth = 1.05.dp,
+                        tintColor = Color(0xFF0C0F1A),
+                        tintAlpha = 0.95f,
                     )
                     .pointerInput(Unit) {
                         detectVerticalDragGestures(
@@ -186,7 +198,7 @@ fun LanternConfigsSheet(
                                     } else {
                                         dragOffsetY.animateTo(
                                             0f,
-                                            animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+                                            animationSpec = spring(dampingRatio = 0.70f, stiffness = Spring.StiffnessMedium),
                                         )
                                     }
                                 }
@@ -219,7 +231,7 @@ fun LanternConfigsSheet(
                         .background(Color.White.copy(alpha = 0.34f)),
                 )
 
-                // Sheet header
+                // Header with manual Update button
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -228,35 +240,27 @@ fun LanternConfigsSheet(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         ConfigsGlassBadge(size = 34.dp, isActive = isTesting || configs.any { it.delayMs > 0 })
                         Column {
                             Text(
                                 text = copy.configsSheetTitle,
-                                fontSize = 16.sp,
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = AimobixColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            if (isTesting) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .graphicsLayer { alpha = pulseAlpha }
-                                            .clip(CircleShape)
-                                            .background(AimobixColors.AmberGold),
-                                    )
-                                    Text(
-                                        text = copy.configsTesting,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = AimobixColors.AmberGold,
-                                    )
-                                }
-                            }
+                            Text(
+                                text = if (isTesting) {
+                                    copy.configsTesting
+                                } else {
+                                    "${lanternGroups.size} • ${configs.size} ${copy.configsEndpointsLabel}"
+                                },
+                                fontSize = 10.5.sp,
+                                color = if (isTesting) AimobixColors.AmberGold else AimobixColors.TextSecondary,
+                            )
                         }
                     }
 
@@ -264,23 +268,22 @@ fun LanternConfigsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        // Glass re-test button
                         Row(
                             modifier = Modifier
                                 .glassSurface(
                                     shape = RoundedCornerShape(percent = 50),
                                     topAlpha = 0.16f,
                                     bottomAlpha = 0.05f,
-                                    borderTopAlpha = 0.36f,
+                                    borderTopAlpha = 0.40f,
                                     accentTint = AimobixColors.AmberGold,
-                                    tintColor = Color(0xFF1A1624),
-                                    tintAlpha = 0.56f,
+                                    tintColor = Color(0xFF1D1827),
+                                    tintAlpha = 0.90f,
                                 )
-                                .clickable {
+                                .clickable(enabled = !isTesting) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRetest()
+                                    onManualUpdate()
                                 }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
@@ -292,7 +295,7 @@ fun LanternConfigsSheet(
                                 RefreshGlassGlyph(tint = AimobixColors.AmberGold, size = 14.dp)
                             }
                             Text(
-                                text = copy.configsRetest,
+                                text = if (isTesting) copy.updatingLabel else copy.updateLabel,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AimobixColors.AmberGold,
@@ -303,8 +306,8 @@ fun LanternConfigsSheet(
                             modifier = Modifier
                                 .size(32.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.09f))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                                 .clickable(onClick = onDismiss),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -318,7 +321,6 @@ fun LanternConfigsSheet(
                     }
                 }
 
-                // Live shimmer progress rail while testing configs
                 if (isTesting) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Box(
@@ -331,9 +333,7 @@ fun LanternConfigsSheet(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer {
-                                    translationX = shimmerX * size.width * 0.45f
-                                }
+                                .graphicsLayer { translationX = shimmerX * size.width * 0.45f }
                                 .background(
                                     Brush.horizontalGradient(
                                         colors = listOf(
@@ -346,11 +346,17 @@ fun LanternConfigsSheet(
                                 ),
                         )
                     }
+                } else {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = copy.configsUpdateHint,
+                        fontSize = 10.5.sp,
+                        color = AimobixColors.TextSecondary.copy(alpha = 0.86f),
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                // Auto Select pinned glass row
                 val isAutoSelected = selectedTag.isBlank() || selectedTag == LanternServers.AUTO_TAG
                 ServerConfigRow(
                     flag = "✨",
@@ -362,28 +368,29 @@ fun LanternConfigsSheet(
                     pulseAlpha = pulseAlpha,
                     copy = copy,
                     isAutoRow = true,
+                    nodeCount = 0,
+                    expanded = false,
+                    onToggleExpand = null,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelectConfig(LanternServers.AUTO_TAG)
                     },
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                if (configs.isEmpty()) {
+                if (lanternGroups.isEmpty() && nonLanternNodes.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 28.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = if (isTesting) copy.configsTesting else copy.configsEmpty,
-                                fontSize = 13.sp,
-                                color = AimobixColors.TextSecondary,
-                            )
-                        }
+                        Text(
+                            text = if (isTesting) copy.configsTesting else copy.configsEmpty,
+                            fontSize = 12.5.sp,
+                            color = AimobixColors.TextSecondary,
+                        )
                     }
                 } else {
                     LazyColumn(
@@ -392,35 +399,141 @@ fun LanternConfigsSheet(
                             .weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(configs, key = { it.tag }) { node ->
-                            val title = when {
-                                node.city.isNotBlank() && node.country.isNotBlank() -> "${node.city}, ${node.country}"
-                                node.country.isNotBlank() -> node.country
-                                node.city.isNotBlank() -> node.city
-                                else -> node.tag
-                            }
-                            val sub = listOfNotNull(
-                                node.type.takeIf { it.isNotBlank() }?.uppercase(),
-                                node.serverHost.takeIf { it.isNotBlank() },
-                            ).joinToString(" • ").ifBlank { node.tag }
-
-                            ServerConfigRow(
-                                flag = LanternServers.countryFlag(node.countryCode),
-                                title = title,
-                                subtitle = sub,
-                                status = node.status,
-                                delayMs = node.delayMs,
-                                selected = !isAutoSelected && node.tag == selectedTag,
+                        items(lanternGroups, key = { "loc_${it.key}" }) { group ->
+                            LocationGroupItem(
+                                group = group,
+                                selectedTag = selectedTag,
+                                isAutoSelected = isAutoSelected,
+                                expanded = expandedLocations[group.key] == true,
                                 pulseAlpha = pulseAlpha,
                                 copy = copy,
-                                isAutoRow = false,
-                                onClick = {
+                                onToggleExpand = {
+                                    expandedLocations[group.key] = !(expandedLocations[group.key] ?: false)
+                                },
+                                onSelectTag = { tag ->
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectConfig(node.tag)
+                                    onSelectConfig(tag)
                                 },
                             )
                         }
+
+                        if (nonLanternNodes.isNotEmpty()) {
+                            item(key = "other_header") {
+                                Text(
+                                    text = "${copy.configsOtherSection} (${nonLanternNodes.size})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AimobixColors.AmberGold.copy(alpha = 0.88f),
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp),
+                                )
+                            }
+                            items(nonLanternNodes, key = { "other_${it.tag}" }) { node ->
+                                val title = when {
+                                    node.city.isNotBlank() && node.country.isNotBlank() -> "${node.city}, ${node.country}"
+                                    node.country.isNotBlank() -> node.country
+                                    node.city.isNotBlank() -> node.city
+                                    else -> node.tag
+                                }
+                                val sub = listOfNotNull(
+                                    node.type.takeIf { it.isNotBlank() }?.uppercase(),
+                                    node.serverHost.takeIf { it.isNotBlank() },
+                                ).joinToString(" • ").ifBlank { node.tag }
+                                ServerConfigRow(
+                                    flag = LanternServers.countryFlag(node.countryCode),
+                                    title = title,
+                                    subtitle = sub,
+                                    status = node.status,
+                                    delayMs = node.delayMs,
+                                    selected = !isAutoSelected && node.tag == selectedTag,
+                                    pulseAlpha = pulseAlpha,
+                                    copy = copy,
+                                    isAutoRow = false,
+                                    nodeCount = 0,
+                                    expanded = false,
+                                    onToggleExpand = null,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectConfig(node.tag)
+                                    },
+                                )
+                            }
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocationGroupItem(
+    group: ServerLocationGroup,
+    selectedTag: String,
+    isAutoSelected: Boolean,
+    expanded: Boolean,
+    pulseAlpha: Float,
+    copy: AimobixCopy,
+    onToggleExpand: () -> Unit,
+    onSelectTag: (String) -> Unit,
+) {
+    val best = group.bestServer
+    val groupSelected = !isAutoSelected && group.servers.any { it.tag == selectedTag }
+    val title = when {
+        group.city.isNotBlank() && group.country.isNotBlank() -> "${group.city}, ${group.country}"
+        group.country.isNotBlank() -> group.country
+        group.city.isNotBlank() -> group.city
+        else -> best.tag
+    }
+    val subtitle = if (group.servers.size > 1) {
+        "${group.servers.size} ${copy.configsEndpointsLabel} • ${best.type.ifBlank { "Lantern" }.uppercase()}"
+    } else {
+        best.type.ifBlank { "Lantern" }.uppercase()
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        ServerConfigRow(
+            flag = LanternServers.countryFlag(group.countryCode),
+            title = title,
+            subtitle = subtitle,
+            status = best.status,
+            delayMs = best.delayMs,
+            selected = groupSelected,
+            pulseAlpha = pulseAlpha,
+            copy = copy,
+            isAutoRow = false,
+            nodeCount = group.servers.size,
+            expanded = expanded,
+            onToggleExpand = if (group.servers.size > 1) onToggleExpand else null,
+            onClick = { onSelectTag(best.tag) },
+        )
+
+        AnimatedVisibility(visible = expanded && group.servers.size > 1) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                group.servers.forEach { node ->
+                    val nodeSub = listOfNotNull(
+                        node.type.takeIf { it.isNotBlank() }?.uppercase(),
+                        node.serverHost.takeIf { it.isNotBlank() },
+                    ).joinToString(" • ").ifBlank { node.tag }
+                    ServerConfigRow(
+                        flag = "•",
+                        title = node.tag,
+                        subtitle = nodeSub,
+                        status = node.status,
+                        delayMs = node.delayMs,
+                        selected = !isAutoSelected && node.tag == selectedTag,
+                        pulseAlpha = pulseAlpha,
+                        copy = copy,
+                        isAutoRow = false,
+                        nodeCount = 0,
+                        expanded = false,
+                        onToggleExpand = null,
+                        onClick = { onSelectTag(node.tag) },
+                    )
                 }
             }
         }
@@ -438,6 +551,9 @@ private fun ServerConfigRow(
     pulseAlpha: Float,
     copy: AimobixCopy,
     isAutoRow: Boolean,
+    nodeCount: Int,
+    expanded: Boolean,
+    onToggleExpand: (() -> Unit)?,
     onClick: () -> Unit,
 ) {
     val accent = when {
@@ -463,17 +579,17 @@ private fun ServerConfigRow(
             .fillMaxWidth()
             .glassSurface(
                 shape = RoundedCornerShape(18.dp),
-                topAlpha = if (selected) 0.19f else 0.10f,
-                bottomAlpha = if (selected) 0.08f else 0.03f,
-                borderTopAlpha = if (selected) 0.50f else 0.22f,
+                topAlpha = if (selected) 0.16f else 0.08f,
+                bottomAlpha = if (selected) 0.06f else 0.02f,
+                borderTopAlpha = if (selected) 0.48f else 0.20f,
                 borderBottomAlpha = 0.08f,
                 accentTint = if (selected) AimobixColors.ConnectedGreen else Color(0xFF8AB4FF),
                 borderWidth = if (selected) 1.2.dp else 0.85.dp,
-                tintColor = if (selected) Color(0xFF0A241A) else Color(0xFF141726),
-                tintAlpha = 0.56f,
+                tintColor = if (selected) Color(0xFF0A241A) else Color(0xFF141826),
+                tintAlpha = 0.90f,
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 11.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -489,13 +605,13 @@ private fun ServerConfigRow(
                     .border(0.7.dp, Color.White.copy(alpha = 0.18f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = flag, fontSize = 17.sp)
+                Text(text = flag, fontSize = 16.sp, color = AimobixColors.TextPrimary)
             }
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 13.5.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AimobixColors.TextPrimary,
                     maxLines = 1,
@@ -504,7 +620,7 @@ private fun ServerConfigRow(
                 Spacer(modifier = Modifier.height(1.dp))
                 Text(
                     text = subtitle,
-                    fontSize = 10.5.sp,
+                    fontSize = 10.sp,
                     fontFamily = if (!isAutoRow) FontFamily.Monospace else FontFamily.Default,
                     color = AimobixColors.TextSecondary,
                     maxLines = 1,
@@ -513,16 +629,16 @@ private fun ServerConfigRow(
             }
         }
 
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(6.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (statusText.isNotEmpty()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(percent = 50))
                         .background(accent.copy(alpha = 0.14f))
@@ -531,7 +647,7 @@ private fun ServerConfigRow(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(6.5.dp)
+                            .size(6.dp)
                             .graphicsLayer { alpha = if (status == ServerProbeStatus.TESTING) pulseAlpha else 1f }
                             .clip(CircleShape)
                             .background(accent),
@@ -546,10 +662,23 @@ private fun ServerConfigRow(
                 }
             }
 
+            if (onToggleExpand != null && nodeCount > 1) {
+                Text(
+                    text = if (expanded) "▲" else "▼",
+                    fontSize = 9.sp,
+                    color = AimobixColors.TextSecondary,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .clickable(onClick = onToggleExpand)
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                )
+            }
+
             if (selected) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(21.dp)
                         .clip(CircleShape)
                         .background(AimobixColors.ConnectedGreen),
                     contentAlignment = Alignment.Center,
@@ -558,7 +687,7 @@ private fun ServerConfigRow(
                         painter = painterResource(R.drawable.ic_ui_check),
                         contentDescription = copy.active,
                         tint = Color.Black,
-                        modifier = Modifier.size(13.dp),
+                        modifier = Modifier.size(12.dp),
                     )
                 }
             }

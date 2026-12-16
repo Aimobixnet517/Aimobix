@@ -15,7 +15,13 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import androidx.annotation.RequiresApi
+import io.aimobix.vpn.model.AppRoutingMode
+import io.aimobix.vpn.model.DnsMode
+import io.aimobix.vpn.model.GlobalVpnPolicy
+import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
+import io.aimobix.vpn.service.VpnStateBus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.runBlocking
@@ -50,14 +56,17 @@ import kotlin.coroutines.suspendCoroutine
 
 /**
  * Clean Aimobix implementation of Lantern's `utils.PlatformInterface` bound directly to
- * Android's `VpnService`. Zero UI dependency and defensive JNI exception handling so
- * unexpected OEM/Android edge cases never abort the Go runtime with SIGABRT.
+ * Android's `VpnService`. Integrates:
+ *  - Truly automatic MTU derived from physical link MTU, carrier type & IPv6 headroom.
+ *  - Split Tunnel app routing (`ALL_APPS` vs `EXCLUDE_SELECTED` with user-picked packages).
+ *  - Global DNS (`Auto` / `DoT` / `DoH` / `IPv4` / `IPv6` / Custom) + AdBlock NXDOMAIN enforcement.
+ *  - Defensive JNI exception handling so OEM/Android edge cases never SIGABRT the Go runtime.
  */
 internal class LanternPlatformAdapter(
     private val vpnService: VpnService,
     private val createBuilder: () -> VpnService.Builder,
     private val socketGuard: SocketGuard,
-    private val isSmartRoutingEnabled: () -> Boolean,
+    private val getPolicy: () -> GlobalVpnPolicy,
     private val onRestartRequested: () -> Unit,
     private val onClosedByCore: () -> Unit,
 ) : PlatformInterface {
@@ -98,8 +107,21 @@ internal class LanternPlatformAdapter(
     }
 
     override fun openTun(tunOptions: TunOptions): Int {
+        val policy = getPolicy()
+        val linkProfile = DefaultNetworkMonitor.inspectPhysicalLink(vpnService)
         val rawMtu = tunOptions.mtu
-        val mtu = SpeedConfigProfile.resolveTunMtu(rawMtu)
+        val mtu = SpeedConfigProfile.resolveAutoMtu(
+            requestedMtu = rawMtu,
+            physicalLinkMtu = linkProfile.mtu,
+            isCellular = linkProfile.isCellular,
+            hasIpv6 = linkProfile.hasGlobalIpv6,
+        )
+        VpnStateBus.updateAutoMtu(mtu)
+        AppLog.info(
+            LogCategory.MTU,
+            "Auto MTU=$mtu (req=$rawMtu linkMtu=${linkProfile.mtu} cellular=${linkProfile.isCellular} v6=${linkProfile.hasGlobalIpv6} if=${linkProfile.interfaceName})"
+        )
+
         val builder = createBuilder()
             .setSession("Aimobix")
             .setMtu(mtu)
@@ -131,16 +153,25 @@ internal class LanternPlatformAdapter(
         var e6Count = 0
         if (tunOptions.autoRoute) {
             if (tunOptions.dnsMode.value != Libbox.DNSModeDisabled) {
+                val (activeDnsMode, activeDnsEndpoints) = DnsConfigHelper.activeEndpoints(policy.dnsConfig)
                 val rawDns = mutableListOf<String>()
                 val dns = tunOptions.dnsServerAddress
                 while (dns.hasNext()) {
                     rawDns.add(dns.next())
                 }
-                val sanitized = SpeedConfigProfile.sanitizeDnsServers(rawDns)
-                dnsServers.addAll(sanitized)
-                for (server in sanitized) {
+                val finalDns = if ((activeDnsMode == DnsMode.IPV4 || activeDnsMode == DnsMode.IPV6) && activeDnsEndpoints.isNotEmpty()) {
+                    activeDnsEndpoints
+                } else {
+                    SpeedConfigProfile.sanitizeDnsServers(rawDns)
+                }
+                dnsServers.addAll(finalDns)
+                for (server in finalDns) {
                     runCatching { builder.addDnsServer(server) }
                 }
+                AppLog.info(
+                    LogCategory.DNS,
+                    "TUN DNS configured: mode=${activeDnsMode.name} tunDns=${finalDns.joinToString(",")} resolver=${DnsConfigHelper.summaryLabel(policy.dnsConfig)}"
+                )
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -215,10 +246,15 @@ internal class LanternPlatformAdapter(
                 }
             }
         }
-        val smartOn = isSmartRoutingEnabled()
+
+        // Split Tunnel App Routing driven strictly by user's mode (All apps vs All except selected)
         var excludedApps = 0
-        if (smartOn) {
-            for (pkg in IranBypassProfile.BYPASS_PACKAGES) {
+        if (policy.appRoutingMode == AppRoutingMode.EXCLUDE_SELECTED) {
+            val targets = LinkedHashSet<String>()
+            targets.addAll(policy.excludedPackages)
+            // Keep safety: never accidentally exclude Aimobix itself.
+            targets.remove(vpnService.packageName)
+            for (pkg in targets) {
                 runCatching {
                     builder.addDisallowedApplication(pkg)
                     excludedApps++
@@ -226,14 +262,10 @@ internal class LanternPlatformAdapter(
             }
         }
         ConnectTrace.record(
-            "openTun(reqMtu=$rawMtu mtu=$mtu v4=${v4Addrs.size} v6=${v6Addrs.size} " +
-                "dns=${dnsServers.joinToString(",")} r4=$r4Count r6=$r6Count e4=$e4Count e6=$e6Count " +
-                "smart=$smartOn irApps=$excludedApps)"
+            "openTun(mtu=$mtu v4=${v4Addrs.size} v6=${v6Addrs.size} " +
+                "dns=${dnsServers.joinToString(",")} r4=$r4Count r6=$r6Count " +
+                "smart=${policy.smartRouting} appMode=${policy.appRoutingMode.key} excluded=$excludedApps ads=${policy.blockAds})"
         )
-
-        // Match official getlantern/lantern: do NOT exclude our own package from the tunnel,
-        // because every Radiance outbound socket is already protected via protect(fd) + SocketGuard.
-        // Routing Aimobix's own PublicIpService through the tunnel lets the bare IP reflect the exit node.
 
         val pfd = try {
             socketGuard.establishWithProtectedSockets(
@@ -292,7 +324,9 @@ internal class LanternPlatformAdapter(
 
     override fun underNetworkExtension(): Boolean = false
     override fun includeAllNetworks(): Boolean = false
-    override fun clearDNSCache() {}
+    override fun clearDNSCache() {
+        GlobalDnsResolver.clearCache()
+    }
     override fun readWIFIState(): WIFIState? = null
     override fun registerMyInterface(name: String?) {}
     override fun sendNotification(notification: Notification?) {}
@@ -354,7 +388,7 @@ internal fun collectNetworkInterfaces(connectivity: ConnectivityManager?): Netwo
             val box = lantern.io.libbox.NetworkInterface()
             box.name = name
             box.index = ni?.index ?: Os.if_nametoindex(name)
-            box.mtu = ni?.mtu ?: lp.mtu.takeIf { it > 0 } ?: 1500
+            box.mtu = ni?.mtu ?: lp.mtu.takeIf { it > 0 } ?: SpeedConfigProfile.OPTIMAL_LOCAL_MTU
             box.dnsServer = SimpleStringIterator(lp.dnsServers.mapNotNull { it.hostAddress }.iterator())
             box.gateway = SimpleStringIterator(
                 lp.routes
@@ -435,7 +469,24 @@ internal object AimobixLocalResolver : LocalDNSTransport {
 
     @RequiresApi(Build.VERSION_CODES.Q)
     override fun exchange(ctx: ExchangeContext, message: ByteArray) {
+        val domain = DnsConfigHelper.extractQueryDomain(message)
+        if (domain != null && GlobalDnsResolver.checkAdBlock(domain)) {
+            val blockedReply = DnsConfigHelper.buildSyntheticResponse(message, DnsConfigHelper.RCODE_NXDOMAIN)
+            runCatching { ctx.rawSuccess(blockedReply) }
+            return
+        }
+
         val network = DefaultNetworkMonitor.physicalNetwork()
+        // Use user's chosen global DNS (DoT/DoH/IPv4/IPv6/Custom) when non-Auto.
+        val customReply = runCatching { GlobalDnsResolver.exchangeIfCustom(message, network) }.getOrNull()
+        if (customReply != null) {
+            val (rcode, _) = DnsConfigHelper.parseResponseAddresses(customReply)
+            runCatching {
+                if (rcode == 0) ctx.rawSuccess(customReply) else ctx.errorCode(rcode)
+            }
+            return
+        }
+
         if (network == null) {
             runCatching { ctx.errorCode(RCODE_SERVFAIL) }
             return
@@ -495,7 +546,27 @@ internal object AimobixLocalResolver : LocalDNSTransport {
     }
 
     override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
+        if (GlobalDnsResolver.checkAdBlock(domain)) {
+            runCatching { ctx.errorCode(RCODE_NXDOMAIN) }
+            return
+        }
+
         val activeNetwork = DefaultNetworkMonitor.physicalNetwork()
+        val qtype = if (network.endsWith("6")) DnsConfigHelper.QTYPE_AAAA else DnsConfigHelper.QTYPE_A
+        val query = DnsConfigHelper.buildQueryPacket(domain, qtype)
+        val customReply = runCatching { GlobalDnsResolver.exchangeIfCustom(query, activeNetwork) }.getOrNull()
+        if (customReply != null) {
+            val (rcode, ips) = DnsConfigHelper.parseResponseAddresses(customReply)
+            runCatching {
+                if (rcode == 0 && ips.isNotEmpty()) {
+                    ctx.success(ips.joinToString("\n"))
+                } else {
+                    ctx.errorCode(if (rcode != 0) rcode else RCODE_NXDOMAIN)
+                }
+            }
+            return
+        }
+
         if (activeNetwork == null) {
             runCatching { ctx.errorCode(RCODE_SERVFAIL) }
             return

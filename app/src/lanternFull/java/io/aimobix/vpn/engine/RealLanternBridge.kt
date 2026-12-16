@@ -11,7 +11,10 @@ import android.provider.Settings
 import android.util.Log
 import go.Seq
 import io.aimobix.vpn.BuildConfig
+import io.aimobix.vpn.model.GlobalVpnPolicy
+import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.model.ServerConfigItem
+import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
 import kotlinx.coroutines.CoroutineScope
@@ -25,7 +28,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicBoolean
 import lantern.io.libbox.BridgeOptions
 import lantern.io.libbox.BridgeSession
 import lantern.io.libbox.ConnectionOwner
@@ -47,20 +49,17 @@ import lantern.io.utils.PlatformInterface
 import java.io.File
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Production Lantern bridge engineered for Aimobix:
- *  - Pre-starts Radiance IPC + config bootstrap during app launch warm-up (matching official
- *    getlantern/lantern) via [MutablePlatformDelegate], so `kindling` / `user-create` /
- *    `POST /config-new` run in the background before the user even taps Connect.
- *  - Separate `nativeMutex` vs `setupMutex` so warm-up never blocks native init unnecessarily.
- *  - Explicit `gojni` load + `go.Seq.setContext` + `Mobile.initLogging` with step-by-step tracing.
- *  - Persistent `.lantern` cache in `dataDir` (API 24+) so warm connects reuse cached servers.
- *  - Polls for initial server config with live status updates & attaches `.lantern/logs`
- *    highlights automatically when bootstrap cannot reach Lantern's config servers.
- *  - Physical-first `DefaultNetworkMonitor` + `SocketGuard` pre-consent socket protection.
- *  - Unconditional `Mobile.stopVPN()` when Radiance is up (avoids Restarting-state deadlock).
- *  - Background `TunnelHealthWatchdog` requests fresh server lists on uplink/path stalls.
+ *  - Hardened auto-reconnect across voice calls, weak signal, and carrier handovers (never drops
+ *    recovery events during cooldown; queues deferred retries + exponential auto-reconnect!).
+ *  - Full manual-only server refresh (`refreshServerConfigs(fetchRemote = true)` calls
+ *    `Mobile.sendConfigRequest()` + `Mobile.getAvailableServers()` + `Mobile.runURLTests()`).
+ *  - Shared `GlobalVpnPolicy` integration (Smart Routing, Split Tunnel app exclusions,
+ *    Global DNS, Lantern native + DNS-layer multi-source AdBlock, Auto MTU).
+ *  - Comprehensive live event logging into [AppLog].
  */
 object LanternBridgeProvider {
     fun create(): LanternBridge = RealLanternBridge()
@@ -101,7 +100,7 @@ private class RealLanternBridge : LanternBridge {
     private var lastOptsSummary: String = ""
 
     @Volatile
-    private var currentSmartRouting: Boolean = true
+    private var currentPolicy: GlobalVpnPolicy = GlobalVpnPolicy()
 
     @Volatile
     private var preferredServerTag: String = LanternServers.AUTO_TAG
@@ -110,7 +109,13 @@ private class RealLanternBridge : LanternBridge {
     private var activeVpnService: VpnService? = null
 
     @Volatile
+    private var userWantsConnected: Boolean = false
+
+    @Volatile
     private var recoveryJob: Job? = null
+
+    @Volatile
+    private var reconnectJob: Job? = null
 
     @Volatile
     private var serverTestJob: Job? = null
@@ -125,11 +130,7 @@ private class RealLanternBridge : LanternBridge {
     private val recoveryMutex = Mutex()
 
     private fun resolveDataDir(context: Context): File {
-        val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            context.dataDir
-        } else {
-            context.filesDir
-        }
+        val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) context.dataDir else context.filesDir
         val dir = File(base, SpeedConfigProfile.DATA_DIR_NAME)
         if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
             throw IllegalStateException("Cannot create dataDir: ${dir.absolutePath}")
@@ -231,8 +232,6 @@ private class RealLanternBridge : LanternBridge {
         ConnectTrace.record("Mobile.isRadianceConnected() -> $alreadyReady")
         if (alreadyReady) return
 
-        // Pre-seed offline Iranian split-tunnel rules in a single atomic file write before
-        // Radiance reads `split-tunnel.json` into memory (zero GitHub downloads, zero churn).
         preSeedSplitTunnelFile(context)
 
         val optsForIpc = buildOpts(context, platformDelegate)
@@ -252,35 +251,53 @@ private class RealLanternBridge : LanternBridge {
             object : FlutterEventEmitter {
                 override fun sendEvent(event: FlutterEvent?) {
                     val type = event?.type.orEmpty()
+                    val msg = event?.message.orEmpty().take(180)
                     if (type.isNotBlank() &&
                         type != "peer-connection" &&
                         type != "data-cap-event" &&
                         type != "unbounded-snapshot" &&
                         type != "peer-snapshot"
                     ) {
-                        ConnectTrace.record("event: $type")
+                        AppLog.info(
+                            if (type.contains("err", ignoreCase = true) || type.contains("fail", ignoreCase = true)) {
+                                LogCategory.CORE
+                            } else {
+                                LogCategory.VPN
+                            },
+                            "Lantern event: $type${if (msg.isNotBlank()) " ($msg)" else ""}"
+                        )
                     }
-                    if (type == "vpn-connected" || type == "server-changed" || type == "server-location") {
-                        val rawLoc = if (type == "server-location" && !event?.message.isNullOrBlank()) {
-                            event?.message
-                        } else {
-                            runCatching { Mobile.getAutoLocation() }.getOrNull()
+                    when (type) {
+                        "vpn-connected", "server-changed", "server-location" -> {
+                            val rawLoc = if (type == "server-location" && msg.isNotBlank()) {
+                                event?.message
+                            } else {
+                                runCatching { Mobile.getAutoLocation() }.getOrNull()
+                            }
+                            val formatted = LanternServers.formatLocationText(rawLoc)
+                            if (formatted.isNotBlank()) {
+                                cachedLocation = formatted
+                                onLocation?.invoke(formatted)
+                                VpnStateBus.updateLocation(formatted)
+                            }
+                            bgScope.launch { refreshServerConfigs(fetchRemote = false) }
                         }
-                        val formatted = LanternServers.formatLocationText(rawLoc)
-                        if (formatted.isNotBlank()) {
-                            cachedLocation = formatted
-                            onLocation?.invoke(formatted)
-                            VpnStateBus.updateLocation(formatted)
+                        "vpn-disconnected" -> {
+                            val svc = activeVpnService
+                            if (userWantsConnected && svc != null) {
+                                AppLog.warn(LogCategory.VPN, "Unexpected vpn-disconnected event; scheduling auto-reconnect")
+                                scheduleAutoReconnect(svc, "core emitted vpn-disconnected")
+                            }
                         }
-                        bgScope.launch { refreshServerConfigs() }
-                    } else if (type == "config") {
-                        bgScope.launch { refreshServerConfigs() }
+                        "config" -> {
+                            bgScope.launch { refreshServerConfigs(fetchRemote = false) }
+                        }
                     }
                 }
             },
         )
-        // Ensure persisted settings.json never triggers blocked GitHub rule-set downloads at boot.
         runCatching { Mobile.setSmartRoutingEnabled(false) }
+        runCatching { Mobile.setBlockAdsEnabled(currentPolicy.blockAds) }
         ConnectTrace.record("Mobile.setupRadiance OK (${SystemClock.elapsedRealtime() - tRad}ms)")
     }
 
@@ -288,7 +305,6 @@ private class RealLanternBridge : LanternBridge {
         if (!nativeReady) return 0
         val raw = runCatching { Mobile.getAvailableServers() }.getOrNull().orEmpty().trim()
         if (raw.isEmpty() || raw == "[]" || raw == "null" || raw == "{}") return 0
-        // Count JSON object tags cheaply without adding a JSON library dependency.
         val tagMatches = Regex("\"tag\"\\s*:").findAll(raw).count()
         return if (tagMatches > 0) tagMatches else 1
     }
@@ -323,11 +339,12 @@ private class RealLanternBridge : LanternBridge {
                 if (nativeReady && Mobile.isRadianceConnected()) {
                     Mobile.sendConfigRequest()
                     permanentConfigError = null
-                    ConnectTrace.record("SendConfigRequest finished")
+                    AppLog.info(LogCategory.SERVER, "SendConfigRequest finished ($reason)")
+                    refreshServerConfigs(fetchRemote = false)
                 }
             }.onFailure { t ->
                 val msg = describeChain(t)
-                ConnectTrace.record("SendConfigRequest err: $msg")
+                AppLog.warn(LogCategory.SERVER, "SendConfigRequest err: $msg")
                 if (msg.contains("bad client factors", ignoreCase = true) ||
                     msg.contains("status code: 400", ignoreCase = true) ||
                     msg.contains("too old", ignoreCase = true)
@@ -405,10 +422,10 @@ private class RealLanternBridge : LanternBridge {
                 ConnectTrace.setWarmUpSummary(summary)
                 ConnectTrace.record("warmUp complete ($summary)")
                 if (!cached && count == 0) {
-                    // Kick off immediate bootstrap fetch so config lands while user is on Home.
                     nudgeConfigFetchAsync("warmUp")
                 } else {
-                    refreshServerConfigs()
+                    // Only load cached server list into state — zero automatic latency probe storm!
+                    refreshServerConfigs(fetchRemote = false)
                 }
             }.onFailure { t ->
                 val msg = describeChain(t)
@@ -422,11 +439,17 @@ private class RealLanternBridge : LanternBridge {
     override suspend fun start(
         vpnService: VpnService,
         createBuilder: () -> VpnService.Builder,
-        smartRouting: Boolean,
+        policy: GlobalVpnPolicy,
         onStatus: (String) -> Unit,
         onLocation: (String) -> Unit,
     ) {
         withContext(Dispatchers.IO) {
+            currentPolicy = policy
+            GlobalDnsResolver.updateConfig(policy.dnsConfig)
+            userWantsConnected = true
+            reconnectJob?.cancel()
+            reconnectJob = null
+
             ConnectTrace.record("bridge.start waiting for setupMutex")
             setupMutex.withLock {
                 onStatus("Loading Lantern core…")
@@ -451,13 +474,14 @@ private class RealLanternBridge : LanternBridge {
                 val dns = runCatching { DefaultNetworkMonitor.physicalDnsServers(vpnService) }
                     .getOrDefault(emptyList())
                 val boundIf = DefaultNetworkMonitor.boundInterfaceSummary.ifBlank { "pending" }
-                ConnectTrace.record("netMonitor phys=${physNet != null} if=$boundIf dns=${dns.joinToString(",")}")
+                val link = DefaultNetworkMonitor.inspectPhysicalLink(vpnService)
+                ConnectTrace.record("netMonitor phys=${physNet != null} if=$boundIf linkMtu=${link.mtu} cell=${link.isCellular} dns=${dns.joinToString(",")}")
 
                 val liveAdapter = LanternPlatformAdapter(
                     vpnService = vpnService,
                     createBuilder = createBuilder,
                     socketGuard = socketGuard,
-                    isSmartRoutingEnabled = { currentSmartRouting },
+                    getPolicy = { currentPolicy },
                     onRestartRequested = {
                         if (!restartInFlight.compareAndSet(false, true)) {
                             ConnectTrace.record("platform.restartService() skipped (already running)")
@@ -490,7 +514,11 @@ private class RealLanternBridge : LanternBridge {
                     onClosedByCore = {
                         ConnectTrace.record("platform.postServiceClose()")
                         DefaultNetworkMonitor.setRecoveryArmed(false)
-                        watchdog?.stop()
+                        if (userWantsConnected && activeVpnService === vpnService) {
+                            scheduleAutoReconnect(vpnService, "postServiceClose")
+                        } else {
+                            watchdog?.stop()
+                        }
                     },
                 )
                 adapter = liveAdapter
@@ -499,7 +527,6 @@ private class RealLanternBridge : LanternBridge {
                 onStatus("Connecting to Radiance…")
                 ensureRadianceReady(vpnService, onStatus, onLocation)
 
-                // Wait explicitly for the first server config before burning startVPN()'s 60s timeout.
                 awaitInitialConfig(vpnService, onStatus)
                 val types = serverTypeSummary()
                 if (types.isNotBlank()) {
@@ -515,28 +542,34 @@ private class RealLanternBridge : LanternBridge {
                     delay(SpeedConfigProfile.UPGRADE_SETTLE_MS)
                 }
 
-                currentSmartRouting = smartRouting
-                // Always keep Lantern's server-side smart_routing OFF: in Iran it attempts to
-                // download geosite-ir & geosite-apple* from raw.githubusercontent.com / jsdelivr,
-                // which time out on Iranian DNS and stall startup/proxyless-hedge. Aimobix's own
-                // Smart Routing toggle drives offline split-tunnel (*.ir + Iranian domains) AND
-                // OS-level Iranian app exclusions instead — fast, deterministic, zero downloads.
+                // Keep remote GitHub smart_routing OFF (blocked in Iran -> stalls); apply offline
+                // Iran domain bypass + Lantern native AdBlock + DNS-layer multi-source AdBlock.
                 runCatching { Mobile.setSmartRoutingEnabled(false) }
-                applyIranBypassRules(smartRouting)
+                runCatching { Mobile.setBlockAdsEnabled(policy.blockAds) }
+                applyIranBypassRules(policy.smartRouting)
+
                 onStatus("Establishing tunnel…")
                 val targetTag = preferredServerTag.ifBlank { LanternServers.AUTO_TAG }
                 val tVpn = SystemClock.elapsedRealtime()
                 if (targetTag != LanternServers.AUTO_TAG) {
                     ConnectTrace.record("Mobile.connectToServer($targetTag)…")
-                    Mobile.connectToServer(targetTag)
-                    ConnectTrace.record("Mobile.connectToServer returned (${SystemClock.elapsedRealtime() - tVpn}ms)")
+                    val pinnedResult = runCatching { Mobile.connectToServer(targetTag) }
+                    if (pinnedResult.isFailure) {
+                        AppLog.warn(
+                            LogCategory.SERVER,
+                            "Pinned server $targetTag failed (${describeChain(pinnedResult.exceptionOrNull()!!)}); falling back to auto"
+                        )
+                        preferredServerTag = LanternServers.AUTO_TAG
+                        VpnStateBus.setSelectedConfigTag(LanternServers.AUTO_TAG)
+                        Mobile.startVPN()
+                    }
+                    ConnectTrace.record("Tunnel dial returned (${SystemClock.elapsedRealtime() - tVpn}ms)")
                 } else {
                     ConnectTrace.record("Mobile.startVPN()…")
                     Mobile.startVPN()
                     ConnectTrace.record("Mobile.startVPN() returned (${SystemClock.elapsedRealtime() - tVpn}ms)")
                 }
 
-                // Poll briefly in case core state flips a tick after startVPN() returns.
                 onStatus("Verifying tunnel…")
                 var connected = false
                 repeat(CONNECTED_POLL_ATTEMPTS) { attempt ->
@@ -561,9 +594,8 @@ private class RealLanternBridge : LanternBridge {
                         ConnectTrace.record("Location: $loc")
                     }
 
-                // Arm post-connect cellular/call-handover recovery only after the tunnel is live.
                 DefaultNetworkMonitor.setRecoveryArmed(true)
-                bgScope.launch { refreshServerConfigs() }
+                bgScope.launch { refreshServerConfigs(fetchRemote = false) }
                 startWatchdog(vpnService, onStatus)
             }
         }
@@ -571,10 +603,13 @@ private class RealLanternBridge : LanternBridge {
 
     override suspend fun stop() {
         withContext(Dispatchers.IO) {
+            userWantsConnected = false
             ConnectTrace.record("bridge.stop()")
             DefaultNetworkMonitor.setRecoveryArmed(false)
             recoveryJob?.cancel()
             recoveryJob = null
+            reconnectJob?.cancel()
+            reconnectJob = null
             serverTestJob?.cancel()
             serverTestJob = null
             VpnStateBus.setTestingConfigs(false)
@@ -583,7 +618,6 @@ private class RealLanternBridge : LanternBridge {
             adapter?.closeTun()
             platformDelegate.detach()
             socketGuard.clear()
-            // Never gate stopVPN() on isVPNConnected(): a tunnel stuck mid-restart must still stop.
             if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
                 runCatching { Mobile.stopVPN() }
                     .onFailure { t ->
@@ -602,25 +636,43 @@ private class RealLanternBridge : LanternBridge {
         withContext(Dispatchers.IO) {
             if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
                 runCatching { Mobile.sendConfigRequest() }
+                    .onSuccess { AppLog.info(LogCategory.SERVER, "Manual SendConfigRequest succeeded") }
+                    .onFailure { t -> AppLog.warn(LogCategory.SERVER, "SendConfigRequest failed: ${describeChain(t)}") }
             }
         }
     }
 
-    override suspend fun setSmartRouting(enabled: Boolean) {
+    override suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean) {
         withContext(Dispatchers.IO) {
-            currentSmartRouting = enabled
+            val prev = currentPolicy
+            currentPolicy = policy
+            GlobalDnsResolver.updateConfig(policy.dnsConfig)
+
             if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
                 runCatching {
-                    // Keep core remote smart_routing OFF (blocked GitHub rule-sets); apply
-                    // Aimobix's offline Iran split-tunnel + OS-level app exclusions cleanly.
                     runCatching { Mobile.setSmartRoutingEnabled(false) }
-                    applyIranBypassRules(enabled)
-                    if (runCatching { Mobile.isVPNConnected() }.getOrDefault(false)) {
+                    if (prev.blockAds != policy.blockAds) {
+                        runCatching { Mobile.setBlockAdsEnabled(policy.blockAds) }
+                        AppLog.info(LogCategory.ADBLOCK, "Lantern native BlockAds -> ${policy.blockAds}")
+                    }
+                    if (prev.smartRouting != policy.smartRouting) {
+                        applyIranBypassRules(policy.smartRouting)
+                    }
+                    val tunnelUp = runCatching { Mobile.isVPNConnected() }.getOrDefault(false)
+                    val needTunRebuild = prev.appRoutingMode != policy.appRoutingMode ||
+                        prev.excludedPackages != policy.excludedPackages ||
+                        prev.smartRouting != policy.smartRouting ||
+                        prev.dnsConfig.mode != policy.dnsConfig.mode ||
+                        prev.dnsConfig.presetId != policy.dnsConfig.presetId ||
+                        prev.dnsConfig.customIpv4Primary != policy.dnsConfig.customIpv4Primary ||
+                        prev.dnsConfig.customIpv6Primary != policy.dnsConfig.customIpv6Primary
+                    if (tunnelUp && (restartIfNeeded || needTunRebuild)) {
+                        GlobalDnsResolver.clearCache()
+                        AppLog.info(LogCategory.VPN, "Rebuilding tunnel to apply updated policy")
                         Mobile.restartVPN()
                     }
-                    ConnectTrace.record("Applied offline IranSmartRouting=$enabled live")
                 }.onFailure { t ->
-                    ConnectTrace.record("setSmartRouting($enabled) err: ${describeChain(t)}")
+                    AppLog.warn(LogCategory.VPN, "applyPolicy err: ${describeChain(t)}")
                 }
             }
         }
@@ -630,7 +682,6 @@ private class RealLanternBridge : LanternBridge {
         runCatching {
             val prefs = context.applicationContext.getSharedPreferences("aimobix_prefs_v1", Context.MODE_PRIVATE)
             val smartOn = prefs.getBoolean("smart_routing", true)
-            currentSmartRouting = smartOn
             val file = File(resolveDataDir(context), "split-tunnel.json")
             val existing = if (file.exists()) runCatching { file.readText(Charsets.UTF_8) }.getOrNull() else null
             if (!IranBypassProfile.hasAllCanonicalSuffixes(existing)) {
@@ -677,9 +728,18 @@ private class RealLanternBridge : LanternBridge {
         }
     }
 
-    override suspend fun refreshServerConfigs(): List<ServerConfigItem> = withContext(Dispatchers.IO) {
+    override suspend fun refreshServerConfigs(fetchRemote: Boolean): List<ServerConfigItem> = withContext(Dispatchers.IO) {
         if (!nativeReady || !runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
             return@withContext emptyList()
+        }
+        if (fetchRemote) {
+            VpnStateBus.setTestingConfigs(true)
+            AppLog.info(LogCategory.SERVER, "Manual Lantern config refresh requested…")
+            runCatching { Mobile.sendConfigRequest() }
+                .onFailure { t ->
+                    AppLog.warn(LogCategory.SERVER, "Manual SendConfigRequest warn: ${describeChain(t)}")
+                }
+            delay(800L)
         }
         val raw = runCatching { Mobile.getAvailableServers() }.getOrNull().orEmpty()
         val liveSelected = runCatching { Mobile.getSelectedServer() }.getOrNull().orEmpty().trim()
@@ -694,6 +754,12 @@ private class RealLanternBridge : LanternBridge {
             isTesting = VpnStateBus.isTestingConfigs.value,
         )
         VpnStateBus.updateServerConfigs(parsed, activeSelected)
+        if (fetchRemote) {
+            val locations = LanternServers.groupByLocation(parsed).size
+            AppLog.info(LogCategory.SERVER, "Loaded $locations location(s), ${parsed.size} total server(s) from Lantern")
+            // Also trigger URL tests right after manual update so latencies populate cleanly.
+            runCatching { testServerConfigs() }
+        }
         parsed
     }
 
@@ -706,20 +772,26 @@ private class RealLanternBridge : LanternBridge {
             serverTestJob = bgScope.launch {
                 try {
                     VpnStateBus.setTestingConfigs(true)
-                    refreshServerConfigs()
-                    ConnectTrace.record("Running Lantern URL tests…")
+                    refreshServerConfigs(fetchRemote = false)
+                    AppLog.info(LogCategory.SERVER, "Running Lantern URL tests…")
                     runCatching { Mobile.runURLTests() }
                         .onFailure { t ->
-                            ConnectTrace.record("runURLTests warn: ${describeChain(t)}")
+                            AppLog.warn(LogCategory.SERVER, "runURLTests warn: ${describeChain(t)}")
                         }
-                    // Poll live server latencies like official Lantern while probes complete.
                     repeat(SERVER_TEST_POLL_COUNT) {
                         delay(SERVER_TEST_POLL_INTERVAL_MS)
-                        refreshServerConfigs()
+                        refreshServerConfigs(fetchRemote = false)
                     }
+                    val snap = VpnStateBus.serverConfigs.value
+                    val online = snap.count { it.delayMs > 0 && it.consecutiveFailures == 0 }
+                    val best = snap.filter { it.delayMs > 0 && it.consecutiveFailures == 0 }.minByOrNull { it.delayMs }
+                    AppLog.info(
+                        LogCategory.SPEED,
+                        "Server test finished: $online/${snap.size} reachable${if (best != null) " best=${best.city.ifBlank { best.tag }} ${best.delayMs}ms" else ""}"
+                    )
                 } finally {
                     VpnStateBus.setTestingConfigs(false)
-                    refreshServerConfigs()
+                    refreshServerConfigs(fetchRemote = false)
                 }
             }
         }
@@ -730,13 +802,13 @@ private class RealLanternBridge : LanternBridge {
             val clean = tag.trim().ifBlank { LanternServers.AUTO_TAG }
             preferredServerTag = clean
             VpnStateBus.setSelectedConfigTag(clean)
+            AppLog.info(LogCategory.SERVER, "Selected server -> $clean")
             if (nativeReady &&
                 runCatching { Mobile.isRadianceConnected() }.getOrDefault(false) &&
                 runCatching { Mobile.isVPNConnected() }.getOrDefault(false)
             ) {
                 runCatching {
                     Mobile.connectToServer(clean)
-                    ConnectTrace.record("Switched server -> $clean")
                     delay(350L)
                     val loc = runCatching { Mobile.getAutoLocation() }.getOrNull()
                         ?.let { LanternServers.formatLocationText(it) }
@@ -745,67 +817,117 @@ private class RealLanternBridge : LanternBridge {
                         cachedLocation = loc
                         VpnStateBus.updateLocation(loc)
                     }
-                    refreshServerConfigs()
+                    refreshServerConfigs(fetchRemote = false)
                 }.onFailure { t ->
-                    ConnectTrace.record("selectServer($clean) err: ${describeChain(t)}")
+                    AppLog.error(LogCategory.SERVER, "selectServer($clean) err: ${describeChain(t)}")
                 }
             } else {
-                refreshServerConfigs()
+                refreshServerConfigs(fetchRemote = false)
             }
         }
     }
 
     override fun selectedServerTag(): String = preferredServerTag
 
+    /**
+     * Hardened network recovery: NEVER drops an event during cooldown; instead sleeps the
+     * remaining cooldown so the final state after LTE <-> 3G <-> call handover ALWAYS recovers.
+     */
     private fun scheduleNetworkRecovery(vpnService: VpnService, reason: String) {
-        if (!nativeReady || activeVpnService !== vpnService) return
+        if (!nativeReady || !userWantsConnected || activeVpnService !== vpnService) return
         recoveryJob?.cancel()
         recoveryJob = bgScope.launch {
-            // Short settle debounce so LTE <-> 3G <-> Wi-Fi handover bursts collapse into one clean reset.
-            delay(600L)
+            delay(500L)
             recoveryMutex.withLock {
-                if (!nativeReady || activeVpnService !== vpnService) return@withLock
+                if (!nativeReady || !userWantsConnected || activeVpnService !== vpnService) return@withLock
                 if (!runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) return@withLock
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastNetworkResetMs < SpeedConfigProfile.NETWORK_RESET_COOLDOWN_MS) return@withLock
-                lastNetworkResetMs = now
+
+                val elapsedSinceLast = SystemClock.elapsedRealtime() - lastNetworkResetMs
+                if (elapsedSinceLast < SpeedConfigProfile.NETWORK_RESET_COOLDOWN_MS) {
+                    delay(SpeedConfigProfile.NETWORK_RESET_COOLDOWN_MS - elapsedSinceLast)
+                    if (!nativeReady || !userWantsConnected || activeVpnService !== vpnService) return@withLock
+                }
+                lastNetworkResetMs = SystemClock.elapsedRealtime()
 
                 val phys = DefaultNetworkMonitor.physicalNetwork()
                 runCatching {
                     vpnService.setUnderlyingNetworks(if (phys != null) arrayOf(phys) else null)
                 }
                 if (phys == null) {
-                    ConnectTrace.record("NetRecovery($reason): waiting for physical link")
+                    AppLog.warn(LogCategory.NET, "NetRecovery($reason): waiting for physical link")
                     return@withLock
                 }
 
+                GlobalDnsResolver.clearCache()
                 DefaultNetworkMonitor.forceRepublishCurrentInterface()
                 ConnectTrace.record("NetRecovery($reason): Mobile.resetNetwork()")
                 runCatching { Mobile.resetNetwork() }
                     .onFailure { t ->
-                        ConnectTrace.record("resetNetwork warn: ${describeChain(t)}")
+                        AppLog.warn(LogCategory.NET, "resetNetwork warn: ${describeChain(t)}")
                     }
 
-                // Verify tunnel stayed responsive after hard voice-call bearer swaps; restart once if dead.
-                delay(3_500L)
-                if (activeVpnService !== vpnService) return@withLock
+                delay(3_200L)
+                if (!userWantsConnected || activeVpnService !== vpnService) return@withLock
                 val stillUp = runCatching { Mobile.isVPNConnected() }.getOrDefault(false)
-                val restartNow = SystemClock.elapsedRealtime()
-                if (!stillUp &&
-                    restartNow - lastTunnelRestartMs >= SpeedConfigProfile.TUNNEL_RESTART_COOLDOWN_MS &&
-                    restartInFlight.compareAndSet(false, true)
-                ) {
-                    lastTunnelRestartMs = restartNow
-                    try {
-                        ConnectTrace.record("NetRecovery: tunnel dropped after handover; restarting")
-                        Mobile.restartVPN()
-                    } catch (t: Throwable) {
-                        ConnectTrace.record("NetRecovery restart warn: ${describeChain(t)}")
-                    } finally {
-                        restartInFlight.set(false)
-                    }
+                if (!stillUp) {
+                    scheduleAutoReconnect(vpnService, "tunnel dropped after $reason")
                 }
             }
+        }
+    }
+
+    /** Automatic exponential-backoff reconnect when the tunnel drops unexpectedly. */
+    private fun scheduleAutoReconnect(vpnService: VpnService, reason: String) {
+        if (!userWantsConnected || activeVpnService !== vpnService) return
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = bgScope.launch {
+            val backoffs = listOf(1_500L, 3_500L, 7_000L, 14_000L)
+            for ((idx, waitMs) in backoffs.withIndex()) {
+                if (!userWantsConnected || activeVpnService !== vpnService) return@launch
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastTunnelRestartMs < 2_000L) delay(2_000L)
+                AppLog.warn(LogCategory.VPN, "Auto-reconnect attempt ${idx + 1}/${backoffs.size} ($reason)")
+                VpnStateBus.updateDetail("Reconnecting (${idx + 1})…")
+
+                if (DefaultNetworkMonitor.physicalNetwork() == null) {
+                    delay(waitMs)
+                    continue
+                }
+                if (runCatching { Mobile.isVPNConnected() }.getOrDefault(false)) {
+                    AppLog.info(LogCategory.VPN, "Auto-reconnect skipped — tunnel already back up")
+                    return@launch
+                }
+                if (!restartInFlight.compareAndSet(false, true)) {
+                    delay(waitMs)
+                    continue
+                }
+                lastTunnelRestartMs = SystemClock.elapsedRealtime()
+                val ok = try {
+                    GlobalDnsResolver.clearCache()
+                    val restarted = runCatching { Mobile.restartVPN() }.isSuccess
+                    if (!restarted) {
+                        runCatching { Mobile.stopVPN() }
+                        runCatching { Mobile.setSmartRoutingEnabled(false) }
+                        runCatching { Mobile.setBlockAdsEnabled(currentPolicy.blockAds) }
+                        applyIranBypassRules(currentPolicy.smartRouting)
+                        Mobile.startVPN()
+                    }
+                    delay(1_200L)
+                    runCatching { Mobile.isVPNConnected() }.getOrDefault(false)
+                } catch (t: Throwable) {
+                    AppLog.warn(LogCategory.VPN, "Auto-reconnect attempt ${idx + 1} failed: ${describeChain(t)}")
+                    false
+                } finally {
+                    restartInFlight.set(false)
+                }
+                if (ok) {
+                    AppLog.info(LogCategory.VPN, "Auto-reconnect SUCCEEDED on attempt ${idx + 1}")
+                    VpnStateBus.setConnected(LanternEngine.ID, cachedLocation)
+                    return@launch
+                }
+                delay(waitMs)
+            }
+            AppLog.error(LogCategory.VPN, "Auto-reconnect exhausted; waiting for next network restore")
         }
     }
 
@@ -821,6 +943,9 @@ private class RealLanternBridge : LanternBridge {
             isTunnelActive = { isRunning() },
             onRecoverNetwork = { reason ->
                 scheduleNetworkRecovery(vpnService, reason)
+            },
+            onUnexpectedDisconnect = { reason ->
+                scheduleAutoReconnect(vpnService, reason)
             },
             onRequestConfigRefresh = {
                 if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
@@ -875,11 +1000,6 @@ private class RealLanternBridge : LanternBridge {
         return parts.joinToString(" ← ")
     }
 
-    /**
-     * Long-lived delegate passed once to `Mobile.startIPCServer(...)` so Radiance can
-     * start fetching server configs during app launch warm-up and seamlessly bind to
-     * whichever live `LanternPlatformAdapter` / `VpnService` runs each tunnel session.
-     */
     private class MutablePlatformDelegate(
         private val socketGuard: SocketGuard,
     ) : PlatformInterface {
@@ -914,8 +1034,6 @@ private class RealLanternBridge : LanternBridge {
             current = null
         }
 
-        // Always expose LocalResolver & real OS interfaces even during warmUp() before VpnService attaches,
-        // matching official getlantern/lantern PlatformInterfaceWrapper parity.
         override fun localDNSTransport(): LocalDNSTransport = AimobixLocalResolver
 
         override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
@@ -927,8 +1045,6 @@ private class RealLanternBridge : LanternBridge {
             if (live != null) {
                 live.autoDetectInterfaceControl(fd)
             } else {
-                // Bind warm-up sockets to the physical uplink and track them so openTun()
-                // protects every still-open socket before StrictRoute activates.
                 runCatching {
                     socketGuard.protectOrBind(
                         fd = fd,
@@ -988,7 +1104,7 @@ private class RealLanternBridge : LanternBridge {
 
         override fun underNetworkExtension(): Boolean = false
         override fun includeAllNetworks(): Boolean = false
-        override fun clearDNSCache() { current?.clearDNSCache() }
+        override fun clearDNSCache() { GlobalDnsResolver.clearCache() }
         override fun readWIFIState(): WIFIState? = null
         override fun registerMyInterface(name: String?) { current?.registerMyInterface(name) }
         override fun sendNotification(notification: Notification?) {}

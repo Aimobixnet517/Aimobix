@@ -1,6 +1,7 @@
 package io.aimobix.vpn.engine
 
 import android.net.VpnService
+import io.aimobix.vpn.model.GlobalVpnPolicy
 
 /**
  * Compiled when `app/libs/liblantern.aar` has not yet been generated locally.
@@ -17,7 +18,7 @@ private class UnbundledLanternBridge : LanternBridge {
     override suspend fun start(
         vpnService: VpnService,
         createBuilder: () -> VpnService.Builder,
-        smartRouting: Boolean,
+        policy: GlobalVpnPolicy,
         onStatus: (String) -> Unit,
         onLocation: (String) -> Unit,
     ) {

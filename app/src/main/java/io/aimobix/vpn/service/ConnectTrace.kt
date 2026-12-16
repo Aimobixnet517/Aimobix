@@ -1,5 +1,7 @@
 package io.aimobix.vpn.service
 
+import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.model.LogLevel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -7,10 +9,8 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Lightweight, zero-permission local step-by-step trace recorder for VPN connection attempts.
- * Keeps the last [MAX_LINES] timestamped steps in memory (for the live on-screen glass trace pill),
- * extracts relevant diagnostic highlights from `.lantern/logs`, and persists a rolling copy to
- * `filesDir/connect_trace.txt` (capped at [MAX_FILE_BYTES]).
+ * Step-by-step connection trace recorder (last [MAX_LINES] steps for the Home floating trace card),
+ * forwarding every event automatically into [AppLog] so Settings -> Log records everything live.
  */
 object ConnectTrace {
 
@@ -26,7 +26,7 @@ object ConnectTrace {
         RegexOption.IGNORE_CASE,
     )
     private val TRAFFIC_REGEX = Regex(
-        "samizdat|shadowsocks|vless|vmess|trojan|hysteria|proxyless|url.?test|auto.?select|outbound/(?!direct)|tun-in|handshake|dial|timeout|reset|eof|refused|unreachable|no route|self-capture",
+        "samizdat|shadowsocks|vless|vmess|trojan|hysteria|twiddle|proxyless|url.?test|auto.?select|outbound/(?!direct)|tun-in|handshake|dial|timeout|reset|eof|refused|unreachable|no route|self-capture",
         RegexOption.IGNORE_CASE,
     )
 
@@ -60,6 +60,7 @@ object ConnectTrace {
         if (dataDir != null) {
             lanternLogDir = File(dataDir, ".lantern/logs")
         }
+        AppLog.attachStorage(filesDir, dataDir)
     }
 
     fun setWarmUpSummary(summary: String) {
@@ -78,6 +79,7 @@ object ConnectTrace {
             }
             appendLocked(label, now)
         }
+        AppLog.info(LogCategory.VPN, label)
     }
 
     fun record(step: String) {
@@ -89,6 +91,22 @@ object ConnectTrace {
         synchronized(lock) {
             appendLocked(step, now)
         }
+        val lower = step.lowercase()
+        val level = when {
+            lower.contains("error") || lower.contains("failed") || lower.contains("timeout") -> LogLevel.ERROR
+            lower.contains("warn") || lower.contains("retry") || lower.contains("fallback") || lower.contains("stall") -> LogLevel.WARN
+            else -> LogLevel.INFO
+        }
+        val cat = when {
+            lower.contains("mtu") -> LogCategory.MTU
+            lower.contains("dns") -> LogCategory.DNS
+            lower.contains("server") || lower.contains("url test") -> LogCategory.SERVER
+            lower.contains("netmonitor") || lower.contains("netrecovery") || lower.contains("link") -> LogCategory.NET
+            lower.contains("call") || lower.contains("suspended") -> LogCategory.CALL
+            lower.contains("adblock") || lower.contains("block ads") -> LogCategory.ADBLOCK
+            else -> LogCategory.VPN
+        }
+        AppLog.append(level, cat, step)
     }
 
     fun refreshErrorDiagnostics(): String {

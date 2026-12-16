@@ -2,8 +2,14 @@ package io.aimobix.vpn.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import io.aimobix.vpn.engine.DnsConfigHelper
 import io.aimobix.vpn.model.AppLanguage
+import io.aimobix.vpn.model.AppRoutingMode
 import io.aimobix.vpn.model.AppSettings
+import io.aimobix.vpn.model.DnsConfig
+import io.aimobix.vpn.model.DnsMode
+import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.service.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,21 +25,72 @@ class PreferencesStore(context: Context) {
     private val _settings = MutableStateFlow(readSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
-    private fun readSettings(): AppSettings = AppSettings(
-        language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),
-        smartRouting = prefs.getBoolean(KEY_SMART_ROUTING, true),
-        autoRefreshIp = prefs.getBoolean(KEY_AUTO_IP, true),
-        dailyEngineSync = prefs.getBoolean(KEY_DAILY_SYNC, true),
-        selectedMethodId = prefs.getString(KEY_METHOD_ID, "lantern") ?: "lantern",
-    )
+    private fun readSettings(): AppSettings {
+        val rawExcluded = prefs.getStringSet(KEY_EXCLUDED_PACKAGES, emptySet())?.toSet().orEmpty()
+        val dns = DnsConfig(
+            mode = DnsMode.fromKey(prefs.getString(KEY_DNS_MODE, DnsMode.AUTO.key)),
+            presetId = prefs.getString(KEY_DNS_PRESET_ID, DnsConfigHelper.AUTO_ID) ?: DnsConfigHelper.AUTO_ID,
+            customDot = prefs.getString(KEY_DNS_CUSTOM_DOT, "").orEmpty(),
+            customDoh = prefs.getString(KEY_DNS_CUSTOM_DOH, "").orEmpty(),
+            customIpv4Primary = prefs.getString(KEY_DNS_CUSTOM_V4_1, "").orEmpty(),
+            customIpv4Secondary = prefs.getString(KEY_DNS_CUSTOM_V4_2, "").orEmpty(),
+            customIpv6Primary = prefs.getString(KEY_DNS_CUSTOM_V6_1, "").orEmpty(),
+            customIpv6Secondary = prefs.getString(KEY_DNS_CUSTOM_V6_2, "").orEmpty(),
+        )
+        return AppSettings(
+            language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),
+            smartRouting = prefs.getBoolean(KEY_SMART_ROUTING, true),
+            appRoutingMode = AppRoutingMode.fromKey(prefs.getString(KEY_APP_ROUTING_MODE, AppRoutingMode.EXCLUDE_SELECTED.key)),
+            excludedPackages = rawExcluded,
+            blockAds = prefs.getBoolean(KEY_BLOCK_ADS, false),
+            dnsConfig = dns,
+            autoRefreshIp = prefs.getBoolean(KEY_AUTO_IP, true),
+            dailyEngineSync = prefs.getBoolean(KEY_DAILY_SYNC, true),
+            selectedMethodId = prefs.getString(KEY_METHOD_ID, "lantern") ?: "lantern",
+        )
+    }
 
     fun setLanguage(language: AppLanguage) {
         prefs.edit().putString(KEY_LANG, language.code).apply()
         _settings.value = readSettings()
+        AppLog.info(LogCategory.APP, "Language changed -> ${language.code}")
     }
 
     fun setSmartRouting(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SMART_ROUTING, enabled).apply()
+        _settings.value = readSettings()
+        AppLog.info(LogCategory.VPN, "Smart routing -> $enabled")
+    }
+
+    fun setAppRoutingMode(mode: AppRoutingMode) {
+        prefs.edit().putString(KEY_APP_ROUTING_MODE, mode.key).apply()
+        _settings.value = readSettings()
+        AppLog.info(LogCategory.VPN, "Split tunnel mode -> ${mode.key}")
+    }
+
+    fun setExcludedPackages(packages: Set<String>) {
+        prefs.edit().putStringSet(KEY_EXCLUDED_PACKAGES, packages.toSet()).apply()
+        _settings.value = readSettings()
+        AppLog.info(LogCategory.VPN, "Excluded apps updated -> count=${packages.size}")
+    }
+
+    fun setBlockAds(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLOCK_ADS, enabled).apply()
+        _settings.value = readSettings()
+        AppLog.info(LogCategory.ADBLOCK, "Block ads toggle -> $enabled")
+    }
+
+    fun setDnsConfig(dns: DnsConfig) {
+        prefs.edit()
+            .putString(KEY_DNS_MODE, dns.mode.key)
+            .putString(KEY_DNS_PRESET_ID, dns.presetId)
+            .putString(KEY_DNS_CUSTOM_DOT, dns.customDot.trim())
+            .putString(KEY_DNS_CUSTOM_DOH, dns.customDoh.trim())
+            .putString(KEY_DNS_CUSTOM_V4_1, dns.customIpv4Primary.trim())
+            .putString(KEY_DNS_CUSTOM_V4_2, dns.customIpv4Secondary.trim())
+            .putString(KEY_DNS_CUSTOM_V6_1, dns.customIpv6Primary.trim())
+            .putString(KEY_DNS_CUSTOM_V6_2, dns.customIpv6Secondary.trim())
+            .apply()
         _settings.value = readSettings()
     }
 
@@ -50,6 +107,7 @@ class PreferencesStore(context: Context) {
     fun setSelectedMethod(methodId: String) {
         prefs.edit().putString(KEY_METHOD_ID, methodId).apply()
         _settings.value = readSettings()
+        AppLog.info(LogCategory.APP, "Selected method -> $methodId")
     }
 
     fun saveCachedManifest(json: String, lastCheckedMs: Long, hasNewer: Boolean, verified: Boolean) {
@@ -85,6 +143,17 @@ class PreferencesStore(context: Context) {
         private const val PREFS_NAME = "aimobix_prefs_v1"
         private const val KEY_LANG = "lang"
         private const val KEY_SMART_ROUTING = "smart_routing"
+        private const val KEY_APP_ROUTING_MODE = "app_routing_mode"
+        private const val KEY_EXCLUDED_PACKAGES = "excluded_packages"
+        private const val KEY_BLOCK_ADS = "block_ads"
+        private const val KEY_DNS_MODE = "dns_mode"
+        private const val KEY_DNS_PRESET_ID = "dns_preset_id"
+        private const val KEY_DNS_CUSTOM_DOT = "dns_custom_dot"
+        private const val KEY_DNS_CUSTOM_DOH = "dns_custom_doh"
+        private const val KEY_DNS_CUSTOM_V4_1 = "dns_custom_v4_1"
+        private const val KEY_DNS_CUSTOM_V4_2 = "dns_custom_v4_2"
+        private const val KEY_DNS_CUSTOM_V6_1 = "dns_custom_v6_1"
+        private const val KEY_DNS_CUSTOM_V6_2 = "dns_custom_v6_2"
         private const val KEY_AUTO_IP = "auto_ip"
         private const val KEY_DAILY_SYNC = "daily_sync"
         private const val KEY_METHOD_ID = "selected_method"
