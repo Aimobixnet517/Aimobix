@@ -179,9 +179,11 @@ class ProtonTunnelService : VpnService() {
                     }
 
                     try {
+                        emitLog("WG UP try ${cand.label} port=${cand.port} (${index + 1}/${candidates.size})")
                         goBackend.setState(wgTunnel, Tunnel.State.UP, parsed)
                     } catch (t: Throwable) {
                         lastFailureMsg = describeFailure(t)
+                        emitLog("WG setState(UP) failed port=${cand.port}: $lastFailureMsg", isWarn = true)
                         writeLastProtonError(this, t)
                         if (t is BackendException && t.reason == BackendException.Reason.VPN_NOT_AUTHORIZED) {
                             break
@@ -282,8 +284,12 @@ class ProtonTunnelService : VpnService() {
         kickJob.cancel()
         if (cancelAttempt) return Triple(false, 0, "Cancelled")
         if (!rxConfirmed) {
+            val lastRx = runCatching { goBackend.getStatistics(wgTunnel).totalRx() }.getOrDefault(0L)
+            val lastTx = runCatching { goBackend.getStatistics(wgTunnel).totalTx() }.getOrDefault(0L)
+            emitLog("No WG rx on port=${cand.port} (tx=${lastTx}B rx=${lastRx}B)", isWarn = true)
             return Triple(false, 0, "No WireGuard handshake reply on port ${cand.port}")
         }
+        emitLog("WG handshake OK on port=${cand.port} — verifying HTTPS…")
 
         if (!isReload) {
             emitState(STATE_CONNECTING, cand.location, "Verifying real internet traffic…", "")
@@ -360,6 +366,16 @@ class ProtonTunnelService : VpnService() {
                 }
             }
         }
+    }
+
+    private fun emitLog(msg: String, isWarn: Boolean = false) {
+        val intent = Intent(BROADCAST_STATE).apply {
+            setPackage(packageName)
+            putExtra(EXTRA_STATE, STATE_LOG)
+            putExtra(EXTRA_DETAIL, msg)
+            putExtra(EXTRA_ERROR, if (isWarn) "warn" else "info")
+        }
+        sendBroadcast(intent)
     }
 
     private fun emitState(state: String, location: String, detail: String, error: String, workingPort: Int = 0) {
@@ -472,6 +488,7 @@ class ProtonTunnelService : VpnService() {
         const val STATE_DISCONNECTED = "disconnected"
         const val STATE_ERROR = "error"
         const val STATE_STATS = "stats"
+        const val STATE_LOG = "log"
 
         private const val NOTIFICATION_ID = 1002
         private const val ACTIVE_WG_FILE = ".active_wg.enc"

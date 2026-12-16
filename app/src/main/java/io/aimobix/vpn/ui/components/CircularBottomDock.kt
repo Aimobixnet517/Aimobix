@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -224,8 +225,8 @@ fun CircularBottomDock(
                             Brush.verticalGradient(
                                 colors = listOf(
                                     Color.White.copy(alpha = if (isDragging) 0.36f else 0.25f),
-                                    Color(0xFFFFD88B).copy(alpha = if (isDragging) 0.20f else 0.12f),
-                                    AimobixColors.FlameOrange.copy(alpha = if (isDragging) 0.22f else 0.14f),
+                                    AimobixColors.WordmarkHighlight.copy(alpha = if (isDragging) 0.22f else 0.13f),
+                                    AimobixColors.FlameOrange.copy(alpha = if (isDragging) 0.24f else 0.14f),
                                 )
                             )
                         )
@@ -291,56 +292,120 @@ fun CircularBottomDock(
                 }
             }
 
-            // Elevated 3D optical glass center "A" trigger opening Method Selector
+            // Pixel-perfect centered 3D optical glass "A" orb with kinetic iris opening shockwave!
+            val orbBurst = remember { Animatable(1f) }
+            val orbBurstDelayed = remember { Animatable(1f) }
+            val orbSpin by animateFloatAsState(
+                targetValue = if (methodsOpen) 360f else 0f,
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessLow),
+                label = "orbIrisSpin",
+            )
+
             Box(
-                modifier = Modifier
-                    .offset(y = (-14).dp)
-                    .size(64.dp)
-                    .graphicsLayer {
-                        scaleX = centerScale
-                        scaleY = centerScale
-                        rotationZ = dockLift * 8f
-                    }
-                    .glassSurface(
-                        shape = CircleShape,
-                        topAlpha = if (methodsOpen) 0.28f else 0.20f,
-                        bottomAlpha = 0.08f,
-                        borderTopAlpha = if (methodsOpen) 0.68f else 0.48f,
-                        borderBottomAlpha = 0.16f,
-                        accentTint = if (methodsOpen) AimobixColors.AmberGold else AimobixColors.FlameOrange,
-                        borderWidth = if (methodsOpen) 1.5.dp else 1.15.dp,
-                        tintColor = if (methodsOpen) Color(0xFF281204) else Color(0xFF171320),
-                        tintAlpha = 0.72f,
-                    )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onCenterAClick()
-                    },
+                modifier = Modifier.size(62.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.size(64.dp)) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.26f),
-                                Color.Transparent,
-                            ),
-                            center = Offset(size.width * 0.36f, size.height * 0.24f),
-                            radius = size.width * 0.48f,
-                        ),
-                        radius = size.width * 0.44f,
-                        center = Offset(size.width * 0.5f, size.height * 0.5f),
-                    )
+                // Expanding dual iris shockwave rings radiating outward on tap (unclipped)!
+                Canvas(modifier = Modifier.size(62.dp).graphicsLayer { clip = false }) {
+                    val p1 = orbBurst.value
+                    if (p1 < 0.99f) {
+                        drawCircle(
+                            color = AimobixColors.AmberGold.copy(alpha = (1f - p1) * 0.68f),
+                            radius = size.minDimension * (0.48f + p1 * 0.56f),
+                            style = Stroke(width = 2.4.dp.toPx() * (1f - p1 * 0.5f)),
+                        )
+                    }
+                    val p2 = orbBurstDelayed.value
+                    if (p2 < 0.99f) {
+                        drawCircle(
+                            color = AimobixColors.FlameOrange.copy(alpha = (1f - p2) * 0.48f),
+                            radius = size.minDimension * (0.44f + p2 * 0.72f),
+                            style = Stroke(width = 1.8.dp.toPx() * (1f - p2 * 0.5f)),
+                        )
+                    }
                 }
-                Canvas(modifier = Modifier.size(32.dp)) {
-                    drawAimobixMark(
-                        fillAlpha = 1f,
-                        glowIntensity = if (methodsOpen) 0.92f else 0.56f,
-                        drawRim = true,
-                    )
+
+                Box(
+                    modifier = Modifier
+                        .size(62.dp)
+                        .graphicsLayer {
+                            scaleX = centerScale
+                            scaleY = centerScale
+                        }
+                        .glassSurface(
+                            shape = CircleShape,
+                            topAlpha = if (methodsOpen) 0.30f else 0.20f,
+                            bottomAlpha = 0.08f,
+                            borderTopAlpha = if (methodsOpen) 0.72f else 0.50f,
+                            borderBottomAlpha = 0.18f,
+                            accentTint = if (methodsOpen) AimobixColors.AmberGold else AimobixColors.FlameOrange,
+                            borderWidth = if (methodsOpen) 1.55.dp else 1.2.dp,
+                            tintColor = if (methodsOpen) AimobixColors.AmbientGlow else Color(0xFF151420),
+                            tintAlpha = 0.80f,
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            scope.launch {
+                                orbBurst.snapTo(0f)
+                                orbBurst.animateTo(1f, tween(480))
+                            }
+                            scope.launch {
+                                orbBurstDelayed.snapTo(0f)
+                                orbBurstDelayed.animateTo(1f, tween(680))
+                            }
+                            onCenterAClick()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // Subtle optical lens sheen + sweeping orbital arc when active
+                    Canvas(modifier = Modifier.size(62.dp)) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.24f),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(size.width * 0.50f, size.height * 0.26f),
+                                radius = size.width * 0.46f,
+                            ),
+                            radius = size.width * 0.46f,
+                            center = center,
+                        )
+                        if (dockLift > 0.05f) {
+                            drawArc(
+                                brush = Brush.sweepGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        AimobixColors.AmberGold.copy(alpha = 0.85f * dockLift),
+                                        Color.Transparent,
+                                    )
+                                ),
+                                startAngle = orbSpin - 90f,
+                                sweepAngle = 150f,
+                                useCenter = false,
+                                style = Stroke(width = 2.dp.toPx()),
+                            )
+                        }
+                    }
+                    // Optically centered canonical Aimobix "A" (shifts -1dp Y for visual centroid match)
+                    Canvas(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .graphicsLayer {
+                                translationY = -1.dp.toPx()
+                                scaleX = 1f + dockLift * 0.08f
+                                scaleY = 1f + dockLift * 0.08f
+                            }
+                    ) {
+                        drawAimobixMark(
+                            fillAlpha = 1f,
+                            glowIntensity = if (methodsOpen) 0.96f else 0.60f,
+                            drawRim = true,
+                        )
+                    }
                 }
             }
         }

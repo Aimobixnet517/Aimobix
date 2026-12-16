@@ -71,6 +71,14 @@ class AimobixVpnService : VpnService() {
         ConnectTrace.record("Service.onCreate()")
     }
 
+    private fun connectingNotificationText(methodId: String): String =
+        if (methodId == ProtonEngine.ID) getString(R.string.vpn_notification_connecting_proton)
+        else getString(R.string.vpn_notification_connecting)
+
+    private fun connectedNotificationText(methodId: String): String =
+        if (methodId == ProtonEngine.ID) getString(R.string.vpn_notification_connected_proton)
+        else getString(R.string.vpn_notification_connected)
+
     private fun currentPolicy(): GlobalVpnPolicy {
         val settings = preferencesStore.settings.value
         AdBlockRepository.setEnabled(settings.blockAds)
@@ -160,7 +168,7 @@ class AimobixVpnService : VpnService() {
                         disconnectNow = { stopTunnel(stopServiceAfter = false) },
                         reconnectNow = {
                             if (!userDisconnected) {
-                                promoteForeground(getString(R.string.vpn_notification_connecting))
+                                promoteForeground(connectingNotificationText(methodAtTrigger))
                                 startTunnel(methodAtTrigger, currentPolicy())
                             }
                         },
@@ -180,7 +188,7 @@ class AimobixVpnService : VpnService() {
                 val methodId = intent?.getStringExtra(EXTRA_METHOD_ID) ?: LanternEngine.ID
                 val previousMethod = activeMethodId
                 activeMethodId = methodId
-                val promoted = promoteForeground(getString(R.string.vpn_notification_connecting))
+                val promoted = promoteForeground(connectingNotificationText(methodId))
                 if (!promoted) {
                     val msg = "Could not start VPN foreground service"
                     ConnectTrace.record(msg)
@@ -247,7 +255,7 @@ class AimobixVpnService : VpnService() {
                     LiveTelemetryTracker.start(
                         onStallDetected = { requestDnsFailover(this@AimobixVpnService) }
                     )
-                    promoteForeground(getString(R.string.vpn_notification_connected))
+                    promoteForeground(connectedNotificationText(methodId))
                     refreshQuickTile()
                 }
                 if (!published) {

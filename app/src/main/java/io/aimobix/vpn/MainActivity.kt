@@ -12,11 +12,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import io.aimobix.vpn.service.AimobixVpnService
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.AimobixRoot
+import io.aimobix.vpn.ui.theme.AimobixColors
 import io.aimobix.vpn.ui.theme.AimobixTheme
+import io.aimobix.vpn.ui.theme.AimobixThemePalettes
 
 class MainActivity : ComponentActivity() {
 
@@ -51,9 +55,13 @@ class MainActivity : ComponentActivity() {
         ConnectTrace.attachStorage(filesDir, dataRoot)
 
         val app = application as AimobixApp
+        // Apply saved dynamic theme BEFORE first Compose frame so SplashOverlay matches immediately!
+        AimobixColors.applyPalette(AimobixThemePalettes.resolve(app.preferencesStore.settings.value))
 
         setContent {
-            AimobixTheme {
+            val appSettings by app.preferencesStore.settings.collectAsState()
+            val activePalette = AimobixThemePalettes.resolve(appSettings)
+            AimobixTheme(palette = activePalette) {
                 AimobixRoot(
                     preferencesStore = app.preferencesStore,
                     publicIpService = app.publicIpService,

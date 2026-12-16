@@ -267,6 +267,7 @@ object ProtonStore {
             accountHint = sessionCache.accountEmail.ifBlank {
                 if (sessionCache.isLoggedIn) "UID ••••${sessionCache.uid.takeLast(4)}" else ""
             },
+            accountEmail = sessionCache.accountEmail,
             serverCount = serversCache.size,
             wgReadyCount = wgCount,
             ovpnUdpCount = udpCount,

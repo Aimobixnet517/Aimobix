@@ -73,15 +73,17 @@ fun SplashOverlay(
     }
     val segOuter = remember { Path() }
     val segInner = remember { Path() }
-    val backdropBrush = remember {
+    val activePalette = AimobixColors.ActivePalette
+    val backdropBrush = remember(activePalette) {
         Brush.radialGradient(
             colors = listOf(
-                Color(0xFF1F0C02),
+                AimobixColors.AmbientGlow,
                 AimobixColors.Obsidian,
                 Color(0xFF000000),
             )
         )
     }
+    val splashStrokeBrush = remember(activePalette) { AimobixLogoVector.unitBaseBrush() }
 
     fun finishGracefully(fast: Boolean) {
         if (isExiting) return
@@ -174,13 +176,13 @@ fun SplashOverlay(
                     }) {
                         drawPath(
                             path = segOuter,
-                            brush = AimobixLogoVector.unitBaseBrush,
+                            brush = splashStrokeBrush,
                             alpha = strokeFade,
                             style = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )
                         drawPath(
                             path = segInner,
-                            brush = AimobixLogoVector.unitBaseBrush,
+                            brush = splashStrokeBrush,
                             alpha = strokeFade,
                             style = Stroke(width = 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )

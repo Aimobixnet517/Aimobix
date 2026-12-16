@@ -160,17 +160,26 @@ fun ProtonAuthWebViewDialog(
         if (uid.isBlank() || token.isBlank()) return null
         val sessionId = SESSION_ID_REGEX.find(combined)?.groupValues?.getOrNull(1).orEmpty().trim()
         val base = ProtonStore.getSession()
-        return if (base.uid == uid && base.hasKeyPair) {
+        return if (base.uid == uid && base.hasEd25519Identity) {
             base.copy(authToken = token, sessionId = sessionId, fetchedAtEpochMs = System.currentTimeMillis())
         } else {
-            ProtonApiClient.ensureKeyPair(
+            val preserveIdentity = base.hasEd25519Identity && (base.uid.isBlank() || base.uid == uid || base.uid == "web-session")
+            val seed = if (preserveIdentity) {
+                base.copy(
+                    uid = uid,
+                    authToken = token,
+                    sessionId = sessionId,
+                    fetchedAtEpochMs = System.currentTimeMillis(),
+                )
+            } else {
                 ProtonSession(
                     uid = uid,
                     authToken = token,
                     sessionId = sessionId,
                     fetchedAtEpochMs = System.currentTimeMillis(),
                 )
-            )
+            }
+            ProtonApiClient.ensureKeyPair(seed, persist = true)
         }
     }
 
@@ -193,11 +202,21 @@ fun ProtonAuthWebViewDialog(
      */
     fun runAutoSessionProbeAndExtract(webView: WebView, cookieSession: ProtonSession?) {
         if (syncStarted.get()) return
-        val sessionSeed = ProtonApiClient.ensureKeyPair(cookieSession ?: ProtonStore.getSession())
-        if (cookieSession != null) {
-            ProtonStore.saveSession(sessionSeed)
-            capturedSession = sessionSeed
+        // CRITICAL: persist = true & reuse existing Ed25519 identity so the cert registered by JS
+        // matches the EXACT WireGuard private key later sent by ProtonTunnelService!
+        val existingStored = ProtonStore.getSession()
+        val chosenSeed = when {
+            cookieSession != null && cookieSession.hasEd25519Identity -> cookieSession
+            cookieSession != null && existingStored.hasEd25519Identity -> existingStored.copy(
+                uid = cookieSession.uid,
+                authToken = cookieSession.authToken,
+                sessionId = cookieSession.sessionId,
+            )
+            cookieSession != null -> cookieSession
+            else -> existingStored
         }
+        val sessionSeed = ProtonApiClient.ensureKeyPair(chosenSeed, persist = true)
+        capturedSession = sessionSeed
 
         val uidEsc = JSONObject.quote(sessionSeed.uid)
         val tokenEsc = JSONObject.quote(sessionSeed.authToken)
@@ -548,14 +567,20 @@ fun ProtonAuthWebViewDialog(
                                 if (!isTrustedOrigin()) return false
                                 if (!syncStarted.compareAndSet(false, true)) return false
                                 val cookieSess = readCookieSession()
-                                val uid = detectedUid.ifBlank { cookieSess?.uid.orEmpty() }.ifBlank { "web-session" }
-                                val tok = tokenHint.ifBlank { cookieSess?.authToken.orEmpty() }.ifBlank { "cookie-session" }
+                                val current = capturedSession?.takeIf { it.hasEd25519Identity }
+                                    ?: ProtonStore.getSession().takeIf { it.hasEd25519Identity }
+                                    ?: cookieSess
+                                    ?: ProtonStore.getSession()
+                                val uid = detectedUid.ifBlank { cookieSess?.uid.orEmpty() }.ifBlank { current.uid }.ifBlank { "web-session" }
+                                val tok = tokenHint.ifBlank { cookieSess?.authToken.orEmpty() }.ifBlank { current.authToken }.ifBlank { "cookie-session" }
                                 val base = ProtonApiClient.ensureKeyPair(
-                                    (cookieSess ?: ProtonStore.getSession()).copy(
+                                    current.copy(
                                         uid = uid,
                                         authToken = tok,
+                                        sessionId = cookieSess?.sessionId?.ifBlank { current.sessionId } ?: current.sessionId,
                                         fetchedAtEpochMs = System.currentTimeMillis(),
-                                    )
+                                    ),
+                                    persist = true,
                                 )
                                 ProtonStore.saveSession(base)
                                 mainHandler.post {
@@ -596,14 +621,20 @@ fun ProtonAuthWebViewDialog(
                                 }
                                 val fullLogicals = synchronized(logicalsChunks) { logicalsChunks.toString() }
                                 val cookieSess = readCookieSession()
+                                val identitySource = capturedSession?.takeIf { it.hasEd25519Identity }
+                                    ?: ProtonStore.getSession().takeIf { it.hasEd25519Identity }
+                                    ?: cookieSess
+                                    ?: ProtonStore.getSession()
                                 val active = ProtonApiClient.ensureKeyPair(
-                                    (capturedSession ?: cookieSess ?: ProtonStore.getSession()).let { cur ->
-                                        cur.copy(
-                                            uid = detectedUid.ifBlank { cur.uid }.ifBlank { "web-session" },
-                                            authToken = cookieSess?.authToken?.ifBlank { cur.authToken } ?: cur.authToken.ifBlank { "cookie-session" },
-                                            accountEmail = userEmail.ifBlank { cur.accountEmail },
-                                        )
-                                    }
+                                    identitySource.copy(
+                                        uid = detectedUid.ifBlank { identitySource.uid }.ifBlank { "web-session" },
+                                        authToken = cookieSess?.authToken?.ifBlank { identitySource.authToken }
+                                            ?: identitySource.authToken.ifBlank { "cookie-session" },
+                                        sessionId = cookieSess?.sessionId?.ifBlank { identitySource.sessionId }
+                                            ?: identitySource.sessionId,
+                                        accountEmail = userEmail.ifBlank { identitySource.accountEmail },
+                                    ),
+                                    persist = true,
                                 )
                                 scope.launch {
                                     val res = ProtonApiClient.ingestWebViewSyncPayload(

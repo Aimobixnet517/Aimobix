@@ -113,10 +113,11 @@ fun ConnectButton(
     }
     val traceSegment = remember { Path() }
     val innerTraceSegment = remember { Path() }
-    val idleFill = remember {
+    val activePalette = AimobixColors.ActivePalette
+    val idleFill = remember(activePalette) {
         Brush.linearGradient(
             colorStops = arrayOf(
-                0.00f to Color(0xFFFFEA8A),
+                0.00f to AimobixColors.WordmarkHighlight,
                 0.35f to AimobixColors.AmberMid,
                 0.72f to AimobixColors.FlameOrange,
                 1.00f to AimobixColors.EmberRed,

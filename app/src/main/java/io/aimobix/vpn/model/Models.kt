@@ -294,6 +294,10 @@ data class AppSettings(
     val autoRefreshIp: Boolean = true,
     val dailyEngineSync: Boolean = true,
     val selectedMethodId: String = "lantern",
+    val themeId: String = "amber",
+    val customThemeMono: Boolean = false,
+    val customThemePrimaryArgb: Int = 0xFFFF6D00.toInt(),
+    val customThemeSecondaryArgb: Int = 0xFFFFE047.toInt(),
 ) {
     fun toPolicy(): GlobalVpnPolicy = GlobalVpnPolicy(
         smartRouting = smartRouting,

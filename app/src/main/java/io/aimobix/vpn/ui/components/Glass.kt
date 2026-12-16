@@ -143,7 +143,7 @@ fun AmbientGlassBackdrop(
 
             val primaryGlow = if (isConnected) AimobixColors.ConnectedGreen else AimobixColors.FlameOrange
             val secondaryGlow = if (isConnected) Color(0xFF38BDF8) else AimobixColors.AmberGold
-            val coolGlow = if (isConnected) Color(0xFF10B981) else Color(0xFF5B7FFF)
+            val coolGlow = if (isConnected) Color(0xFF10B981) else AimobixColors.EmberRed
 
             // 1. Primary optical refraction orb behind the raised glass connect medallion
             val orb1Center = Offset(
@@ -173,7 +173,7 @@ fun AmbientGlassBackdrop(
                 brush = Brush.radialGradient(
                     colors = listOf(
                         coolGlow.copy(alpha = 0.22f),
-                        Color(0xFF7C3AED).copy(alpha = 0.08f),
+                        AimobixColors.FlameOrange.copy(alpha = 0.09f),
                         Color.Transparent,
                     ),
                     center = orb2Center,

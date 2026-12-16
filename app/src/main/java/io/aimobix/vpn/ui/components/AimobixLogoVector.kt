@@ -27,30 +27,26 @@ object AimobixLogoVector {
         }
     }
 
-    val unitBaseBrush: Brush by lazy {
-        Brush.linearGradient(
-            colorStops = arrayOf(
-                0.00f to AimobixColors.AmberGold,
-                0.35f to AimobixColors.AmberMid,
-                0.70f to AimobixColors.FlameOrange,
-                1.00f to AimobixColors.EmberRed,
-            ),
-            start = Offset(24f, 12f),
-            end = Offset(82f, 90f),
-        )
-    }
+    fun unitBaseBrush(): Brush = Brush.linearGradient(
+        colorStops = arrayOf(
+            0.00f to AimobixColors.AmberGold,
+            0.35f to AimobixColors.AmberMid,
+            0.70f to AimobixColors.FlameOrange,
+            1.00f to AimobixColors.EmberRed,
+        ),
+        start = Offset(24f, 12f),
+        end = Offset(82f, 90f),
+    )
 
-    val unitRimBrush: Brush by lazy {
-        Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.72f),
-                AimobixColors.AmberGold.copy(alpha = 0.85f),
-                AimobixColors.FlameOrange.copy(alpha = 0.25f),
-            ),
-            start = Offset(18f, 12f),
-            end = Offset(86f, 88f),
-        )
-    }
+    fun unitRimBrush(): Brush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.72f),
+            AimobixColors.AmberGold.copy(alpha = 0.85f),
+            AimobixColors.FlameOrange.copy(alpha = 0.28f),
+        ),
+        start = Offset(18f, 12f),
+        end = Offset(86f, 88f),
+    )
 
     fun buildOuterPath(scale: Float = 1f): Path = Path().apply {
         moveTo(46.69f * scale, 11.97f * scale)
@@ -115,7 +111,7 @@ object AimobixLogoVector {
 
             drawPath(
                 path = unitFullPath,
-                brush = unitBaseBrush,
+                brush = unitBaseBrush(),
                 alpha = fillAlpha,
             )
 
@@ -129,7 +125,7 @@ object AimobixLogoVector {
             if (drawRim) {
                 drawPath(
                     path = unitFullPath,
-                    brush = unitRimBrush,
+                    brush = unitRimBrush(),
                     alpha = fillAlpha,
                     style = Stroke(width = 1.6f),
                 )

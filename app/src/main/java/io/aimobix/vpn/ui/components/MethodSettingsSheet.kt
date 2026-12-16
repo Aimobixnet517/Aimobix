@@ -43,8 +43,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -377,39 +380,35 @@ fun MethodSettingsSheet(
                                 if (protonState.accountHint.isNotBlank()) {
                                     CredentialCopyRow(
                                         label = copy.protonConnectedAccount,
-                                        value = protonState.accountHint,
+                                        value = protonState.accountEmail.ifBlank { protonState.accountHint },
+                                        maskedByDefault = true,
                                         onCopy = {
-                                            if (!copyReady) {
-                                                Toast.makeText(ctx, copy.protonConnectFirstToCopy, Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                copySensitive(ctx, "Proton Account", protonState.accountHint, copy.copiedLabel)
-                                            }
+                                            copySensitive(
+                                                ctx,
+                                                "Proton Account",
+                                                protonState.accountEmail.ifBlank { protonState.accountHint },
+                                                copy.copiedLabel,
+                                            )
                                         },
                                     )
                                 }
                                 if (protonState.openVpnUsername.isNotBlank()) {
                                     CredentialCopyRow(
                                         label = copy.protonOvpnUsername,
-                                        value = if (copyReady) protonState.openVpnUsername else "••••••••",
+                                        value = protonState.openVpnUsername,
+                                        maskedByDefault = true,
                                         onCopy = {
-                                            if (!copyReady) {
-                                                Toast.makeText(ctx, copy.protonConnectFirstToCopy, Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                copySensitive(ctx, "Proton OpenVPN User", protonState.openVpnUsername, copy.copiedLabel)
-                                            }
+                                            copySensitive(ctx, "Proton OpenVPN User", protonState.openVpnUsername, copy.copiedLabel)
                                         },
                                     )
                                 }
                                 if (protonState.openVpnPassword.isNotBlank()) {
                                     CredentialCopyRow(
                                         label = copy.protonOvpnPassword,
-                                        value = "••••••••••••",
+                                        value = protonState.openVpnPassword,
+                                        maskedByDefault = true,
                                         onCopy = {
-                                            if (!copyReady) {
-                                                Toast.makeText(ctx, copy.protonConnectFirstToCopy, Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                copySensitive(ctx, "Proton OpenVPN Pass", protonState.openVpnPassword, copy.copiedLabel)
-                                            }
+                                            copySensitive(ctx, "Proton OpenVPN Pass", protonState.openVpnPassword, copy.copiedLabel)
                                         },
                                     )
                                 }
@@ -533,22 +532,23 @@ private fun MethodChip(
 private fun CredentialCopyRow(
     label: String,
     value: String,
+    maskedByDefault: Boolean = false,
     onCopy: () -> Unit,
 ) {
+    var revealed by remember(value, maskedByDefault) { mutableStateOf(!maskedByDefault) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(Color.White.copy(alpha = 0.06f))
-            .clickable(onClick = onCopy)
             .padding(horizontal = 10.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(text = label, fontSize = 9.5.sp, color = AimobixColors.TextSecondary)
             Text(
-                text = value,
+                text = if (revealed) value else "••••••••••••",
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 color = AimobixColors.TextPrimary,
@@ -556,11 +556,24 @@ private fun CredentialCopyRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (maskedByDefault) {
+            Text(
+                text = if (revealed) "🙈" else "👁",
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { revealed = !revealed }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
         Text(
             text = "⧉",
             fontSize = 14.sp,
             color = AimobixColors.AmberGold,
-            modifier = Modifier.padding(start = 8.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onCopy)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
         )
     }
 }

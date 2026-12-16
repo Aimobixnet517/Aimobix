@@ -104,7 +104,7 @@ object ProtonApiClient {
         }
 
     /** Ensures the session holds a persisted Proton-compatible Ed25519 identity + derived WG keypair. */
-    fun ensureKeyPair(session: ProtonSession, persist: Boolean = false): ProtonSession {
+    fun ensureKeyPair(session: ProtonSession, persist: Boolean = true): ProtonSession {
         if (session.hasEd25519Identity) return session
         val id = ProtonCrypto.generateIdentity()
         val updated = session.copy(

@@ -58,6 +58,10 @@ class PreferencesStore(context: Context) {
             autoRefreshIp = prefs.getBoolean(KEY_AUTO_IP, true),
             dailyEngineSync = prefs.getBoolean(KEY_DAILY_SYNC, true),
             selectedMethodId = prefs.getString(KEY_METHOD_ID, "lantern") ?: "lantern",
+            themeId = prefs.getString(KEY_THEME_ID, "amber") ?: "amber",
+            customThemeMono = prefs.getBoolean(KEY_THEME_CUSTOM_MONO, false),
+            customThemePrimaryArgb = prefs.getInt(KEY_THEME_CUSTOM_PRIMARY, 0xFFFF6D00.toInt()),
+            customThemeSecondaryArgb = prefs.getInt(KEY_THEME_CUSTOM_SECONDARY, 0xFFFFE047.toInt()),
         )
     }
 
@@ -135,6 +139,22 @@ class PreferencesStore(context: Context) {
         AppLog.info(LogCategory.APP, "Selected method -> $methodId")
     }
 
+    fun setTheme(
+        themeId: String,
+        customMono: Boolean = _settings.value.customThemeMono,
+        customPrimaryArgb: Int = _settings.value.customThemePrimaryArgb,
+        customSecondaryArgb: Int = _settings.value.customThemeSecondaryArgb,
+    ) {
+        prefs.edit()
+            .putString(KEY_THEME_ID, themeId)
+            .putBoolean(KEY_THEME_CUSTOM_MONO, customMono)
+            .putInt(KEY_THEME_CUSTOM_PRIMARY, customPrimaryArgb)
+            .putInt(KEY_THEME_CUSTOM_SECONDARY, customSecondaryArgb)
+            .apply()
+        _settings.value = readSettings()
+        AppLog.info(LogCategory.APP, "Theme changed -> $themeId (mono=$customMono)")
+    }
+
     fun saveCachedManifest(json: String, lastCheckedMs: Long, hasNewer: Boolean, verified: Boolean) {
         prefs.edit()
             .putString(KEY_MANIFEST_JSON, json)
@@ -189,6 +209,10 @@ class PreferencesStore(context: Context) {
         private const val KEY_AUTO_IP = "auto_ip"
         private const val KEY_DAILY_SYNC = "daily_sync"
         private const val KEY_METHOD_ID = "selected_method"
+        private const val KEY_THEME_ID = "theme_id"
+        private const val KEY_THEME_CUSTOM_MONO = "theme_custom_mono"
+        private const val KEY_THEME_CUSTOM_PRIMARY = "theme_custom_primary"
+        private const val KEY_THEME_CUSTOM_SECONDARY = "theme_custom_secondary"
         private const val KEY_MANIFEST_JSON = "engine_manifest_json"
         private const val KEY_MANIFEST_CHECKED_MS = "engine_manifest_checked_ms"
         private const val KEY_MANIFEST_HAS_NEWER = "engine_manifest_has_newer"

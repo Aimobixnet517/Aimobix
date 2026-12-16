@@ -128,6 +128,7 @@ data class ProtonUiState(
     val isLoggedIn: Boolean = false,
     val isSyncing: Boolean = false,
     val accountHint: String = "",
+    val accountEmail: String = "",
     val serverCount: Int = 0,
     val wgReadyCount: Int = 0,
     val ovpnUdpCount: Int = 0,

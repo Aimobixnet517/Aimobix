@@ -75,6 +75,15 @@ import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.service.AimobixVpnService
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
+import android.app.Activity
+import io.aimobix.vpn.ui.components.CustomThemePickerOverlay
+import io.aimobix.vpn.ui.components.ProtonAccountOverlay
+import io.aimobix.vpn.ui.components.ThemeRestartConfirmOverlay
+import io.aimobix.vpn.ui.theme.AimobixColors
+import io.aimobix.vpn.ui.theme.AimobixThemePalette
+import io.aimobix.vpn.ui.theme.AimobixThemePalettes
+import io.aimobix.vpn.ui.theme.AppIconSwitcher
+import kotlin.system.exitProcess
 import io.aimobix.vpn.service.LiveTelemetryTracker
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
@@ -132,6 +141,12 @@ fun AimobixRoot(
     var configsOpen by remember { mutableStateOf(false) }
     var methodSettingsOpen by remember { mutableStateOf(false) }
     var protonAuthOpen by remember { mutableStateOf(false) }
+    var protonAccountOpen by remember { mutableStateOf(false) }
+    var customThemeOpen by remember { mutableStateOf(false) }
+    var pendingThemePalette by remember { mutableStateOf<AimobixThemePalette?>(null) }
+    var pendingCustomMono by remember { mutableStateOf(false) }
+    var pendingCustomPrimaryArgb by remember { mutableStateOf(0) }
+    var pendingCustomSecondaryArgb by remember { mutableStateOf(0) }
     var protonInitialUrl by remember { mutableStateOf("https://account.protonvpn.com/login") }
     var youtubeChooserOpen by remember { mutableStateOf(false) }
 
@@ -415,6 +430,12 @@ fun AimobixRoot(
                                 methodSettingsOpen = false
                                 startProtonAccessFlow()
                             },
+                            onOpenProtonAccount = {
+                                methodsOpen = false
+                                configsOpen = false
+                                methodSettingsOpen = false
+                                protonAccountOpen = true
+                            },
                             onGitHubClick = { onOpenExternalUrl(AimobixLinks.GITHUB_URL) },
                             onTelegramClick = { onOpenExternalUrl(AimobixLinks.TELEGRAM_URL) },
                             onYouTubeClick = { youtubeChooserOpen = true },
@@ -426,6 +447,12 @@ fun AimobixRoot(
                             copy = copy,
                             onToggleAutoRefreshIp = { preferencesStore.setAutoRefreshIp(it) },
                             onChangeLanguage = { preferencesStore.setLanguage(it) },
+                            onSelectThemePreset = { palette ->
+                                pendingThemePalette = palette
+                            },
+                            onOpenCustomThemePicker = {
+                                customThemeOpen = true
+                            },
                             // Do NOT disconnect/restart VPN on settings changes — defer & notify on exit!
                             onChangeAppRoutingMode = { mode ->
                                 preferencesStore.setAppRoutingMode(mode)
@@ -617,6 +644,7 @@ fun AimobixRoot(
                 },
                 onUpdateProtonSettings = { updated ->
                     preferencesStore.setProtonSettings(updated)
+                    AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                     if (isConnected && isProtonSelected) pendingSettingsRestart = true
                 },
                 onOpenProtonAuth = {
@@ -636,6 +664,82 @@ fun AimobixRoot(
                         showReconnectNotice = true
                         pendingSettingsRestart = false
                     }
+                },
+            )
+
+            // Dedicated crash-free Proton Account modal (masked fields + eye toggles + logout!)
+            ProtonAccountOverlay(
+                visible = protonAccountOpen,
+                protonState = protonState,
+                language = settings.language,
+                onLogout = {
+                    protonAccountOpen = false
+                    ProtonStore.clearSession()
+                    AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                },
+                onDismiss = { protonAccountOpen = false },
+            )
+
+            // Full-spectrum HSV Custom Theme Studio (Mono or Dual-Tone)
+            CustomThemePickerOverlay(
+                visible = customThemeOpen,
+                initialMono = settings.customThemeMono,
+                initialPrimaryArgb = settings.customThemePrimaryArgb,
+                initialSecondaryArgb = settings.customThemeSecondaryArgb,
+                language = settings.language,
+                onApply = { isMono, c1Argb, c2Argb ->
+                    customThemeOpen = false
+                    pendingCustomMono = isMono
+                    pendingCustomPrimaryArgb = c1Argb
+                    pendingCustomSecondaryArgb = c2Argb
+                    pendingThemePalette = AimobixThemePalettes.buildCustom(
+                        isMono = isMono,
+                        primaryColor = Color(c1Argb),
+                        secondaryColor = Color(c2Argb),
+                    )
+                },
+                onDismiss = { customThemeOpen = false },
+            )
+
+            // Confirm immediately after picking any theme: close app now or apply later!
+            val themeToConfirm = pendingThemePalette
+            ThemeRestartConfirmOverlay(
+                visible = themeToConfirm != null,
+                palette = themeToConfirm ?: AimobixThemePalettes.resolve(settings),
+                language = settings.language,
+                onCloseAppNow = {
+                    val chosen = themeToConfirm ?: return@ThemeRestartConfirmOverlay
+                    if (chosen.id == "custom") {
+                        preferencesStore.setTheme(
+                            themeId = "custom",
+                            customMono = pendingCustomMono,
+                            customPrimaryArgb = pendingCustomPrimaryArgb,
+                            customSecondaryArgb = pendingCustomSecondaryArgb,
+                        )
+                    } else {
+                        preferencesStore.setTheme(themeId = chosen.id)
+                    }
+                    AimobixColors.applyPalette(chosen)
+                    AppIconSwitcher.applyIconForPalette(context, chosen)
+                    pendingThemePalette = null
+                    (context as? Activity)?.finishAffinity()
+                    exitProcess(0)
+                },
+                onLater = {
+                    val chosen = themeToConfirm ?: return@ThemeRestartConfirmOverlay
+                    if (chosen.id == "custom") {
+                        preferencesStore.setTheme(
+                            themeId = "custom",
+                            customMono = pendingCustomMono,
+                            customPrimaryArgb = pendingCustomPrimaryArgb,
+                            customSecondaryArgb = pendingCustomSecondaryArgb,
+                        )
+                    } else {
+                        preferencesStore.setTheme(themeId = chosen.id)
+                    }
+                    AimobixColors.applyPalette(chosen)
+                    AppIconSwitcher.applyIconForPalette(context, chosen)
+                    pendingThemePalette = null
                 },
             )
 

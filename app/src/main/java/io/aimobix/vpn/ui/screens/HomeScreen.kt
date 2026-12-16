@@ -91,6 +91,7 @@ fun HomeScreen(
     onOpenConfigs: () -> Unit,
     onOpenMethodSettings: () -> Unit,
     onOpenProtonAuth: () -> Unit,
+    onOpenProtonAccount: () -> Unit,
     onGitHubClick: () -> Unit,
     onTelegramClick: () -> Unit,
     onYouTubeClick: () -> Unit,
@@ -156,7 +157,7 @@ fun HomeScreen(
                         brush = Brush.linearGradient(
                             colors = listOf(
                                 Color.White,
-                                Color(0xFFFFEAB0),
+                                AimobixColors.WordmarkHighlight,
                                 AimobixColors.AmberMid,
                             )
                         ),
@@ -228,7 +229,11 @@ fun HomeScreen(
                         )
                         .clickable(enabled = !protonState.isSyncing) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenProtonAuth()
+                            if (protonState.isLoggedIn) {
+                                onOpenProtonAccount()
+                            } else {
+                                onOpenProtonAuth()
+                            }
                         }
                         .padding(horizontal = 16.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -251,7 +256,7 @@ fun HomeScreen(
                         text = when {
                             protonState.isSyncing -> copy.protonAuthSyncing
                             protonState.isLoggedIn ->
-                                "${copy.protonConnectedAccount}: ${protonState.accountHint} (${protonState.serverCount})"
+                                "${copy.protonConnectedAccount} (${protonState.serverCount})"
                             else -> copy.protonAuthButton
                         },
                         fontSize = 12.5.sp,

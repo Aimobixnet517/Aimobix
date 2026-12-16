@@ -104,13 +104,21 @@ fun MethodsRibbon(
     AnimatedVisibility(
         visible = visible,
         enter = slideInVertically(
-            initialOffsetY = { it },
-            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+            initialOffsetY = { it / 2 },
+            animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow),
+        ) + androidx.compose.animation.scaleIn(
+            initialScale = 0.80f,
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1.0f),
+            animationSpec = spring(dampingRatio = 0.66f, stiffness = Spring.StiffnessMediumLow),
         ) + fadeIn(tween(220)),
         exit = slideOutVertically(
-            targetOffsetY = { it },
-            animationSpec = tween(220),
-        ) + fadeOut(tween(160)),
+            targetOffsetY = { it / 2 },
+            animationSpec = tween(190),
+        ) + androidx.compose.animation.scaleOut(
+            targetScale = 0.84f,
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1.0f),
+            animationSpec = tween(170),
+        ) + fadeOut(tween(150)),
     ) {
         Box(
             modifier = Modifier

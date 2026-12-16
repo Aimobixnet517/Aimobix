@@ -90,8 +90,11 @@ import io.aimobix.vpn.ui.components.GlobeGlassBadge
 import io.aimobix.vpn.ui.components.LanguageGlassBadge
 import io.aimobix.vpn.ui.components.RoutingGlassBadge
 import io.aimobix.vpn.ui.components.glassSurface
+import io.aimobix.vpn.ui.components.ThemePresetPickerGrid
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
+import io.aimobix.vpn.ui.theme.AimobixThemePalette
+import io.aimobix.vpn.ui.theme.AimobixThemePalettes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -123,6 +126,8 @@ fun SettingsScreen(
     copy: AimobixCopy,
     onToggleAutoRefreshIp: (Boolean) -> Unit,
     onChangeLanguage: (AppLanguage) -> Unit,
+    onSelectThemePreset: (AimobixThemePalette) -> Unit,
+    onOpenCustomThemePicker: () -> Unit,
     onChangeAppRoutingMode: (AppRoutingMode) -> Unit,
     onUpdateExcludedPackages: (Set<String>) -> Unit,
     onToggleBlockAds: (Boolean) -> Unit,
@@ -149,6 +154,7 @@ fun SettingsScreen(
     var refreshingTail by remember { mutableStateOf(false) }
 
     // Accordion section expansion state — ALL collapsed by default!
+    var secTheme by remember { mutableStateOf(false) }
     var secGeneral by remember { mutableStateOf(false) }
     var secSplit by remember { mutableStateOf(false) }
     var secAdBlock by remember { mutableStateOf(false) }
@@ -228,7 +234,7 @@ fun SettingsScreen(
                     fontSize = 26.sp,
                     fontWeight = FontWeight.ExtraBold,
                     brush = Brush.linearGradient(
-                        colors = listOf(Color.White, Color(0xFFFFEAB0), AimobixColors.AmberMid),
+                        colors = listOf(Color.White, AimobixColors.WordmarkHighlight, AimobixColors.AmberMid),
                     ),
                 ),
             )
@@ -243,6 +249,28 @@ fun SettingsScreen(
                     .background(AimobixColors.AmberGold.copy(alpha = 0.14f))
                     .border(0.7.dp, AimobixColors.AmberGold.copy(alpha = 0.36f), RoundedCornerShape(percent = 50))
                     .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+
+        // 0. Theme & Launcher Icon (Collapsed by default)
+        val activeThemePalette = AimobixThemePalettes.resolve(settings)
+        val customThemePreview = AimobixThemePalettes.buildCustom(
+            isMono = settings.customThemeMono,
+            primaryColor = Color(settings.customThemePrimaryArgb),
+            secondaryColor = Color(settings.customThemeSecondaryArgb),
+        )
+        AccordionSettingsCard(
+            title = if (settings.language == AppLanguage.FA) "تم و ظاهر برنامه" else "Theme & Icon",
+            summary = if (settings.language == AppLanguage.FA) activeThemePalette.nameFa else activeThemePalette.nameEn,
+            expanded = secTheme,
+            onToggle = { secTheme = !secTheme },
+        ) {
+            ThemePresetPickerGrid(
+                activeThemeId = settings.themeId,
+                customPalette = customThemePreview,
+                language = settings.language,
+                onSelectPreset = onSelectThemePreset,
+                onOpenCustomPicker = onOpenCustomThemePicker,
             )
         }
 

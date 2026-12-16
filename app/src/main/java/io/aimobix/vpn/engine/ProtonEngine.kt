@@ -108,6 +108,12 @@ class ProtonEngine : VpnMethodEngine {
                         VpnStateBus.setError(msg)
                     }
                 }
+                ProtonTunnelService.STATE_LOG -> {
+                    if (detail.isNotBlank()) {
+                        if (error == "warn") AppLog.warn(LogCategory.PROTON, "[:proton] $detail")
+                        else AppLog.info(LogCategory.PROTON, "[:proton] $detail")
+                    }
+                }
                 ProtonTunnelService.STATE_DISCONNECTED -> {
                     val wasUp = tunnelUp
                     tunnelUp = false
