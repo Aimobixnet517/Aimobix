@@ -19,6 +19,7 @@
 
 # Keep official WireGuard GoBackend tunnel library intact.
 -keep class com.wireguard.** { *; }
+-keep class net.i2p.crypto.eddsa.** { *; }
 -keep interface com.wireguard.** { *; }
 
 # Keep VPN service, Quick Settings tile, and WorkManager entry points.

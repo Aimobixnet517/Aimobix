@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.wireguard.android.backend.BackendException
@@ -29,30 +30,39 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.ConnectionSpec
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.StringReader
+import java.util.concurrent.TimeUnit
 
 /**
  * Isolated OS-process (`android:process=":proton"`) host for Proton VPN's WireGuard engine.
  *
- * Why separate process?
- *  - Aimobix's main process loads Lantern's Go runtime (`libgojni.so`).
- *  - WireGuard's `GoBackend` loads a second Go runtime (`libwg-go.so`).
- *  - Running two Go runtimes in the same Android process causes native `sigaction` / signal
- *    handler conflicts (`SIGABRT` / instant app exit). Isolating `GoBackend` + `GoBackend$VpnService`
- *    in `:proton` guarantees `libgojni.so` and `libwg-go.so` NEVER share an address space.
- *
- * Security:
- *  - Non-exported, `BIND_VPN_SERVICE` protected, `foregroundServiceType="systemExempted"`.
- *  - Reads WireGuard config exclusively from the app-private AES-256-GCM encrypted vault file
- *    (`filesDir/proton/.active_wg.enc`, `0600`) — private keys never travel via Binder/Intents.
- *  - Reports state back strictly via explicit `setPackage(packageName)` broadcasts.
+ * Key guarantees:
+ *  - Isolates `libwg-go.so` strictly away from Lantern's `libgojni.so` (zero Go signal collisions).
+ *  - Stays strictly in `STATE_CONNECTING` while verifying:
+ *      1. Real WireGuard encrypted handshake (`totalRx() > 0` from Proton's server).
+ *      2. Real HTTPS data flow through the active tunnel (`generate_204` / `cdn-cgi/trace`).
+ *  - Automatically cycles through Proton's official WireGuard ports (`51820, 443, 4500, 1224, 500, 88`)
+ *    and any Auto fallback candidates before reporting an honest failure.
  */
 class ProtonTunnelService : VpnService() {
 
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val opMutex = Mutex()
+
+    private val probeClient = OkHttpClient.Builder()
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+        .connectTimeout(3_800, TimeUnit.MILLISECONDS)
+        .readTimeout(3_800, TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+        .retryOnConnectionFailure(false)
+        .build()
 
     @Volatile
     private var backend: GoBackend? = null
@@ -62,6 +72,9 @@ class ProtonTunnelService : VpnService() {
 
     @Volatile
     private var statsJob: Job? = null
+
+    @Volatile
+    private var cancelAttempt: Boolean = false
 
     @Volatile
     private var activeLocation: String = ""
@@ -90,12 +103,14 @@ class ProtonTunnelService : VpnService() {
                 val location = intent?.getStringExtra(EXTRA_LOCATION).orEmpty()
                 val detail = intent?.getStringExtra(EXTRA_DETAIL).orEmpty()
                 val isReload = action == ACTION_RELOAD
+                cancelAttempt = false
                 promoteForeground(location.ifBlank { "Proton VPN" })
                 serviceScope.launch {
                     startOrReloadTunnel(location, detail, isReload)
                 }
             }
             ACTION_STOP -> {
+                cancelAttempt = true
                 serviceScope.launch {
                     stopTunnelAndSelf()
                 }
@@ -105,11 +120,13 @@ class ProtonTunnelService : VpnService() {
     }
 
     override fun onRevoke() {
+        cancelAttempt = true
         serviceScope.launch { stopTunnelAndSelf() }
         super.onRevoke()
     }
 
     override fun onDestroy() {
+        cancelAttempt = true
         statsJob?.cancel()
         statsJob = null
         runCatching {
@@ -123,26 +140,96 @@ class ProtonTunnelService : VpnService() {
         super.onDestroy()
     }
 
-    private suspend fun startOrReloadTunnel(location: String, detail: String, isReload: Boolean) {
+    private suspend fun startOrReloadTunnel(fallbackLocation: String, fallbackDetail: String, isReload: Boolean) {
         opMutex.withLock {
             try {
-                if (!isReload) {
-                    emitState(STATE_CONNECTING, location, detail.ifBlank { "Starting Proton WireGuard…" }, "")
-                }
-                val confText = readActiveConfigFile(this)
-                if (confText.isBlank()) {
+                val candidates = readCandidates(this, fallbackLocation, fallbackDetail)
+                if (candidates.isEmpty()) {
                     throw IllegalStateException("Proton config missing — please tap Connect again")
                 }
-                val parsed = Config.parse(BufferedReader(StringReader(confText)))
-                val goBackend = backend ?: GoBackend(applicationContext).also { backend = it }
-                goBackend.setState(wgTunnel, Tunnel.State.UP, parsed)
 
-                tunnelUp = true
-                activeLocation = location
-                activeDetail = detail
-                promoteForeground(location.ifBlank { "Proton VPN" })
-                emitState(STATE_CONNECTED, location, detail, "")
-                startStatsLoop(goBackend)
+                val goBackend = backend ?: GoBackend(applicationContext).also { backend = it }
+                var sawAnyRx = false
+                var lastFailureMsg = ""
+
+                for ((index, cand) in candidates.withIndex()) {
+                    if (cancelAttempt) return@withLock
+                    val stepDetail = if (cand.port > 0) {
+                        "Testing ${cand.label} (port ${cand.port})…"
+                    } else {
+                        "Testing ${cand.label}…"
+                    }
+                    if (!isReload) {
+                        emitState(STATE_CONNECTING, cand.location, stepDetail, "")
+                    }
+                    promoteForeground(cand.location.ifBlank { "Proton VPN" })
+
+                    // Clean down previous attempt before bringing up next port/server.
+                    runCatching { goBackend.setState(wgTunnel, Tunnel.State.DOWN, null) }
+                    tunnelUp = false
+                    if (index > 0) delay(180L)
+
+                    val parsed = runCatching {
+                        Config.parse(BufferedReader(StringReader(cand.wgConf)))
+                    }.getOrElse { t ->
+                        lastFailureMsg = describeFailure(t)
+                        continue
+                    }
+
+                    try {
+                        goBackend.setState(wgTunnel, Tunnel.State.UP, parsed)
+                    } catch (t: Throwable) {
+                        lastFailureMsg = describeFailure(t)
+                        writeLastProtonError(this, t)
+                        if (t is BackendException && t.reason == BackendException.Reason.VPN_NOT_AUTHORIZED) {
+                            break
+                        }
+                        continue
+                    }
+
+                    // For reload of an already-verified tunnel, still check data flow cleanly.
+                    val verified = verifyHandshakeAndDataFlow(
+                        goBackend = goBackend,
+                        cand = cand,
+                        isReload = isReload,
+                        onRxSeen = { sawAnyRx = true },
+                    )
+                    if (cancelAttempt) {
+                        runCatching { goBackend.setState(wgTunnel, Tunnel.State.DOWN, null) }
+                        tunnelUp = false
+                        return@withLock
+                    }
+
+                    if (verified.first) {
+                        tunnelUp = true
+                        activeLocation = cand.location
+                        activeDetail = if (cand.port > 0) "${cand.label} • port ${cand.port} (${verified.second}ms)" else "${cand.label} (${verified.second}ms)"
+                        promoteForeground(cand.location.ifBlank { "Proton VPN" })
+                        emitState(STATE_CONNECTED, cand.location, activeDetail, "")
+                        startStatsLoop(goBackend)
+                        return@withLock
+                    } else {
+                        lastFailureMsg = verified.third
+                        runCatching { goBackend.setState(wgTunnel, Tunnel.State.DOWN, null) }
+                        tunnelUp = false
+                    }
+                }
+
+                // Every candidate failed real verification — report honestly instead of fake "Connected"!
+                val finalError = when {
+                    lastFailureMsg.contains("permission", ignoreCase = true) -> lastFailureMsg
+                    sawAnyRx -> "Connected to Proton server, but no internet data passed (DNS or route blocked). Try another country."
+                    else -> "Proton WireGuard handshake failed on all ports (unregistered key or ISP blocking UDP). Sign in again or hold a row to export .ovpn."
+                }
+                tunnelUp = false
+                if (!isReload) {
+                    clearActiveConfigFile(this)
+                    emitState(STATE_ERROR, "", "", finalError)
+                    stopForegroundCompat()
+                    stopSelf()
+                } else {
+                    emitState(STATE_ERROR, activeLocation, activeDetail, finalError)
+                }
             } catch (t: Throwable) {
                 val msg = describeFailure(t)
                 writeLastProtonError(this, t)
@@ -157,6 +244,84 @@ class ProtonTunnelService : VpnService() {
                 }
             }
         }
+    }
+
+    /**
+     * Proves the tunnel ACTUALLY works end-to-end before emitting `STATE_CONNECTED`:
+     *  1. Fires a lightweight HTTPS request right away to trigger the WireGuard Noise_IK handshake
+     *     (instead of waiting silently for the 25s keepalive timer).
+     *  2. Polls `goBackend.getStatistics(wgTunnel).totalRx()` until real encrypted reply packets arrive.
+     *  3. Completes a real HTTPS `204` / `trace` probe through the tunnel and measures RTT.
+     *
+     * Returns `(ok, rttMs, failureReason)`.
+     */
+    private suspend fun verifyHandshakeAndDataFlow(
+        goBackend: GoBackend,
+        cand: Candidate,
+        isReload: Boolean,
+        onRxSeen: () -> Unit,
+    ): Triple<Boolean, Int, String> {
+        // Trigger immediate outbound packet so WG initiates handshake at t≈100ms
+        val kickJob = serviceScope.launch {
+            delay(120L)
+            runCatching { probeHttpsOnce() }
+        }
+        val deadline = SystemClock.elapsedRealtime() + HANDSHAKE_WAIT_MS
+        var rxConfirmed = false
+        while (SystemClock.elapsedRealtime() < deadline && !cancelAttempt) {
+            val rx = runCatching { goBackend.getStatistics(wgTunnel).totalRx() }.getOrDefault(0L)
+            if (rx > 0L) {
+                rxConfirmed = true
+                onRxSeen()
+                break
+            }
+            delay(280L)
+        }
+        kickJob.cancel()
+        if (cancelAttempt) return Triple(false, 0, "Cancelled")
+        if (!rxConfirmed) {
+            return Triple(false, 0, "No WireGuard handshake reply on port ${cand.port}")
+        }
+
+        if (!isReload) {
+            emitState(STATE_CONNECTING, cand.location, "Verifying real internet traffic…", "")
+        }
+        // Now verify real HTTP/HTTPS traffic actually flows through the Proton tunnel!
+        repeat(2) { attempt ->
+            if (cancelAttempt) return Triple(false, 0, "Cancelled")
+            val rtt = probeHttpsOnce()
+            if (rtt > 0) {
+                return Triple(true, rtt, "")
+            }
+            if (attempt == 0) delay(350L)
+        }
+        return Triple(false, 0, "Server replied but HTTPS data probe failed")
+    }
+
+    /** Returns measured RTT in ms if a real HTTPS endpoint responds cleanly through the active tunnel, else -1. */
+    private fun probeHttpsOnce(): Int {
+        val urls = listOf(
+            "https://www.gstatic.com/generate_204",
+            "https://cp.cloudflare.com/generate_204",
+            "https://1.1.1.1/cdn-cgi/trace",
+        )
+        for (u in urls) {
+            val t0 = SystemClock.elapsedRealtime()
+            val ok = runCatching {
+                val req = Request.Builder()
+                    .url(u)
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
+                probeClient.newCall(req).execute().use { resp ->
+                    resp.code in listOf(200, 204, 301, 302)
+                }
+            }.getOrDefault(false)
+            if (ok) {
+                return (SystemClock.elapsedRealtime() - t0).toInt().coerceAtLeast(1)
+            }
+        }
+        return -1
     }
 
     private suspend fun stopTunnelAndSelf() {
@@ -183,13 +348,11 @@ class ProtonTunnelService : VpnService() {
                 delay(2_000L)
                 runCatching {
                     val s = goBackend.getStatistics(wgTunnel)
-                    val rx = s.totalRx()
-                    val tx = s.totalTx()
                     val intent = Intent(BROADCAST_STATE).apply {
                         setPackage(packageName)
                         putExtra(EXTRA_STATE, STATE_STATS)
-                        putExtra(EXTRA_RX_BYTES, rx)
-                        putExtra(EXTRA_TX_BYTES, tx)
+                        putExtra(EXTRA_RX_BYTES, s.totalRx())
+                        putExtra(EXTRA_TX_BYTES, s.totalTx())
                     }
                     sendBroadcast(intent)
                 }
@@ -280,6 +443,13 @@ class ProtonTunnelService : VpnService() {
         }
     }
 
+    data class Candidate(
+        val label: String,
+        val location: String,
+        val port: Int,
+        val wgConf: String,
+    )
+
     companion object {
         const val ACTION_START = "io.aimobix.vpn.proton.ACTION_START"
         const val ACTION_RELOAD = "io.aimobix.vpn.proton.ACTION_RELOAD"
@@ -302,21 +472,57 @@ class ProtonTunnelService : VpnService() {
         private const val NOTIFICATION_ID = 1002
         private const val ACTIVE_WG_FILE = ".active_wg.enc"
         private const val ERROR_FILE = "last_proton_error.txt"
+        private const val HANDSHAKE_WAIT_MS = 4_800L
 
         private fun activeConfigFile(context: Context): File =
             File(File(context.filesDir, "proton").apply { mkdirs() }, ACTIVE_WG_FILE)
 
-        fun writeActiveConfigFile(context: Context, wgConf: String) {
+        fun writeCandidatesFile(context: Context, candidates: List<Candidate>) {
+            val arr = JSONArray()
+            for (c in candidates) {
+                arr.put(
+                    JSONObject()
+                        .put("label", c.label)
+                        .put("location", c.location)
+                        .put("port", c.port)
+                        .put("wgConf", c.wgConf)
+                )
+            }
             val f = activeConfigFile(context)
-            val enc = SecureVault.encrypt(wgConf)
-            f.writeText(enc, Charsets.UTF_8)
+            f.writeText(SecureVault.encrypt(arr.toString()), Charsets.UTF_8)
             SecureVault.restrictFilePermissions(f)
         }
 
-        fun readActiveConfigFile(context: Context): String {
+        private fun readCandidates(
+            context: Context,
+            fallbackLocation: String,
+            fallbackDetail: String,
+        ): List<Candidate> {
             val f = activeConfigFile(context)
-            if (!f.exists()) return ""
-            return runCatching { SecureVault.decrypt(f.readText(Charsets.UTF_8)) }.getOrDefault("")
+            if (!f.exists()) return emptyList()
+            val raw = runCatching { SecureVault.decrypt(f.readText(Charsets.UTF_8)) }.getOrDefault("")
+            if (raw.isBlank()) return emptyList()
+            if (raw.trimStart().startsWith("[")) {
+                return runCatching {
+                    val arr = JSONArray(raw)
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val conf = o.optString("wgConf")
+                            if (conf.isBlank()) continue
+                            add(
+                                Candidate(
+                                    label = o.optString("label").ifBlank { fallbackDetail.ifBlank { "Proton" } },
+                                    location = o.optString("location").ifBlank { fallbackLocation },
+                                    port = o.optInt("port", 0),
+                                    wgConf = conf,
+                                )
+                            )
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            }
+            return listOf(Candidate(fallbackDetail.ifBlank { "Proton" }, fallbackLocation, 0, raw))
         }
 
         fun clearActiveConfigFile(context: Context) {
@@ -334,8 +540,14 @@ class ProtonTunnelService : VpnService() {
             }
         }
 
-        fun start(context: Context, wgConf: String, location: String, detail: String, reload: Boolean = false) {
-            writeActiveConfigFile(context, wgConf)
+        fun startWithCandidates(
+            context: Context,
+            candidates: List<Candidate>,
+            location: String,
+            detail: String,
+            reload: Boolean = false,
+        ) {
+            writeCandidatesFile(context, candidates)
             val intent = Intent(context, ProtonTunnelService::class.java).apply {
                 action = if (reload) ACTION_RELOAD else ACTION_START
                 putExtra(EXTRA_LOCATION, location)
@@ -346,6 +558,16 @@ class ProtonTunnelService : VpnService() {
             } else {
                 context.startService(intent)
             }
+        }
+
+        fun start(context: Context, wgConf: String, location: String, detail: String, reload: Boolean = false) {
+            startWithCandidates(
+                context = context,
+                candidates = listOf(Candidate(detail.ifBlank { "Proton" }, location, 0, wgConf)),
+                location = location,
+                detail = detail,
+                reload = reload,
+            )
         }
 
         fun stop(context: Context) {

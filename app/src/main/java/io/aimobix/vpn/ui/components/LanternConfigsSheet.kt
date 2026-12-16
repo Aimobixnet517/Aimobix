@@ -671,19 +671,44 @@ fun LanternConfigsSheet(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             if (bestStatus != ServerProbeStatus.UNTESTED) {
-                                                val dotColor = when (bestStatus) {
+                                                val bestPing = nodesInCountry
+                                                    .filter { it.delayMs > 0 && it.status != ServerProbeStatus.FAILED }
+                                                    .minOfOrNull { it.delayMs } ?: 0
+                                                val pillColor = when (bestStatus) {
                                                     ServerProbeStatus.ONLINE_FAST -> AimobixColors.ConnectedGreen
                                                     ServerProbeStatus.ONLINE_SLOW -> AimobixColors.AmberGold
                                                     ServerProbeStatus.TESTING -> AimobixColors.AmberMid
                                                     else -> AimobixColors.ErrorRed
                                                 }
-                                                Box(
+                                                val pillText = when {
+                                                    bestStatus == ServerProbeStatus.TESTING -> "…"
+                                                    bestPing > 0 -> "${bestPing}ms"
+                                                    else -> copy.configsFailed
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                     modifier = Modifier
-                                                        .size(7.dp)
-                                                        .graphicsLayer { alpha = if (bestStatus == ServerProbeStatus.TESTING) pulseAlpha else 1f }
-                                                        .clip(CircleShape)
-                                                        .background(dotColor),
-                                                )
+                                                        .clip(RoundedCornerShape(percent = 50))
+                                                        .background(pillColor.copy(alpha = 0.14f))
+                                                        .border(0.6.dp, pillColor.copy(alpha = 0.36f), RoundedCornerShape(percent = 50))
+                                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(5.5.dp)
+                                                            .graphicsLayer { alpha = if (bestStatus == ServerProbeStatus.TESTING) pulseAlpha else 1f }
+                                                            .clip(CircleShape)
+                                                            .background(pillColor),
+                                                    )
+                                                    Text(
+                                                        text = pillText,
+                                                        fontSize = 9.5.sp,
+                                                        fontFamily = if (bestPing > 0) FontFamily.Monospace else FontFamily.Default,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = pillColor,
+                                                    )
+                                                }
                                             }
                                             Text(
                                                 text = if (isExpanded) "▲" else "▼",
@@ -1075,17 +1100,6 @@ private fun ServerConfigRow(
                 }
             }
 
-            if (isProtonRow && status != ServerProbeStatus.UNTESTED) {
-                Box(
-                    modifier = Modifier
-                        .padding(start = 6.dp)
-                        .size(8.dp)
-                        .graphicsLayer { alpha = if (status == ServerProbeStatus.TESTING) pulseAlpha else 1f }
-                        .clip(CircleShape)
-                        .background(accent),
-                )
-            }
-
             if (selected) {
                 Box(
                     modifier = Modifier
@@ -1105,14 +1119,14 @@ private fun ServerConfigRow(
             }
         }
 
-        // Action row right inside each config item: latency badge (hidden on Proton to keep rows number-free) | Test | OVPN | Expand
-        if (!isAutoRow && ((!isProtonRow && statusText.isNotEmpty()) || onTestSingle != null || onExportOvpn != null || onToggleExpand != null)) {
+        // Action row right inside each config item: real ping badge | Test | Expand
+        if (!isAutoRow && (statusText.isNotEmpty() || onTestSingle != null || onExportOvpn != null || onToggleExpand != null)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!isProtonRow && statusText.isNotEmpty()) {
+                if (statusText.isNotEmpty()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),

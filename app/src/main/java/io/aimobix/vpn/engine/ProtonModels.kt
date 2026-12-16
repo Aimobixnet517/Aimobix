@@ -30,6 +30,10 @@ data class ProtonSession(
     val appVersion: String = DEFAULT_WEB_APP_VERSION,
     val clientPrivateKey: String = "",
     val clientPublicKey: String = "",
+    val ed25519SeedBase64: String = "",
+    val ed25519PublicPem: String = "",
+    val certRegistered: Boolean = false,
+    val certExpiresAtEpochMs: Long = 0L,
     val clientAddress: String = "10.2.0.2/32",
     val deviceName: String = "Aimobix-Android",
     val accountEmail: String = "",
@@ -43,11 +47,19 @@ data class ProtonSession(
 ) {
     val isLoggedIn: Boolean get() = uid.isNotBlank() && authToken.isNotBlank()
     val hasKeyPair: Boolean get() = clientPrivateKey.isNotBlank() && clientPublicKey.isNotBlank()
+    val hasEd25519Identity: Boolean
+        get() = ed25519SeedBase64.isNotBlank() &&
+            ed25519PublicPem.contains("BEGIN PUBLIC KEY") &&
+            hasKeyPair
+    val hasValidCert: Boolean
+        get() = certRegistered && hasEd25519Identity &&
+            (certExpiresAtEpochMs == 0L || certExpiresAtEpochMs > System.currentTimeMillis() + 60_000L)
     val hasOpenVpnCreds: Boolean get() = openVpnUsername.isNotBlank() && openVpnPassword.isNotBlank()
 
     companion object {
         const val DEFAULT_WEB_APP_VERSION = "web-vpn-settings@5.0.432.0"
         const val FULL_LIST_APP_VERSION = "linux-vpn@4.14.1"
+        val OFFICIAL_WG_PORTS: List<Int> = listOf(51820, 443, 4500, 1224, 500, 88)
     }
 }
 
@@ -229,21 +241,25 @@ object ProtonConfigBuilder {
         policy: GlobalVpnPolicy,
         mtu: Int,
         selfPackage: String = "",
+        portOverride: Int? = null,
     ): String {
         if (server.isCustomImported && server.customWgConf.isNotBlank()) {
             return injectPolicyIntoCustomWg(server.customWgConf, policy, mtu, selfPackage)
         }
         val dnsList = resolveDnsList(policy)
         val excluded = if (selfPackage.isNotBlank()) policy.effectiveExcludedPackages(selfPackage) else emptySet()
+        // Proton's official Android client always enables PersistentKeepalive so the WG handshake
+        // initiates immediately even before app traffic arrives.
         val keepalive = if (policy.protonSettings.persistentKeepaliveSec in 10..120) {
             policy.protonSettings.persistentKeepaliveSec
         } else {
-            0
+            25
         }
-        val wgPort = if (server.protocol == ProtonProtocol.WIREGUARD) {
-            server.ports.firstOrNull { it in listOf(51820, 443, 88, 1224, 500, 4500) } ?: PROTON_DEFAULT_WG_PORT
-        } else {
-            PROTON_DEFAULT_WG_PORT
+        val wgPort = when {
+            portOverride != null && portOverride > 0 -> portOverride
+            server.protocol == ProtonProtocol.WIREGUARD ->
+                server.ports.firstOrNull { it in ProtonSession.OFFICIAL_WG_PORTS } ?: PROTON_DEFAULT_WG_PORT
+            else -> PROTON_DEFAULT_WG_PORT
         }
         return buildString {
             appendLine("[Interface]")
@@ -261,9 +277,7 @@ object ProtonConfigBuilder {
             appendLine("PublicKey = ${server.publicKey.trim()}")
             appendLine("AllowedIPs = 0.0.0.0/0")
             appendLine("Endpoint = ${server.entryIp.trim()}:$wgPort")
-            if (keepalive > 0) {
-                appendLine("PersistentKeepalive = $keepalive")
-            }
+            appendLine("PersistentKeepalive = $keepalive")
         }
     }
 
@@ -499,8 +513,19 @@ object ProtonConfigBuilder {
         return if (name.isNotBlank() || pass.isNotBlank()) Triple(name, pass, maxTier) else null
     }
 
-    /** Parses Proton's `/api/vpn/v1/logicals` (or `/api/vpn/logicals`) JSON using pure Kotlin (JVM test safe). */
-    fun parseLogicalsJson(rawJson: String, freeOnly: Boolean = false, hideHighLoad: Boolean = false): List<ProtonServer> {
+    /**
+     * Parses Proton's `/api/vpn/v1/logicals` (or `/api/vpn/logicals`) JSON using pure Kotlin (JVM test safe).
+     * Filters strictly to servers matching the account's actual Proton app tier (`tier <= maxTier`),
+     * excluding offline nodes, SecureCore double-hop routes, and Tor-only nodes by default.
+     */
+    fun parseLogicalsJson(
+        rawJson: String,
+        freeOnly: Boolean = false,
+        hideHighLoad: Boolean = false,
+        maxTier: Int? = null,
+        excludeSecureCore: Boolean = false,
+        excludeTor: Boolean = false,
+    ): List<ProtonServer> {
         if (rawJson.isBlank() || !rawJson.contains("LogicalServers")) return emptyList()
         val arrStart = rawJson.indexOf("[", rawJson.indexOf("LogicalServers"))
         if (arrStart < 0) return emptyList()
@@ -511,6 +536,10 @@ object ProtonConfigBuilder {
             if (status == 0) continue
             val tier = extractInt(obj, "Tier", 0)
             if (freeOnly && tier > 0) continue
+            if (maxTier != null && tier > maxTier) continue
+            val features = extractInt(obj, "Features", 0)
+            if (excludeSecureCore && (features and 1) != 0) continue
+            if (excludeTor && (features and 2) != 0) continue
             val load = extractInt(obj, "Load", 50)
             if (hideHighLoad && load > 80) continue
             val name = extractString(obj, "Name") ?: continue
@@ -518,7 +547,6 @@ object ProtonConfigBuilder {
             val exitCountry = extractString(obj, "ExitCountry").orEmpty()
             val city = extractString(obj, "City").orEmpty()
             val domain = extractString(obj, "Domain").orEmpty()
-            val features = extractInt(obj, "Features", 0)
             val score = extractDouble(obj, "Score", 99.0)
 
             val srvArrIdx = obj.indexOf("\"Servers\"")
@@ -526,9 +554,13 @@ object ProtonConfigBuilder {
             val subStart = obj.indexOf('[', srvArrIdx)
             if (subStart < 0) continue
             val nodes = splitObjectsInArray(obj, subStart)
-            val usableNode = nodes.firstOrNull { extractInt(it, "Status", 1) != 0 && !extractString(it, "EntryIP").isNullOrBlank() }
-                ?: nodes.firstOrNull { !extractString(it, "EntryIP").isNullOrBlank() }
-                ?: continue
+            val usableNode = nodes.firstOrNull {
+                extractInt(it, "Status", 1) != 0 &&
+                    !extractString(it, "EntryIP").isNullOrBlank() &&
+                    !extractString(it, "X25519PublicKey").isNullOrBlank()
+            } ?: nodes.firstOrNull {
+                extractInt(it, "Status", 1) != 0 && !extractString(it, "EntryIP").isNullOrBlank()
+            } ?: continue
 
             val entryIp = extractString(usableNode, "EntryIP") ?: continue
             val exitIp = extractString(usableNode, "ExitIP") ?: entryIp

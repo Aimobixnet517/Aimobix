@@ -31,6 +31,10 @@ object ProtonStore {
     private const val KEY_APP_VER = "app_ver"
     private const val KEY_PRIV = "wg_priv"
     private const val KEY_PUB = "wg_pub"
+    private const val KEY_ED_SEED = "ed25519_seed"
+    private const val KEY_ED_PEM = "ed25519_pem"
+    private const val KEY_CERT_REG = "cert_registered"
+    private const val KEY_CERT_EXP = "cert_expires_ms"
     private const val KEY_ADDR = "wg_addr"
     private const val KEY_CERT_ID = "cert_id"
     private const val KEY_EMAIL = "email"
@@ -79,15 +83,22 @@ object ProtonStore {
             sessionCache = loadedSession
             val serversFile = File(dir, SERVERS_FILE)
             val loadedServers = readServers(serversFile)
-            serversCache = loadedServers
+            // Keep ONLY servers matching the user's real Proton account tier (purge legacy paid/SecureCore/Tor).
+            val filteredServers = loadedServers.filter { srv ->
+                srv.isCustomImported || (srv.tier <= loadedSession.maxTier && !srv.isSecureCore && !srv.isTor)
+            }
+            serversCache = filteredServers
+            if (filteredServers.size != loadedServers.size) {
+                saveServersLocked(filteredServers)
+            }
             // Transparent one-time encryption migration for existing plaintext installs
             if (needsPrefsMigration(p)) {
                 saveSessionLocked(loadedSession)
             }
-            if (serversFile.exists() && loadedServers.isNotEmpty()) {
+            if (serversFile.exists() && filteredServers.isNotEmpty()) {
                 val raw = runCatching { serversFile.readText(Charsets.UTF_8) }.getOrDefault("")
                 if (!SecureVault.isEncrypted(raw)) {
-                    saveServersLocked(loadedServers)
+                    saveServersLocked(filteredServers)
                 }
             }
             initialized = true
@@ -113,6 +124,10 @@ object ProtonStore {
             ?.putString(KEY_APP_VER, session.appVersion)
             ?.putString(KEY_PRIV, SecureVault.encrypt(session.clientPrivateKey))
             ?.putString(KEY_PUB, session.clientPublicKey)
+            ?.putString(KEY_ED_SEED, SecureVault.encrypt(session.ed25519SeedBase64))
+            ?.putString(KEY_ED_PEM, session.ed25519PublicPem)
+            ?.putBoolean(KEY_CERT_REG, session.certRegistered)
+            ?.putLong(KEY_CERT_EXP, session.certExpiresAtEpochMs)
             ?.putString(KEY_ADDR, session.clientAddress)
             ?.putString(KEY_CERT_ID, session.certificateId)
             ?.putString(KEY_EMAIL, SecureVault.encrypt(session.accountEmail))
@@ -263,6 +278,10 @@ object ProtonStore {
             ?: ProtonSession.DEFAULT_WEB_APP_VERSION,
         clientPrivateKey = SecureVault.decrypt(p.getString(KEY_PRIV, "").orEmpty()),
         clientPublicKey = p.getString(KEY_PUB, "").orEmpty(),
+        ed25519SeedBase64 = SecureVault.decrypt(p.getString(KEY_ED_SEED, "").orEmpty()),
+        ed25519PublicPem = p.getString(KEY_ED_PEM, "").orEmpty(),
+        certRegistered = p.getBoolean(KEY_CERT_REG, false),
+        certExpiresAtEpochMs = p.getLong(KEY_CERT_EXP, 0L),
         clientAddress = p.getString(KEY_ADDR, "10.2.0.2/32") ?: "10.2.0.2/32",
         certificateId = p.getString(KEY_CERT_ID, "").orEmpty(),
         accountEmail = SecureVault.decrypt(p.getString(KEY_EMAIL, "").orEmpty()),

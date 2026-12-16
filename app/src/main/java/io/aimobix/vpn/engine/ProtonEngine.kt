@@ -25,16 +25,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * Second real connection method for Aimobix: **Proton VPN**.
  *
- * Crash-proof multi-process architecture:
- *  - NEVER loads `libwg-go.so` inside the main process (where Lantern's `libgojni.so` runs).
- *  - Delegates all WireGuard execution to [ProtonTunnelService] (`android:process=":proton"`),
- *    eliminating Go runtime signal-handler collisions (`SIGABRT`) completely.
- *  - Allows selecting **ANY** Proton config (`WireGuard`, `OpenVPN UDP`, or `OpenVPN TCP`):
- *      - Single tap selects the config (never dumps a file).
- *      - Connecting uses the exact selected server's WireGuard key in `:proton` (transparently
- *        noted when an OpenVPN entry is selected).
- *      - Long-pressing any row exports the real `.conf` (WireGuard) or `.ovpn` (OpenVPN with
- *        account email, OpenVPN username, live CA & TLS-crypt certs).
+ * Complete end-to-end architecture matching the official Proton client & Lantern UX:
+ *  - Runs WireGuard strictly inside `:proton` ([ProtonTunnelService]), zero Go signal collision.
+ *  - Automatically verifies/registers an **Ed25519** certificate before connecting so Proton's
+ *    servers accept the derived WireGuard X25519 keypair.
+ *  - Builds ordered multi-port WireGuard candidates (`51820, 443, 4500, 1224, 500, 88`, plus up to
+ *    2 distinct backup servers on Auto) and keeps the UI strictly in **Connecting…** until BOTH
+ *    encrypted handshake (`totalRx > 0`) AND real HTTPS data flow (`generate_204`) succeed!
  */
 class ProtonEngine : VpnMethodEngine {
 
@@ -83,6 +80,7 @@ class ProtonEngine : VpnMethodEngine {
 
             when (state) {
                 ProtonTunnelService.STATE_CONNECTING -> {
+                    if (location.isNotBlank()) activeLocation = location
                     if (detail.isNotBlank()) VpnStateBus.updateDetail(detail)
                 }
                 ProtonTunnelService.STATE_CONNECTED -> {
@@ -91,8 +89,9 @@ class ProtonEngine : VpnMethodEngine {
                         activeLocation = location
                         VpnStateBus.updateLocation(location)
                     }
+                    if (detail.isNotBlank()) VpnStateBus.updateDetail(detail)
                     pendingConnect?.complete(Result.success(location))
-                    AppLog.info(LogCategory.PROTON, "Proton tunnel UP ($location)")
+                    AppLog.info(LogCategory.PROTON, "Proton tunnel VERIFIED UP ($detail)")
                 }
                 ProtonTunnelService.STATE_ERROR -> {
                     val msg = error.ifBlank { "Proton WireGuard error" }
@@ -115,9 +114,6 @@ class ProtonEngine : VpnMethodEngine {
                     } else if (wasUp) {
                         VpnStateBus.setDisconnected()
                     }
-                }
-                ProtonTunnelService.STATE_STATS -> {
-                    // Telemetry tracker polls live TrafficStats; keep lightweight log minimal.
                 }
             }
         }
@@ -158,7 +154,7 @@ class ProtonEngine : VpnMethodEngine {
             ensureReceiver(ctx)
             ProtonStore.init(ctx)
 
-            val session = ProtonStore.getSession()
+            var session = ProtonStore.getSession()
             val servers = ProtonStore.getServers()
             val selectedTag = ProtonStore.getSelectedTag()
 
@@ -167,55 +163,64 @@ class ProtonEngine : VpnMethodEngine {
                     "No Proton config available — tap Sign In / Up on Home or import a .conf file"
                 )
 
-            if (!target.isCustomImported && !session.hasKeyPair) {
-                throw IllegalStateException(
-                    "Proton WireGuard keypair missing — complete WebView Sign In / Up first"
-                )
+            // Guarantee a genuine Ed25519 certificate is registered BEFORE trying WireGuard handshake.
+            if (!target.isCustomImported) {
+                session = ProtonApiClient.ensureKeyPair(session)
+                if (!session.hasValidCert) {
+                    VpnStateBus.updateDetail("Registering Proton WireGuard certificate…")
+                    val (updated, err) = ProtonApiClient.registerCertificate(session)
+                    session = updated
+                    if (!session.hasValidCert) {
+                        throw IllegalStateException(
+                            err ?: "Proton WireGuard certificate not registered — sign in again via Proton WebView"
+                        )
+                    }
+                }
             }
 
             val mtu = computeMtu(ctx)
             VpnStateBus.updateAutoMtu(mtu)
-            val labelCity = target.city.ifBlank { target.name }
-            val detail = if (target.protocol == ProtonProtocol.WIREGUARD) {
-                "Connecting WireGuard ($labelCity)…"
-            } else {
-                "Connecting ${target.protocol.badge} via WireGuard ($labelCity)…"
-            }
-            VpnStateBus.updateDetail(detail)
 
-            val confText = ProtonConfigBuilder.buildWireGuardConf(
-                server = target,
+            val isAuto = selectedTag.isBlank() || selectedTag == ProtonConfigBuilder.AUTO_TAG
+            val candidates = buildCandidates(
+                primary = target,
+                allServers = servers,
+                isAuto = isAuto,
                 session = session,
                 policy = policy,
                 mtu = mtu,
                 selfPackage = ctx.packageName,
             )
-            // Keep credentials/certs fresh inside the encrypted store when connecting
+            // Keep export files fresh once session is ready
             val ovpnText = ProtonConfigBuilder.buildOpenVpnProfile(target, policy.protonSettings, session)
-            ProtonStore.writeExportFiles(target, confText, ovpnText)
+            ProtonStore.writeExportFiles(target, candidates.first().wgConf, ovpnText)
 
-            val location = "${LanternServers.countryFlag(target.countryCode)} $labelCity".trim()
+            val initialLoc = candidates.first().location
+            val initialDetail = "Testing ${candidates.first().label}…"
+            VpnStateBus.updateDetail(initialDetail)
+
             val deferred = CompletableDeferred<Result<String>>()
             pendingConnect = deferred
 
             ConnectTrace.record(
-                "Proton :proton start -> ${target.name} [${target.protocol.badge}] (${target.entryIp}) mtu=$mtu dns=${ProtonConfigBuilder.resolveDnsList(policy).joinToString(",")} ads=${policy.blockAds}"
+                "Proton :proton verify start -> ${candidates.size} candidates (primary=${target.name} mtu=$mtu cert=${session.certRegistered})"
             )
-            ProtonTunnelService.start(
+            ProtonTunnelService.startWithCandidates(
                 context = ctx,
-                wgConf = confText,
-                location = location,
-                detail = detail,
+                candidates = candidates,
+                location = initialLoc,
+                detail = initialDetail,
                 reload = false,
             )
 
-            val outcome = withTimeoutOrNull(22_000L) { deferred.await() }
+            // Generous budget matching multi-port handshake + HTTPS data-flow verification (under CONNECT_TIMEOUT_MS=95s).
+            val outcome = withTimeoutOrNull(75_000L) { deferred.await() }
             pendingConnect = null
 
             when {
                 outcome == null -> {
                     ProtonTunnelService.stop(ctx)
-                    throw IllegalStateException("Proton tunnel timed out — try another server or refresh configs")
+                    throw IllegalStateException("Proton verification timed out — no working WireGuard port responded")
                 }
                 outcome.isFailure -> {
                     throw outcome.exceptionOrNull() ?: IllegalStateException("Proton connection failed")
@@ -223,12 +228,83 @@ class ProtonEngine : VpnMethodEngine {
                 else -> {
                     activeServer = target
                     tunnelUp = true
-                    activeLocation = location
-                    VpnStateBus.updateLocation(location)
+                    if (activeLocation.isBlank()) activeLocation = initialLoc
+                    VpnStateBus.updateLocation(activeLocation)
                     pushServersToBus(isTesting = false)
                 }
             }
         }
+    }
+
+    private fun buildCandidates(
+        primary: ProtonServer,
+        allServers: List<ProtonServer>,
+        isAuto: Boolean,
+        session: ProtonSession,
+        policy: GlobalVpnPolicy,
+        mtu: Int,
+        selfPackage: String,
+    ): List<ProtonTunnelService.Candidate> {
+        if (primary.isCustomImported && primary.customWgConf.isNotBlank()) {
+            val label = primary.city.ifBlank { primary.name }
+            val loc = "${LanternServers.countryFlag(primary.countryCode)} $label".trim()
+            val conf = ProtonConfigBuilder.buildWireGuardConf(primary, session, policy, mtu, selfPackage)
+            return listOf(ProtonTunnelService.Candidate(label, loc, primary.ports.firstOrNull() ?: 51820, conf))
+        }
+
+        val out = mutableListOf<ProtonTunnelService.Candidate>()
+        // Try primary server across Proton's official WireGuard ports (prioritizes 51820 & 443 first!)
+        val primaryPorts = listOf(51820, 443, 4500, 1224, 500, 88)
+        val primaryLabel = primary.country.ifBlank { primary.countryCode.ifBlank { primary.name } }
+        val primaryLoc = "${LanternServers.countryFlag(primary.countryCode)} $primaryLabel".trim()
+        for (port in primaryPorts) {
+            val conf = ProtonConfigBuilder.buildWireGuardConf(
+                server = primary,
+                session = session,
+                policy = policy,
+                mtu = mtu,
+                selfPackage = selfPackage,
+                portOverride = port,
+            )
+            out.add(ProtonTunnelService.Candidate(primaryLabel, primaryLoc, port, conf))
+        }
+
+        // On Auto mode, also queue up to 2 distinct backup WireGuard servers (lowest ping first)
+        if (isAuto) {
+            val backups = allServers
+                .filter {
+                    it.protocol == ProtonProtocol.WIREGUARD &&
+                        !it.isCustomImported &&
+                        it.entryIp != primary.entryIp &&
+                        it.publicKey.isNotBlank() &&
+                        it.consecutiveFailures == 0
+                }
+                .distinctBy { it.entryIp }
+                .sortedWith(
+                    compareBy<ProtonServer>(
+                        { if (it.delayMs > 0) 0 else 1 },
+                        { if (it.delayMs > 0) it.delayMs else Int.MAX_VALUE },
+                        { it.loadPercent },
+                    )
+                )
+                .take(2)
+            for (srv in backups) {
+                val lbl = srv.country.ifBlank { srv.countryCode.ifBlank { srv.name } }
+                val loc = "${LanternServers.countryFlag(srv.countryCode)} $lbl".trim()
+                for (port in listOf(51820, 443)) {
+                    val conf = ProtonConfigBuilder.buildWireGuardConf(
+                        server = srv,
+                        session = session,
+                        policy = policy,
+                        mtu = mtu,
+                        selfPackage = selfPackage,
+                        portOverride = port,
+                    )
+                    out.add(ProtonTunnelService.Candidate(lbl, loc, port, conf))
+                }
+            }
+        }
+        return out
     }
 
     override suspend fun stop() {
@@ -265,15 +341,8 @@ class ProtonEngine : VpnMethodEngine {
             runCatching {
                 val mtu = computeMtu(ctx)
                 VpnStateBus.updateAutoMtu(mtu)
-                val confText = ProtonConfigBuilder.buildWireGuardConf(
-                    server = srv,
-                    session = ProtonStore.getSession(),
-                    policy = policy,
-                    mtu = mtu,
-                    selfPackage = ctx.packageName,
-                )
-                val loc = "${LanternServers.countryFlag(srv.countryCode)} ${srv.city.ifBlank { srv.name }}".trim()
-                ProtonTunnelService.start(ctx, confText, loc, "Reloading Proton…", reload = true)
+                val cands = buildCandidates(srv, ProtonStore.getServers(), false, ProtonStore.getSession(), policy, mtu, ctx.packageName)
+                ProtonTunnelService.startWithCandidates(ctx, cands, cands.first().location, "Reloading Proton…", reload = true)
                 AppLog.info(LogCategory.PROTON, "Re-applied GlobalVpnPolicy to isolated :proton tunnel (mtu=$mtu)")
             }.onFailure { t ->
                 AppLog.warn(LogCategory.PROTON, "Proton applyPolicy failed: ${t.message}")
@@ -303,7 +372,7 @@ class ProtonEngine : VpnMethodEngine {
             VpnStateBus.setTestingConfigs(true)
             try {
                 val list = ProtonStore.getServers()
-                AppLog.info(LogCategory.PROTON, "Testing ALL ${list.size} Proton configs (deduped by host+protocol)…")
+                AppLog.info(LogCategory.PROTON, "Testing ALL ${list.size} Proton configs (real TLS RTT)…")
                 ProtonApiClient.probeServersLatency(list) { updated ->
                     val selected = ProtonStore.getSelectedTag()
                     val items = updated.map { it.toConfigItem(selected, isTesting = true) }
@@ -350,18 +419,11 @@ class ProtonEngine : VpnMethodEngine {
                 val target = resolveTargetServer(ProtonStore.getServers(), clean)
                 if (target != null) {
                     val mtu = computeMtu(ctx)
-                    val confText = ProtonConfigBuilder.buildWireGuardConf(
-                        server = target,
-                        session = ProtonStore.getSession(),
-                        policy = currentPolicy,
-                        mtu = mtu,
-                        selfPackage = ctx.packageName,
-                    )
-                    val loc = "${LanternServers.countryFlag(target.countryCode)} ${target.city.ifBlank { target.name }}".trim()
-                    ProtonTunnelService.start(ctx, confText, loc, "Switching to ${target.city.ifBlank { target.name }}…", reload = true)
+                    val cands = buildCandidates(target, ProtonStore.getServers(), false, ProtonStore.getSession(), currentPolicy, mtu, ctx.packageName)
+                    ProtonTunnelService.startWithCandidates(ctx, cands, cands.first().location, "Switching to ${cands.first().label}…", reload = true)
                     activeServer = target
-                    activeLocation = loc
-                    VpnStateBus.updateLocation(loc)
+                    activeLocation = cands.first().location
+                    VpnStateBus.updateLocation(cands.first().location)
                 }
             }
             pushServersToBus(isTesting = false)
@@ -380,7 +442,6 @@ class ProtonEngine : VpnMethodEngine {
             val exact = servers.firstOrNull { it.tag == selectedTag }
             if (exact != null) {
                 if (exact.publicKey.isNotBlank() || exact.customWgConf.isNotBlank()) return exact
-                // If an imported `.ovpn` has no WG public key, fall back cleanly to same country WG node.
                 servers.firstOrNull {
                     it.countryCode.equals(exact.countryCode, ignoreCase = true) &&
                         it.protocol == ProtonProtocol.WIREGUARD &&

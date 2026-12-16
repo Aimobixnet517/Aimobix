@@ -201,10 +201,7 @@ fun ProtonAuthWebViewDialog(
 
         val uidEsc = JSONObject.quote(sessionSeed.uid)
         val tokenEsc = JSONObject.quote(sessionSeed.authToken)
-        val pubKeyEsc = JSONObject.quote(sessionSeed.clientPublicKey)
-        val netShield = protonSettings.netShieldLevel.coerceIn(0, 2)
-        val modNat = protonSettings.moderateNat
-        val accel = protonSettings.vpnAccelerator
+        val edPemEsc = JSONObject.quote(sessionSeed.ed25519PublicPem)
         val fullVer = JSONObject.quote(ProtonSession.FULL_LIST_APP_VERSION)
         val fallbackVer = JSONObject.quote(ProtonSession.DEFAULT_WEB_APP_VERSION)
 
@@ -310,26 +307,34 @@ fun ProtonAuthWebViewDialog(
                 } catch (e) {}
 
                 let certJson = '';
-                try {
-                  const cr = await fetch('/api/vpn/v1/certificate', {
-                    method: 'POST',
-                    credentials: 'include',
-                    headers: Object.assign({'Content-Type': 'application/json'}, makeHeaders(webVer, activeUid)),
-                    body: JSON.stringify({
-                      ClientPublicKey: $pubKeyEsc,
-                      Mode: 'persistent',
-                      DeviceName: 'Aimobix-Android',
-                      Features: { NetShieldLevel: $netShield, RandomNAT: $modNat, SafeMode: false, SplitTCP: $accel }
-                    })
-                  });
-                  if (cr.ok) certJson = await cr.text();
-                } catch (e) {}
+                let certStatus = 0;
+                for (const cver of [webVer, $fullVer]) {
+                  try {
+                    const cr = await fetch('/api/vpn/v1/certificate', {
+                      method: 'POST',
+                      credentials: 'include',
+                      headers: Object.assign({'Content-Type': 'application/json'}, makeHeaders(cver, activeUid)),
+                      body: JSON.stringify({
+                        ClientPublicKey: $edPemEsc,
+                        ClientPublicKeyMode: 'EC',
+                        DeviceName: 'Aimobix-Android',
+                        Mode: 'session',
+                        Features: []
+                      })
+                    });
+                    certStatus = cr.status;
+                    if (cr.ok) {
+                      certJson = await cr.text();
+                      break;
+                    }
+                  } catch (e) {}
+                }
 
                 let logicalsText = '';
                 let usedVer = webVer;
                 const attempts = [
-                  ['/api/vpn/v1/logicals?SecureCoreFilter=all', $fullVer],
-                  ['/api/vpn/v1/logicals?SecureCoreFilter=all', webVer],
+                  ['/api/vpn/v1/logicals?SecureCoreFilter=0', $fullVer],
+                  ['/api/vpn/v1/logicals?SecureCoreFilter=0', webVer],
                   ['/api/vpn/logicals', webVer]
                 ];
                 for (const [u, v] of attempts) {
@@ -374,7 +379,7 @@ fun ProtonAuthWebViewDialog(
                 for (let i = 0; i < logicalsText.length; i += chunkSize) {
                   bridge.onLogicalsChunk(logicalsText.slice(i, i + chunkSize));
                 }
-                bridge.onSyncComplete(activeUid, vpnInfoJson, sampleOvpn, certJson, usedVer, userEmail);
+                bridge.onSyncComplete(activeUid, vpnInfoJson, sampleOvpn, certJson, certStatus, usedVer, userEmail);
               } catch (err) {
                 if (bridge.isSyncActive()) bridge.onSyncError(String(err));
               } finally {
@@ -581,6 +586,7 @@ fun ProtonAuthWebViewDialog(
                                 vpnInfoJson: String,
                                 sampleOvpn: String,
                                 certJson: String,
+                                certHttpStatus: Int,
                                 usedVersion: String,
                                 userEmail: String,
                             ) {
@@ -607,6 +613,7 @@ fun ProtonAuthWebViewDialog(
                                         vpnInfoJson = vpnInfoJson,
                                         sampleOvpnText = sampleOvpn,
                                         certJson = certJson,
+                                        certHttpStatus = certHttpStatus,
                                         appVersionUsed = usedVersion,
                                         userEmail = userEmail,
                                     )
