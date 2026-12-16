@@ -296,7 +296,7 @@ fun LanternConfigsSheet(
                             Text(
                                 text = when {
                                     isTesting -> copy.configsTesting
-                                    isProtonMode -> "${protonFiltered.size}/${configs.size} • $wgCount WG • $udpCount UDP • $tcpCount TCP"
+                                    isProtonMode -> "WireGuard • OpenVPN UDP • OpenVPN TCP"
                                     else -> "${lanternGroups.size} • ${configs.size} ${copy.configsEndpointsLabel}"
                                 },
                                 fontSize = 10.sp,
@@ -456,25 +456,25 @@ fun LanternConfigsSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         ProtocolFilterChip(
-                            label = "${copy.protonFilterAll} (${configs.size})",
+                            label = copy.protonFilterAll,
                             selected = protoFilter == "all",
                             accent = AimobixColors.AmberGold,
                             onClick = { protoFilter = "all" },
                         )
                         ProtocolFilterChip(
-                            label = "WireGuard ($wgCount)",
+                            label = "WireGuard",
                             selected = protoFilter == ProtonProtocol.WIREGUARD.key,
                             accent = AimobixColors.ConnectedGreen,
                             onClick = { protoFilter = ProtonProtocol.WIREGUARD.key },
                         )
                         ProtocolFilterChip(
-                            label = "OpenVPN UDP ($udpCount)",
+                            label = "OpenVPN UDP",
                             selected = protoFilter == ProtonProtocol.OPENVPN_UDP.key,
                             accent = Color(0xFFFBBF24),
                             onClick = { protoFilter = ProtonProtocol.OPENVPN_UDP.key },
                         )
                         ProtocolFilterChip(
-                            label = "OpenVPN TCP ($tcpCount)",
+                            label = "OpenVPN TCP",
                             selected = protoFilter == ProtonProtocol.OPENVPN_TCP.key,
                             accent = Color(0xFFA78BFA),
                             onClick = { protoFilter = ProtonProtocol.OPENVPN_TCP.key },
@@ -537,23 +537,17 @@ fun LanternConfigsSheet(
                             verticalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
                             items(protonFiltered, key = { "prt_${it.tag}" }) { node ->
-                                val title = when {
-                                    node.city.isNotBlank() && node.country.isNotBlank() && node.city != node.country -> "${node.country} — ${node.city}"
-                                    node.country.isNotBlank() -> node.country
-                                    else -> node.tag
-                                }
-                                val subParts = buildList {
-                                    add(node.tag.removePrefix("wg_").removePrefix("ovpn_udp_").removePrefix("ovpn_tcp_"))
-                                    if (node.serverHost.isNotBlank()) add(node.serverHost)
-                                    if (node.loadPercent >= 0) add("${node.loadPercent}%")
-                                    if (node.tier == 0) add("Free") else if (node.tier >= 2) add("Plus")
-                                }.joinToString(" • ")
+                                // Strictly: Flag icon + Country name + Protocol badge — ZERO numbers!
+                                val cleanCountry = node.country
+                                    .replace(Regex("[0-9#]+"), "")
+                                    .trim()
+                                    .ifBlank { node.countryCode.ifBlank { "Proton" } }
                                 val rowTesting = isTesting || node.isTesting || node.tag in testingTags
 
                                 ServerConfigRow(
                                     flag = LanternServers.countryFlag(node.countryCode),
-                                    title = title,
-                                    subtitle = subParts,
+                                    title = cleanCountry,
+                                    subtitle = "",
                                     protocolBadge = node.protocolBadge,
                                     protocolKind = node.protocolKind,
                                     status = if (rowTesting) ServerProbeStatus.TESTING else node.status,
@@ -562,6 +556,7 @@ fun LanternConfigsSheet(
                                     pulseAlpha = pulseAlpha,
                                     copy = copy,
                                     isAutoRow = false,
+                                    isProtonRow = true,
                                     nodeCount = 0,
                                     expanded = false,
                                     onToggleExpand = null,
@@ -785,6 +780,7 @@ private fun ServerConfigRow(
     nodeCount: Int,
     expanded: Boolean,
     onToggleExpand: (() -> Unit)?,
+    isProtonRow: Boolean = false,
     onTestSingle: (() -> Unit)? = null,
     isSingleTesting: Boolean = false,
     onExportOvpn: (() -> Unit)? = null,
@@ -882,15 +878,28 @@ private fun ServerConfigRow(
                             )
                         }
                     }
-                    Text(
-                        text = subtitle,
-                        fontSize = 9.5.sp,
-                        fontFamily = if (!isAutoRow) FontFamily.Monospace else FontFamily.Default,
-                        color = AimobixColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            fontSize = 9.5.sp,
+                            fontFamily = if (!isAutoRow) FontFamily.Monospace else FontFamily.Default,
+                            color = AimobixColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
+            }
+
+            if (isProtonRow && status != ServerProbeStatus.UNKNOWN) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 6.dp)
+                        .size(8.dp)
+                        .graphicsLayer { alpha = if (status == ServerProbeStatus.TESTING) pulseAlpha else 1f }
+                        .clip(CircleShape)
+                        .background(accent),
+                )
             }
 
             if (selected) {
@@ -912,14 +921,14 @@ private fun ServerConfigRow(
             }
         }
 
-        // Action row right inside each config item: latency badge | Per-Config Test | OVPN export | Expand
-        if (!isAutoRow && (statusText.isNotEmpty() || onTestSingle != null || onExportOvpn != null || onToggleExpand != null)) {
+        // Action row right inside each config item: latency badge (hidden on Proton to keep rows number-free) | Test | OVPN | Expand
+        if (!isAutoRow && ((!isProtonRow && statusText.isNotEmpty()) || onTestSingle != null || onExportOvpn != null || onToggleExpand != null)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (statusText.isNotEmpty()) {
+                if (!isProtonRow && statusText.isNotEmpty()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),

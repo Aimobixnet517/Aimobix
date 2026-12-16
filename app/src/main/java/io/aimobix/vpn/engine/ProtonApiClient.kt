@@ -103,11 +103,19 @@ object ProtonApiClient {
                 if (serial.isNotBlank()) activeSession = activeSession.copy(certificateId = serial)
             }
 
-            val baseServers = ProtonConfigBuilder.parseLogicalsJson(
+            var baseServers = ProtonConfigBuilder.parseLogicalsJson(
                 rawJson = logicalsJson,
                 freeOnly = protonSettings.freeOnly,
                 hideHighLoad = protonSettings.hideHighLoad,
             )
+            // Fallback so valid Proton accounts never show an empty list if strict filters excluded everything
+            if (baseServers.isEmpty()) {
+                baseServers = ProtonConfigBuilder.parseLogicalsJson(
+                    rawJson = logicalsJson,
+                    freeOnly = false,
+                    hideHighLoad = false,
+                )
+            }
             if (baseServers.isEmpty()) {
                 val msg = "Proton returned no servers in /downloads sync (check login or filters)"
                 ProtonStore.updateSyncStatus(syncing = false, error = msg)

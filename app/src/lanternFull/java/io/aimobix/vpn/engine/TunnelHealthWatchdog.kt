@@ -123,8 +123,8 @@ internal class TunnelHealthWatchdog(
                             consecutiveFailures = 0
                             Log.i(TAG, "Data path stalled across probes; triggering DNS check & failover")
                             AppLog.warn(LogCategory.NET, "Watchdog stall -> checking active DNS & failover")
+                            // Do NOT race onRecoverNetwork() simultaneously with DNS failover teardown
                             runCatching { onStallDnsFailover() }
-                            runCatching { onRecoverNetwork("watchdog probe stall") }
                         } else if (now - lastRefreshAtMs >= SpeedConfigProfile.CONFIG_REFRESH_COOLDOWN_MS) {
                             lastRefreshAtMs = now
                             consecutiveFailures = 0

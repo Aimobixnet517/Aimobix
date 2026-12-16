@@ -32,7 +32,8 @@ object SpeedConfigProfile {
     const val NETWORK_RESET_COOLDOWN_MS = 12_000L
     const val TUNNEL_RESTART_COOLDOWN_MS = 20_000L
     const val CONFIG_REFRESH_COOLDOWN_MS = 60_000L
-    const val DNS_QUERY_TIMEOUT_MS = 4_500L
+    const val DNS_QUERY_TIMEOUT_MS = 2_800L
+    const val FAST_STARTUP_RTT_THRESHOLD_MS = 650L
 
     val FALLBACK_DNS: List<String> = listOf("1.1.1.1", "8.8.8.8")
     val ADGUARD_DNS_IPV4: List<String> = listOf("94.140.14.14", "94.140.15.15")

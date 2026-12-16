@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.InetSocketAddress
@@ -53,11 +54,13 @@ object LiveTelemetryTracker {
 
     private const val MAX_SAMPLES = 36
     private const val SAMPLE_INTERVAL_MS = 1_000L
-    private const val PING_EVERY_TICKS = 3
-    private const val STALL_THRESHOLD_FAILS = 4
+    // Gentle 6s ping with pooled keep-alive socket so live voice/video calls never see jitter spikes
+    private const val PING_EVERY_TICKS = 6
+    private const val STALL_THRESHOLD_FAILS = 5
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val probeClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(4, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)

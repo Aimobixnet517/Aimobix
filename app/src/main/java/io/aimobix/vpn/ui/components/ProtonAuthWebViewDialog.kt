@@ -25,7 +25,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,15 +32,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -57,14 +54,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
-import io.aimobix.vpn.R
 import io.aimobix.vpn.engine.ProtonApiClient
 import io.aimobix.vpn.engine.ProtonConfigBuilder
 import io.aimobix.vpn.engine.ProtonSession
@@ -87,21 +82,31 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private const val PROTON_HOST_COM = "https://account.protonvpn.com"
 private const val PROTON_HOST_ME = "https://account.proton.me"
+private val PROTON_COOKIE_SCOPES = listOf(
+    "$PROTON_HOST_COM/api/vpn/v2",
+    "$PROTON_HOST_COM/api/core/v4",
+    "$PROTON_HOST_COM/api",
+    PROTON_HOST_COM,
+    "$PROTON_HOST_ME/api/vpn/v2",
+    "$PROTON_HOST_ME/api/core/v4",
+    "$PROTON_HOST_ME/api",
+    PROTON_HOST_ME,
+)
 private val AUTH_COOKIE_REGEX = Regex("AUTH-([A-Za-z0-9_\\-]+=*)=([^;\\s]+)")
 private val SESSION_ID_REGEX = Regex("Session-Id=([^;\\s]+)")
 
 /**
- * TRUE full-screen in-hierarchy Proton VPN WebView overlay (NOT an Android `Dialog` window —
- * eliminates blank/invisible WebView surface bugs on Xiaomi HyperOS / MIUI / OEM ROMs!).
- *
- *  - Explicit `MATCH_PARENT` layout params + hardware layer + `databaseEnabled`.
- *  - Slim single-row top bar giving >92% of the screen directly to the login/signup/downloads page.
- *  - Real DOM hydration probe (`document.body.innerText.trim().length > 0`) instead of `progress >= 35`
- *    so a blank/blocked SPA shell ALWAYS surfaces a clear recovery card (Retry / `.me` mirror / Browser).
- *  - Auto-logs JS console errors to `AppLog(LogCategory.PROTON)`.
- *  - On `AUTH-<uid>` cookie detection, redirects automatically to `/downloads` and runs chunked
- *    same-origin extraction pulling ALL `WireGuard`, `OpenVPN UDP` & `OpenVPN TCP` configs across
- *    ALL countries + OpenVPN credentials + live CA/TLS-crypt certs + WireGuard certificate.
+ * Pure 100% full-screen in-hierarchy Proton VPN WebView overlay:
+ *  - ZERO top bar buttons (completely clean edge-to-edge web view compatible with ALL Android phones,
+ *    notches, punch-holes, gesture bars & soft keyboards via `statusBarsPadding`, `navigationBarsPadding`,
+ *    and `imePadding`). Android Back navigates history or exits cleanly.
+ *  - Fixes the critical `Path=/api` cookie bug: reads `CookieManager` across ALL Proton `/api` path scopes
+ *    AND runs a quiet same-origin `credentials: 'include'` session detector every 2s that works even
+ *    with `HttpOnly` cookies (discovers `x-pm-uid` via multi-path cookies, `/api/auth/v4/sessions`,
+ *    `localStorage`, `sessionStorage`, or `/u/<localId>/`).
+ *  - The moment login OR signup completes (even right on the `Proton Free` dashboard!), silently fetches
+ *    ALL WireGuard, OpenVPN UDP & OpenVPN TCP configs + certs + creds, flashes a crisp bottom confirmation,
+ *    and auto-closes straight into the Proton Configs sheet!
  */
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
@@ -132,10 +137,7 @@ fun ProtonAuthWebViewDialog(
     var useMeMirror by remember { mutableStateOf(initialUrl.contains("account.proton.me")) }
     val baseHost = if (useMeMirror) PROTON_HOST_ME else PROTON_HOST_COM
     val loginUrl = "$baseHost/login"
-    val signupUrl = if (useMeMirror) "$baseHost/vpn/signup" else "$baseHost/signup"
-    val downloadsUrl = if (useMeMirror) "$baseHost/u/0/vpn/OpenVpnWireGuard" else "$baseHost/downloads"
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0=login, 1=signup, 2=downloads
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(initialUrl.ifBlank { loginUrl }) }
     var progress by remember { mutableIntStateOf(0) }
@@ -149,10 +151,9 @@ fun ProtonAuthWebViewDialog(
 
     fun readCookieSession(): ProtonSession? {
         val cm = CookieManager.getInstance()
-        val combined = listOfNotNull(
-            runCatching { cm.getCookie(PROTON_HOST_COM) }.getOrNull(),
-            runCatching { cm.getCookie(PROTON_HOST_ME) }.getOrNull(),
-        ).joinToString("; ")
+        val combined = PROTON_COOKIE_SCOPES.mapNotNull { scopeUrl ->
+            runCatching { cm.getCookie(scopeUrl) }.getOrNull()
+        }.joinToString("; ")
         val authMatch = AUTH_COOKIE_REGEX.find(combined) ?: return null
         val uid = authMatch.groupValues[1].trim()
         val token = authMatch.groupValues[2].trim()
@@ -173,14 +174,7 @@ fun ProtonAuthWebViewDialog(
         }
     }
 
-    fun navigateTo(url: String, tab: Int) {
-        activeTab = tab
-        pageError = null
-        domRendered = false
-        currentUrl = url
-        reloadNonce++
-        webViewRef?.loadUrl(url)
-    }
+    fun readKnownUidHint(): String = readCookieSession()?.uid.orEmpty()
 
     fun probeDomHydration(wv: WebView?) {
         wv ?: return
@@ -192,15 +186,22 @@ fun ProtonAuthWebViewDialog(
         }
     }
 
-    fun triggerInPageExtraction(webView: WebView, session: ProtonSession) {
-        if (!syncStarted.compareAndSet(false, true)) return
-        syncing = true
-        statusBanner = copy.protonWebSyncing
-        ProtonStore.saveSession(session)
-        AppLog.info(LogCategory.PROTON, "Authenticated (uid=••••${session.uid.takeLast(4)}); extracting all protocols from /downloads…")
+    /**
+     * Same-origin background probe + full extractor.
+     * Safe to invoke every 2s: does NOT navigate away or disturb login/signup inputs!
+     * Detects active auth even when `AUTH-<uid>` is `HttpOnly` + `Path=/api`.
+     */
+    fun runAutoSessionProbeAndExtract(webView: WebView, cookieSession: ProtonSession?) {
+        if (syncStarted.get()) return
+        val sessionSeed = ProtonApiClient.ensureKeyPair(cookieSession ?: ProtonStore.getSession())
+        if (cookieSession != null) {
+            ProtonStore.saveSession(sessionSeed)
+            capturedSession = sessionSeed
+        }
 
-        val uidEsc = JSONObject.quote(session.uid)
-        val pubKeyEsc = JSONObject.quote(session.clientPublicKey)
+        val uidEsc = JSONObject.quote(sessionSeed.uid)
+        val tokenEsc = JSONObject.quote(sessionSeed.authToken)
+        val pubKeyEsc = JSONObject.quote(sessionSeed.clientPublicKey)
         val netShield = protonSettings.netShieldLevel.coerceIn(0, 2)
         val modNat = protonSettings.moderateNat
         val accel = protonSettings.vpnAccelerator
@@ -209,26 +210,103 @@ fun ProtonAuthWebViewDialog(
 
         val js = """
             (async () => {
+              if (window.__aimobixExtractInFlight) return;
               const bridge = window.AimobixProtonBridge;
               if (!bridge) return;
-              const uid = $uidEsc;
-              const pubKey = $pubKeyEsc;
-              const verMeta = (document.body ? document.body.innerText : '').match(/Version\s+(5\.\d+\.\d+\.\d+)/);
-              const webVer = verMeta ? ('web-vpn-settings@' + verMeta[1]) : $fallbackVer;
-              const baseHeaders = (ver) => ({
-                'Accept': 'application/vnd.protonmail.v1+json',
-                'x-pm-appversion': ver,
-                'x-pm-uid': uid
-              });
+              const host = location.hostname || '';
+              if (!host.includes('proton')) return;
+
+              window.__aimobixExtractInFlight = true;
               try {
+                const verMeta = (document.body ? document.body.innerText : '').match(/Version\s+(5\.\d+\.\d+\.\d+)/);
+                const webVer = verMeta ? ('web-vpn-settings@' + verMeta[1]) : $fallbackVer;
+
+                const uidCandidates = [];
+                const addUid = (v) => {
+                  const s = (v || '').trim();
+                  if (s && s.length >= 6 && !uidCandidates.includes(s)) uidCandidates.push(s);
+                };
+                addUid($uidEsc);
+
+                // Scan document.cookie & web storage for UID hints (handles SSO & SPA stores)
+                try {
+                  const cm = (document.cookie || '').matchAll(/AUTH-([A-Za-z0-9_\-]+=*)=/g);
+                  for (const m of cm) addUid(m[1]);
+                } catch (e) {}
+                try {
+                  for (const store of [window.localStorage, window.sessionStorage]) {
+                    if (!store) continue;
+                    for (let i = 0; i < store.length; i++) {
+                      const k = store.key(i) || '';
+                      if (k.startsWith('ps-') || k.toLowerCase().includes('uid') || k.toLowerCase().includes('session')) {
+                        const raw = store.getItem(k) || '';
+                        const um = raw.match(/"UID"\s*:\s*"([^"]+)"/) || raw.match(/"uid"\s*:\s*"([^"]+)"/);
+                        if (um) addUid(um[1]);
+                      }
+                    }
+                  }
+                } catch (e) {}
+
+                const makeHeaders = (ver, uid) => {
+                  const h = {
+                    'Accept': 'application/vnd.protonmail.v1+json',
+                    'x-pm-appversion': ver
+                  };
+                  if (uid) h['x-pm-uid'] = uid;
+                  return h;
+                };
+
+                // If no UID hint yet, ask Proton's session endpoint directly using HttpOnly cookies
+                if (uidCandidates.length === 0) {
+                  for (const sep of ['/api/auth/v4/sessions', '/api/core/v4/users']) {
+                    try {
+                      const sr = await fetch(sep, { credentials: 'include', headers: makeHeaders(webVer, '') });
+                      if (sr.ok) {
+                        const txt = await sr.text();
+                        const um = txt.match(/"UID"\s*:\s*"([^"]+)"/);
+                        if (um) addUid(um[1]);
+                        if (Array.from(txt.matchAll(/"UID"\s*:\s*"([^"]+)"/g)).length > 0) {
+                          for (const m of txt.matchAll(/"UID"\s*:\s*"([^"]+)"/g)) addUid(m[1]);
+                        }
+                      }
+                    } catch (e) {}
+                  }
+                }
+
+                // Always attempt '' once as well in case browser cookies alone authorize /api/vpn/v2
+                const probeUids = uidCandidates.length > 0 ? uidCandidates : [''];
+                let activeUid = '';
+                let vpnInfoJson = '';
+                for (const u of probeUids) {
+                  for (const ep of ['/api/vpn/v2', '/api/vpn/v1']) {
+                    try {
+                      const vr = await fetch(ep, { credentials: 'include', headers: makeHeaders(webVer, u) });
+                      if (vr.ok) {
+                        const t = await vr.text();
+                        if (t.includes('"VPN"')) {
+                          vpnInfoJson = t;
+                          activeUid = u;
+                          break;
+                        }
+                      }
+                    } catch (e) {}
+                  }
+                  if (vpnInfoJson) break;
+                }
+
+                if (!vpnInfoJson) return; // User has not finished sign in / sign up yet
+
+                // Authenticated! Notify Kotlin so it guards against duplicate runs & shows bottom pill
+                if (!bridge.onTryBeginSync(activeUid, $tokenEsc)) return;
+
                 let certJson = '';
                 try {
                   const cr = await fetch('/api/vpn/v1/certificate', {
                     method: 'POST',
                     credentials: 'include',
-                    headers: Object.assign({'Content-Type': 'application/json'}, baseHeaders(webVer)),
+                    headers: Object.assign({'Content-Type': 'application/json'}, makeHeaders(webVer, activeUid)),
                     body: JSON.stringify({
-                      ClientPublicKey: pubKey,
+                      ClientPublicKey: $pubKeyEsc,
                       Mode: 'persistent',
                       DeviceName: 'Aimobix-Android',
                       Features: { NetShieldLevel: $netShield, RandomNAT: $modNat, SafeMode: false, SplitTCP: $accel }
@@ -236,17 +314,6 @@ fun ProtonAuthWebViewDialog(
                   });
                   if (cr.ok) certJson = await cr.text();
                 } catch (e) {}
-
-                let vpnInfoJson = '';
-                for (const ep of ['/api/vpn/v2', '/api/vpn/v1']) {
-                  try {
-                    const vr = await fetch(ep, { credentials: 'include', headers: baseHeaders(webVer) });
-                    if (vr.ok) {
-                      const t = await vr.text();
-                      if (t.includes('"VPN"')) { vpnInfoJson = t; break; }
-                    }
-                  } catch (e) {}
-                }
 
                 let logicalsText = '';
                 let usedVer = webVer;
@@ -257,7 +324,7 @@ fun ProtonAuthWebViewDialog(
                 ];
                 for (const [u, v] of attempts) {
                   try {
-                    const lr = await fetch(u, { credentials: 'include', headers: baseHeaders(v) });
+                    const lr = await fetch(u, { credentials: 'include', headers: makeHeaders(v, activeUid) });
                     if (lr.ok) {
                       const t = await lr.text();
                       if (t.includes('LogicalServers')) { logicalsText = t; usedVer = v; break; }
@@ -284,7 +351,7 @@ fun ProtonAuthWebViewDialog(
                 ovpnAttempts.push('/api/vpn/config?Country=NL&Platform=Linux&Protocol=udp');
                 for (const ou of ovpnAttempts) {
                   try {
-                    const or = await fetch(ou, { credentials: 'include', headers: baseHeaders(webVer) });
+                    const or = await fetch(ou, { credentials: 'include', headers: makeHeaders(webVer, activeUid) });
                     if (or.ok) {
                       const t = await or.text();
                       if (t.includes('<ca>') || t.includes('BEGIN CERTIFICATE')) { sampleOvpn = t; break; }
@@ -297,9 +364,11 @@ fun ProtonAuthWebViewDialog(
                 for (let i = 0; i < logicalsText.length; i += chunkSize) {
                   bridge.onLogicalsChunk(logicalsText.slice(i, i + chunkSize));
                 }
-                bridge.onSyncComplete(vpnInfoJson, sampleOvpn, certJson, usedVer);
+                bridge.onSyncComplete(activeUid, vpnInfoJson, sampleOvpn, certJson, usedVer);
               } catch (err) {
-                bridge.onSyncError(String(err));
+                if (bridge.isSyncActive()) bridge.onSyncError(String(err));
+              } finally {
+                window.__aimobixExtractInFlight = false;
               }
             })();
         """.trimIndent()
@@ -308,27 +377,34 @@ fun ProtonAuthWebViewDialog(
     }
 
     fun fallbackOkHttpSync(session: ProtonSession) {
+        if (!session.isLoggedIn) {
+            syncStarted.set(false)
+            syncing = false
+            return
+        }
         scope.launch {
             syncing = true
             statusBanner = copy.protonWebSyncing
             val res = ProtonApiClient.syncAccountConfigs(session, protonSettings)
             syncing = false
-            syncDoneResult = res
             if (res.ok) {
+                syncDoneResult = res
                 statusBanner = if (language == AppLanguage.FA) {
-                    "${res.serverCount} کانفیگ (${res.wgCount} WireGuard • ${res.ovpnUdpCount} UDP • ${res.ovpnTcpCount} TCP) از ${res.countryCount} کشور اضافه شد!"
+                    "کانفیگ‌ها اضافه شد ✓"
                 } else {
-                    "Added ${res.serverCount} configs (${res.wgCount} WG • ${res.ovpnUdpCount} UDP • ${res.ovpnTcpCount} TCP) from ${res.countryCount} countries!"
+                    "Configs added ✓"
                 }
                 onSyncCompleted(ProtonStore.getSession(), res)
+                delay(1_100L)
+                onDismiss()
             } else {
                 syncStarted.set(false)
-                statusBanner = res.error ?: "Sync failed"
+                statusBanner = res.error ?: ""
             }
         }
     }
 
-    // Real DOM hydration watchdog (never hides failure when page is an empty dark/white box!)
+    // Real DOM hydration watchdog (surfaces recovery card ONLY when page truly stays blank)
     LaunchedEffect(reloadNonce, currentUrl) {
         repeat(6) {
             delay(2_000L)
@@ -341,25 +417,21 @@ fun ProtonAuthWebViewDialog(
         }
     }
 
-    // Watch for login/signup completion cookie automatically
+    // Quiet automatic session detection loop (works for Sign In, Sign Up, AND already-logged-in dashboard!)
     LaunchedEffect(Unit) {
-        while (capturedSession == null) {
-            delay(1_400L)
-            val found = readCookieSession()
-            if (found != null) {
-                capturedSession = found
-                activeTab = 2
+        delay(1_600L)
+        while (syncDoneResult == null) {
+            if (!syncStarted.get()) {
+                val cookieSess = readCookieSession()
                 mainHandler.post {
                     val wv = webViewRef ?: return@post
                     val urlNow = wv.url.orEmpty()
-                    if (!urlNow.contains("/downloads") && !urlNow.contains("OpenVpnWireGuard")) {
-                        wv.loadUrl("$PROTON_HOST_COM/downloads")
-                    } else {
-                        triggerInPageExtraction(wv, found)
+                    if (urlNow.contains("protonvpn.com") || urlNow.contains("proton.me")) {
+                        runAutoSessionProbeAndExtract(wv, cookieSess)
                     }
                 }
-                break
             }
+            delay(2_200L)
         }
     }
 
@@ -383,140 +455,16 @@ fun ProtonAuthWebViewDialog(
         }
     }
 
-    // Full-screen overlay directly inside AimobixRoot (NO Compose Dialog!)
+    // Pure 100% edge-to-edge full-screen WebView — ZERO top buttons!
     Column(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(90f)
-            .background(Color(0xFF070911))
+            .background(Color(0xFF0D1020))
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
-        // Ultra-slim single-row header leaving >92% of screen for Proton full-screen page
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF101322))
-                .border(0.6.dp, Color.White.copy(alpha = 0.14f))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            // Unmistakable red Close button
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(Color(0xFFEF4444).copy(alpha = 0.25f))
-                    .border(0.8.dp, Color(0xFFEF4444).copy(alpha = 0.60f), RoundedCornerShape(percent = 50))
-                    .clickable(onClick = onDismiss)
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_ui_close),
-                    contentDescription = copy.close,
-                    tint = Color(0xFFFCA5A5),
-                    modifier = Modifier.size(12.dp),
-                )
-                Text(
-                    text = copy.close,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFFFECACA),
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SlimAuthPill(copy.protonWebSignIn, activeTab == 0) {
-                    navigateTo(loginUrl, 0)
-                }
-                SlimAuthPill(copy.protonWebSignUp, activeTab == 1) {
-                    navigateTo(signupUrl, 1)
-                }
-                SlimAuthPill(copy.protonWebDownloads, activeTab == 2) {
-                    navigateTo(downloadsUrl, 2)
-                }
-                SlimAuthPill(
-                    label = if (useMeMirror) "protonvpn.com" else copy.protonMirrorMe,
-                    selected = useMeMirror,
-                    accent = Color(0xFF93C5FD),
-                ) {
-                    useMeMirror = !useMeMirror
-                    val target = if (!useMeMirror) "$PROTON_HOST_COM/login" else "$PROTON_HOST_ME/login"
-                    navigateTo(target, 0)
-                }
-                Text(
-                    text = "↻",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AimobixColors.AmberGold,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .clickable {
-                            pageError = null
-                            domRendered = false
-                            reloadNonce++
-                            webViewRef?.reload()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-                Text(
-                    text = copy.protonWebBrowser,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AimobixColors.TextPrimary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .clickable {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl.ifBlank { loginUrl })))
-                            }
-                        }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                )
-            }
-
-            // Compact green Sync Now action
-            Text(
-                text = copy.protonWebManualFetch,
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.Black,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(AimobixColors.ConnectedGreen)
-                    .clickable {
-                        val s = capturedSession ?: readCookieSession()
-                        if (s != null) {
-                            capturedSession = s
-                            syncStarted.set(false)
-                            val wv = webViewRef
-                            if (wv != null && (wv.url.orEmpty().contains("protonvpn.com") || wv.url.orEmpty().contains("proton.me"))) {
-                                triggerInPageExtraction(wv, s)
-                            } else {
-                                fallbackOkHttpSync(s)
-                            }
-                        } else {
-                            statusBanner = if (language == AppLanguage.FA) {
-                                "ابتدا ورود یا ثبت‌نام را کامل کنید"
-                            } else {
-                                "Complete sign in / sign up first"
-                            }
-                        }
-                    }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-            )
-        }
-
         if (progress in 1..99) {
             Box(
                 modifier = Modifier
@@ -568,6 +516,32 @@ fun ProtonAuthWebViewDialog(
 
                         val jsBridge = object {
                             @JavascriptInterface
+                            fun onTryBeginSync(detectedUid: String, tokenHint: String): Boolean {
+                                if (!syncStarted.compareAndSet(false, true)) return false
+                                val cookieSess = readCookieSession()
+                                val uid = detectedUid.ifBlank { cookieSess?.uid.orEmpty() }.ifBlank { "web-session" }
+                                val tok = tokenHint.ifBlank { cookieSess?.authToken.orEmpty() }.ifBlank { "cookie-session" }
+                                val base = ProtonApiClient.ensureKeyPair(
+                                    (cookieSess ?: ProtonStore.getSession()).copy(
+                                        uid = uid,
+                                        authToken = tok,
+                                        fetchedAtEpochMs = System.currentTimeMillis(),
+                                    )
+                                )
+                                ProtonStore.saveSession(base)
+                                mainHandler.post {
+                                    capturedSession = base
+                                    syncing = true
+                                    statusBanner = copy.protonWebSyncing
+                                }
+                                AppLog.info(LogCategory.PROTON, "Proton session detected via in-page API; extracting all protocols…")
+                                return true
+                            }
+
+                            @JavascriptInterface
+                            fun isSyncActive(): Boolean = syncStarted.get()
+
+                            @JavascriptInterface
                             fun onBeginLogicals() {
                                 synchronized(logicalsChunks) { logicalsChunks.setLength(0) }
                             }
@@ -579,13 +553,22 @@ fun ProtonAuthWebViewDialog(
 
                             @JavascriptInterface
                             fun onSyncComplete(
+                                detectedUid: String,
                                 vpnInfoJson: String,
                                 sampleOvpn: String,
                                 certJson: String,
                                 usedVersion: String,
                             ) {
                                 val fullLogicals = synchronized(logicalsChunks) { logicalsChunks.toString() }
-                                val active = capturedSession ?: readCookieSession() ?: return
+                                val cookieSess = readCookieSession()
+                                val active = ProtonApiClient.ensureKeyPair(
+                                    (capturedSession ?: cookieSess ?: ProtonStore.getSession()).let { cur ->
+                                        cur.copy(
+                                            uid = detectedUid.ifBlank { cur.uid }.ifBlank { "web-session" },
+                                            authToken = cookieSess?.authToken?.ifBlank { cur.authToken } ?: cur.authToken.ifBlank { "cookie-session" },
+                                        )
+                                    }
+                                )
                                 scope.launch {
                                     val res = ProtonApiClient.ingestWebViewSyncPayload(
                                         session = active,
@@ -597,25 +580,35 @@ fun ProtonAuthWebViewDialog(
                                         appVersionUsed = usedVersion,
                                     )
                                     syncing = false
-                                    syncDoneResult = res
                                     if (res.ok) {
+                                        syncDoneResult = res
                                         statusBanner = if (language == AppLanguage.FA) {
-                                            "${res.serverCount} کانفیگ (${res.wgCount} WireGuard • ${res.ovpnUdpCount} UDP • ${res.ovpnTcpCount} TCP) از ${res.countryCount} کشور اضافه شد!"
+                                            "کانفیگ‌ها اضافه شد ✓"
                                         } else {
-                                            "Added ${res.serverCount} configs (${res.wgCount} WG • ${res.ovpnUdpCount} UDP • ${res.ovpnTcpCount} TCP) from ${res.countryCount} countries!"
+                                            "Configs added ✓"
                                         }
                                         onSyncCompleted(ProtonStore.getSession(), res)
-                                    } else {
+                                        delay(1_100L)
+                                        onDismiss()
+                                    } else if (active.isLoggedIn && !active.authToken.equals("cookie-session")) {
                                         fallbackOkHttpSync(active)
+                                    } else {
+                                        syncStarted.set(false)
+                                        statusBanner = res.error ?: ""
                                     }
                                 }
                             }
 
                             @JavascriptInterface
                             fun onSyncError(reason: String) {
-                                AppLog.warn(LogCategory.PROTON, "WebView JS sync fallback ($reason)")
+                                AppLog.warn(LogCategory.PROTON, "WebView JS sync error ($reason)")
                                 val active = capturedSession ?: readCookieSession()
-                                if (active != null) fallbackOkHttpSync(active)
+                                if (active != null && active.isLoggedIn && active.authToken != "cookie-session") {
+                                    fallbackOkHttpSync(active)
+                                } else {
+                                    syncStarted.set(false)
+                                    mainHandler.post { syncing = false }
+                                }
                             }
                         }
                         addJavascriptInterface(jsBridge, "AimobixProtonBridge")
@@ -650,9 +643,9 @@ fun ProtonAuthWebViewDialog(
                                 }
                                 if (imported != null) {
                                     statusBanner = if (language == AppLanguage.FA) {
-                                        "کانفیگ ${imported.name} (${imported.protocol.badge}) اضافه شد!"
+                                        "کانفیگ اضافه شد ✓"
                                     } else {
-                                        "Imported ${imported.name} (${imported.protocol.badge})!"
+                                        "Config imported ✓"
                                     }
                                     onConfigImported()
                                 }
@@ -696,16 +689,10 @@ fun ProtonAuthWebViewDialog(
                                 if (!url.isNullOrBlank()) currentUrl = url
                                 probeDomHydration(view)
                                 CookieManager.getInstance().flush()
-                                val found = capturedSession ?: readCookieSession()
-                                if (found != null) {
-                                    capturedSession = found
-                                    val nowUrl = url.orEmpty()
-                                    if ((nowUrl.contains("account.protonvpn.com/downloads") || nowUrl.contains("OpenVpnWireGuard")) && view != null) {
-                                        triggerInPageExtraction(view, found)
-                                    } else if ((nowUrl.contains("protonvpn.com") || nowUrl.contains("proton.me")) && !nowUrl.contains("/login") && !nowUrl.contains("/signup") && view != null) {
-                                        activeTab = 2
-                                        view.loadUrl("$PROTON_HOST_COM/downloads")
-                                    }
+                                if (view != null && !syncStarted.get() &&
+                                    (url.orEmpty().contains("protonvpn.com") || url.orEmpty().contains("proton.me"))
+                                ) {
+                                    runAutoSessionProbeAndExtract(view, readCookieSession())
                                 }
                             }
 
@@ -768,7 +755,7 @@ fun ProtonAuthWebViewDialog(
                 ) {
                     CircularProgressIndicator(color = AimobixColors.AmberGold, strokeWidth = 2.5.dp)
                     Text(
-                        text = if (language == AppLanguage.FA) "در حال بارگذاری $baseHost…" else "Loading $baseHost…",
+                        text = if (language == AppLanguage.FA) "در حال بارگذاری…" else "Loading…",
                         fontSize = 11.5.sp,
                         color = AimobixColors.TextSecondary,
                         textAlign = TextAlign.Center,
@@ -804,14 +791,10 @@ fun ProtonAuthWebViewDialog(
                                 .clip(RoundedCornerShape(percent = 50))
                                 .background(AimobixColors.AmberGold)
                                 .clickable {
-                                    navigateTo(
-                                        when (activeTab) {
-                                            1 -> signupUrl
-                                            2 -> downloadsUrl
-                                            else -> loginUrl
-                                        },
-                                        activeTab,
-                                    )
+                                    pageError = null
+                                    domRendered = false
+                                    reloadNonce++
+                                    webViewRef?.loadUrl(currentUrl.ifBlank { loginUrl })
                                 }
                                 .padding(horizontal = 13.dp, vertical = 8.dp),
                         )
@@ -825,10 +808,12 @@ fun ProtonAuthWebViewDialog(
                                 .background(Color(0xFF60A5FA).copy(alpha = 0.16f))
                                 .clickable {
                                     useMeMirror = !useMeMirror
-                                    navigateTo(
-                                        if (!useMeMirror) "$PROTON_HOST_COM/login" else "$PROTON_HOST_ME/login",
-                                        0,
-                                    )
+                                    val next = if (!useMeMirror) "$PROTON_HOST_COM/login" else "$PROTON_HOST_ME/login"
+                                    pageError = null
+                                    domRendered = false
+                                    currentUrl = next
+                                    reloadNonce++
+                                    webViewRef?.loadUrl(next)
                                 }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                         )
@@ -842,81 +827,49 @@ fun ProtonAuthWebViewDialog(
                                 .background(Color.White.copy(alpha = 0.14f))
                                 .clickable {
                                     runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl)))
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl.ifBlank { loginUrl })))
                                     }
                                 }
                                 .padding(horizontal = 13.dp, vertical = 8.dp),
                         )
                     }
+                    Text(
+                        text = copy.close,
+                        fontSize = 11.sp,
+                        color = AimobixColors.TextSecondary,
+                        modifier = Modifier
+                            .clickable(onClick = onDismiss)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
                 }
             }
         }
 
-        if (syncing || statusBanner.isNotBlank() || syncDoneResult != null) {
-            Column(
+        // Only appears when actively extracting configs or briefly confirming success!
+        if (syncing || statusBanner.isNotBlank()) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(if (syncDoneResult?.ok == true) Color(0xFF0A261B) else Color(0xFF141828))
                     .border(0.7.dp, Color.White.copy(alpha = 0.14f))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (syncing) {
-                        CircularProgressIndicator(
-                            color = AimobixColors.ConnectedGreen,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    Text(
-                        text = statusBanner.ifBlank { copy.protonWebSyncing },
-                        fontSize = 11.5.sp,
-                        color = if (syncDoneResult?.ok == true) AimobixColors.ConnectedGreen else AimobixColors.TextPrimary,
-                        modifier = Modifier.weight(1f),
+                if (syncing) {
+                    CircularProgressIndicator(
+                        color = AimobixColors.ConnectedGreen,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
-
-                if (syncDoneResult?.ok == true) {
-                    Text(
-                        text = copy.protonWebViewConfigs,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.Black,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(percent = 50))
-                            .background(AimobixColors.ConnectedGreen)
-                            .clickable(onClick = onDismiss)
-                            .padding(vertical = 9.dp),
-                    )
-                }
+                Text(
+                    text = statusBanner.ifBlank { copy.protonWebSyncing },
+                    fontSize = 11.5.sp,
+                    color = if (syncDoneResult?.ok == true) AimobixColors.ConnectedGreen else AimobixColors.TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }
-}
-
-@Composable
-private fun SlimAuthPill(
-    label: String,
-    selected: Boolean,
-    accent: Color = AimobixColors.AmberMid,
-    onClick: () -> Unit,
-) {
-    Text(
-        text = label,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = if (selected) Color.Black else AimobixColors.TextSecondary,
-        modifier = Modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(if (selected) accent else Color.White.copy(alpha = 0.08f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 5.dp),
-    )
 }

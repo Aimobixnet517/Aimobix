@@ -50,7 +50,10 @@ import lantern.io.utils.PlatformInterface
 import java.io.File
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Production Lantern bridge engineered for Aimobix:
@@ -135,6 +138,11 @@ private class RealLanternBridge : LanternBridge {
 
     private val restartInFlight = AtomicBoolean(false)
     private val recoveryMutex = Mutex()
+    private val startupProbeClient = OkHttpClient.Builder()
+        .connectTimeout(3_500, TimeUnit.MILLISECONDS)
+        .readTimeout(3_500, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
 
     private fun resolveDataDir(context: Context): File {
         val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) context.dataDir else context.filesDir
@@ -452,8 +460,15 @@ private class RealLanternBridge : LanternBridge {
                 if (!cached && count == 0) {
                     nudgeConfigFetchAsync("warmUp")
                 } else {
-                    // Only load cached server list into state — zero automatic latency probe storm!
                     refreshServerConfigs(fetchRemote = false)
+                    // Pre-warm Lantern URL latency measurements before the user even taps Connect
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUrlTestMs >= 15_000L) {
+                        lastUrlTestMs = now
+                        bgScope.launch {
+                            runCatching { Mobile.runURLTests() }
+                        }
+                    }
                 }
             }.onFailure { t ->
                 val msg = describeChain(t)
@@ -625,7 +640,13 @@ private class RealLanternBridge : LanternBridge {
                     }
 
                 DefaultNetworkMonitor.setRecoveryArmed(true)
-                bgScope.launch { refreshServerConfigs(fetchRemote = false) }
+                // Bind sing-box immediately to the live physical interface on Connect #1
+                // (prevents stale interface routing that previously required disconnect + reconnect!)
+                DefaultNetworkMonitor.forceRepublishCurrentInterface()
+                bgScope.launch {
+                    refreshServerConfigs(fetchRemote = false)
+                    stabilizeFirstConnect(vpnService)
+                }
                 startWatchdog(vpnService, onStatus)
             }
         }
@@ -879,6 +900,83 @@ private class RealLanternBridge : LanternBridge {
     }
 
     override fun selectedServerTag(): String = preferredServerTag
+
+    /**
+     * Stabilizes Connect #1 automatically so the user never has to disconnect & reconnect
+     * just to get fast, low-delay voice/video performance:
+     *  - Probes real HTTPS 204 RTT through the brand-new tunnel.
+     *  - If RTT is dead or >650ms (the ~3s call lag!), refreshes Lantern URL tests and switches
+     *    directly to the lowest-latency reachable server when running in Auto mode.
+     */
+    private suspend fun stabilizeFirstConnect(vpnService: VpnService) {
+        if (!userWantsConnected || activeVpnService !== vpnService) return
+        if (preferredServerTag != LanternServers.AUTO_TAG) return
+        delay(600L)
+        if (!userWantsConnected || activeVpnService !== vpnService) return
+        if (!runCatching { Mobile.isVPNConnected() }.getOrDefault(false)) return
+
+        val initialRtt = probeStartupRttMs()
+        if (initialRtt in 1..SpeedConfigProfile.FAST_STARTUP_RTT_THRESHOLD_MS) {
+            AppLog.info(LogCategory.SPEED, "Connect #1 fast & healthy (${initialRtt}ms)")
+            return
+        }
+
+        AppLog.warn(
+            LogCategory.SPEED,
+            "Connect #1 high delay (${if (initialRtt < 0) "timeout" else "${initialRtt}ms"}); optimizing relay automatically…"
+        )
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastUrlTestMs >= 8_000L) {
+            lastUrlTestMs = now
+            runCatching { Mobile.runURLTests() }
+        }
+        repeat(4) {
+            delay(1_400L)
+            if (!userWantsConnected || activeVpnService !== vpnService) return
+            val list = refreshServerConfigs(fetchRemote = false)
+            val best = list
+                .filter { it.delayMs in 1..600 && it.consecutiveFailures == 0 && it.tag != LanternServers.AUTO_TAG }
+                .minByOrNull { it.delayMs }
+            if (best != null && preferredServerTag == LanternServers.AUTO_TAG) {
+                val liveSelected = runCatching { Mobile.getSelectedServer() }.getOrNull().orEmpty().trim()
+                if (best.tag != liveSelected) {
+                    AppLog.info(
+                        LogCategory.SPEED,
+                        "Auto-switched initial slow relay -> ${best.city.ifBlank { best.country }.ifBlank { best.tag }} (${best.delayMs}ms)"
+                    )
+                    runCatching {
+                        Mobile.connectToServer(best.tag)
+                        delay(300L)
+                        DefaultNetworkMonitor.forceRepublishCurrentInterface()
+                        val loc = runCatching { Mobile.getAutoLocation() }.getOrNull()
+                            ?.let { LanternServers.formatLocationText(it) }
+                            .orEmpty()
+                        if (loc.isNotBlank()) {
+                            cachedLocation = loc
+                            VpnStateBus.updateLocation(loc)
+                        }
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    private fun probeStartupRttMs(): Long {
+        for (url in listOf(SpeedConfigProfile.HTTP_PROBE_URL, SpeedConfigProfile.HTTP_PROBE_FALLBACK_URL)) {
+            val t0 = SystemClock.elapsedRealtime()
+            val ok = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .head()
+                    .header("Cache-Control", "no-cache")
+                    .build()
+                startupProbeClient.newCall(req).execute().use { resp -> resp.code in 200..399 }
+            }.getOrDefault(false)
+            if (ok) return (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+        }
+        return -1L
+    }
 
     /**
      * Hardened network recovery: NEVER drops an event during cooldown; instead sleeps the
