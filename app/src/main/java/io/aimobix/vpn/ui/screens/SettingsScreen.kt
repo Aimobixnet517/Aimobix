@@ -1,7 +1,9 @@
 package io.aimobix.vpn.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,13 +25,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -39,9 +44,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -52,14 +59,18 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.AimobixApp
+import io.aimobix.vpn.R
 import io.aimobix.vpn.data.AdBlockRepository
+import io.aimobix.vpn.data.InstalledAppsRepository
 import io.aimobix.vpn.engine.DnsConfigHelper
 import io.aimobix.vpn.engine.GlobalDnsResolver
 import io.aimobix.vpn.model.AppLanguage
+import io.aimobix.vpn.model.AppRoutingMode
 import io.aimobix.vpn.model.AppSettings
 import io.aimobix.vpn.model.DnsConfig
 import io.aimobix.vpn.model.DnsMode
 import io.aimobix.vpn.model.DnsTestResult
+import io.aimobix.vpn.model.InstalledAppInfo
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.model.LogLevel
 import io.aimobix.vpn.service.AppLog
@@ -72,6 +83,7 @@ import io.aimobix.vpn.ui.components.glassSurface
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -87,13 +99,14 @@ private fun customIdFor(mode: DnsMode): String = when (mode) {
 }
 
 /**
- * Complete global Aimobix Settings screen:
- *  - General (Auto-refresh IP, Language)
- *  - Global Block ads (5 daily sources, 15-min Worker, manual Update button + unique domain count underneath)
- *  - Global DNS & Auto MTU (Auto / DoT / DoH / IPv4 / IPv6, presets with REAL per-DNS Test buttons,
- *    Custom: 1 field for DoT/DoH, 2 fields Primary + Secondary optional for IPv4/IPv6 accepting 1 DNS!)
- *  - Full Live Log viewer (category filters, errors-only toggle, `.lantern/logs` refresh, Copy, Clear)
- *  - Local crash log (if present)
+ * Global Aimobix Settings — every toggle flows uniformly through `GlobalVpnPolicy` to
+ * Lantern, Proton VPN, AND all future VPN methods:
+ *  1. General (Auto-refresh IP, Language)
+ *  2. Gaming Mode (anti-sanction gaming DNS w/ live Test, direct Iran-IP game selector, MTU/jitter tuning)
+ *  3. Global Split Tunnel (Apps) — moved here from Method Settings!
+ *  4. Global Block ads (real sing-box v3 local ruleset + NetShield/AdGuard DNS + 5 daily sources)
+ *  5. Global DNS & Auto MTU (Auto / DoT / DoH / IPv4 incl. gaming DNS / IPv6 / Custom)
+ *  6. Live Logs (100% off-main-thread Copy & tail Refresh — zero freeze even on 24 MB logs!)
  */
 @Composable
 fun SettingsScreen(
@@ -101,6 +114,11 @@ fun SettingsScreen(
     copy: AimobixCopy,
     onToggleAutoRefreshIp: (Boolean) -> Unit,
     onChangeLanguage: (AppLanguage) -> Unit,
+    onToggleGamingMode: (Boolean) -> Unit,
+    onSelectGamingDns: (String) -> Unit,
+    onUpdateGamingDirectPackages: (Set<String>) -> Unit,
+    onChangeAppRoutingMode: (AppRoutingMode) -> Unit,
+    onUpdateExcludedPackages: (Set<String>) -> Unit,
     onToggleBlockAds: (Boolean) -> Unit,
     onManualUpdateAdBlock: () -> Unit,
     onUpdateDnsConfig: (DnsConfig) -> Unit,
@@ -118,7 +136,15 @@ fun SettingsScreen(
     var selectedLogCategory by remember { mutableStateOf<LogCategory?>(null) }
     var errorsOnly by remember { mutableStateOf(false) }
     var lanternLogTail by remember { mutableStateOf("") }
+    var copyingLogs by remember { mutableStateOf(false) }
     var copiedLogs by remember { mutableStateOf(false) }
+    var refreshingTail by remember { mutableStateOf(false) }
+
+    var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
+    var loadingApps by remember { mutableStateOf(false) }
+    var splitExpanded by remember { mutableStateOf(false) }
+    var splitSearch by remember { mutableStateOf("") }
+    var gamingAppsExpanded by remember { mutableStateOf(false) }
 
     val dnsTestResults = remember { mutableStateMapOf<String, DnsTestResult>() }
     val dnsTestingKeys = remember { mutableStateMapOf<String, Boolean>() }
@@ -130,6 +156,21 @@ fun SettingsScreen(
     var customV6Primary by remember(settings.dnsConfig.customIpv6Primary) { mutableStateOf(settings.dnsConfig.customIpv6Primary) }
     var customV6Secondary by remember(settings.dnsConfig.customIpv6Secondary) { mutableStateOf(settings.dnsConfig.customIpv6Secondary) }
     var customError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(splitExpanded, gamingAppsExpanded) {
+        if ((splitExpanded || gamingAppsExpanded) && installedApps.isEmpty() && !loadingApps) {
+            loadingApps = true
+            installedApps = InstalledAppsRepository.loadApps(context)
+            loadingApps = false
+        }
+    }
+
+    LaunchedEffect(copiedLogs) {
+        if (copiedLogs) {
+            delay(2_000L)
+            copiedLogs = false
+        }
+    }
 
     fun runRealDnsTest(targetId: String, mode: DnsMode, primary: String, secondary: String = "") {
         dnsTestingKeys[targetId] = true
@@ -227,7 +268,340 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Global Block ads card (multi-source daily + 15-min auto-update + manual Update + domain count)
+        // 2. Gaming Mode (Global — wired across Lantern, Proton & all future methods)
+        GlassSettingsCard(title = copy.gamingSectionTitle) {
+            ToggleRow(
+                badge = {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF8B5CF6).copy(alpha = 0.22f))
+                            .border(0.8.dp, Color(0xFFA78BFA).copy(alpha = 0.48f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(text = "🎮", fontSize = 17.sp)
+                    }
+                },
+                title = copy.gamingToggle,
+                subtitle = copy.gamingDesc,
+                checked = settings.gamingMode,
+                onCheckedChange = onToggleGamingMode,
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = copy.gamingHonestNote,
+                fontSize = 10.sp,
+                lineHeight = 14.5.sp,
+                color = AimobixColors.TextSecondary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1A1530).copy(alpha = 0.55f))
+                    .border(0.6.dp, Color(0xFFA78BFA).copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = copy.gamingDnsLabel,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFC4B5FD),
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                DnsConfigHelper.GAMING_PRESETS.forEach { preset ->
+                    val selected = settings.gamingDnsId == preset.id
+                    val label = if (settings.language == AppLanguage.FA) preset.labelFa else preset.labelEn
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (selected) Color(0xFF1F1638).copy(alpha = 0.85f)
+                                else Color.Black.copy(alpha = 0.30f)
+                            )
+                            .border(
+                                width = if (selected) 1.dp else 0.7.dp,
+                                color = if (selected) Color(0xFFA78BFA).copy(alpha = 0.65f)
+                                else Color.White.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .clickable { onSelectGamingDns(preset.id) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.TextPrimary,
+                            )
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text(
+                                    text = "${preset.primary} , ${preset.secondary}",
+                                    fontSize = 9.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = AimobixColors.TextSecondary,
+                                )
+                            }
+                        }
+                        DnsTestBadgeButton(
+                            testing = dnsTestingKeys[preset.id] == true,
+                            result = dnsTestResults[preset.id],
+                            testLabel = copy.testLabel,
+                            testingLabel = copy.testingLabel,
+                            onClick = { runRealDnsTest(preset.id, DnsMode.IPV4, preset.primary, preset.secondary) },
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.05f))
+                    .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                    .clickable { gamingAppsExpanded = !gamingAppsExpanded }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${copy.gamingAppsLabel} (${settings.gamingDirectPackages.size})",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AimobixColors.TextPrimary,
+                )
+                Text(
+                    text = if (gamingAppsExpanded) "▲" else "▼",
+                    fontSize = 10.sp,
+                    color = AimobixColors.TextSecondary,
+                )
+            }
+
+            if (gamingAppsExpanded) {
+                Spacer(modifier = Modifier.height(8.dp))
+                val gamesList = remember(installedApps, settings.gamingDirectPackages) {
+                    installedApps
+                        .filter { it.isGame || settings.gamingDirectPackages.contains(it.packageName) }
+                        .sortedBy { it.label.lowercase() }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SmallGlassChip(
+                        text = copy.gamingAutoSelectGames,
+                        accent = AimobixColors.ConnectedGreen,
+                        onClick = {
+                            val detected = InstalledAppsRepository.detectGamePackages(installedApps)
+                            onUpdateGamingDirectPackages(settings.gamingDirectPackages + detected)
+                        },
+                    )
+                    SmallGlassChip(
+                        text = copy.splitClearApps,
+                        accent = AimobixColors.TextSecondary,
+                        onClick = { onUpdateGamingDirectPackages(emptySet()) },
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                if (loadingApps) {
+                    Text(copy.splitLoadingApps, fontSize = 11.sp, color = AimobixColors.TextSecondary)
+                } else if (gamesList.isEmpty()) {
+                    Text(copy.gamingNoGamesFound, fontSize = 10.5.sp, color = AimobixColors.TextSecondary)
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        gamesList.forEach { app ->
+                            val isDirect = settings.gamingDirectPackages.contains(app.packageName)
+                            CompactAppToggleRow(
+                                app = app,
+                                badge = if (app.isGame) "GAME" else null,
+                                selected = isDirect,
+                                onToggle = {
+                                    val next = settings.gamingDirectPackages.toMutableSet()
+                                    if (isDirect) next.remove(app.packageName) else next.add(app.packageName)
+                                    onUpdateGamingDirectPackages(next)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Global Split Tunnel (Apps) — moved here from Method Settings!
+        GlassSettingsCard(title = copy.splitTunnelTitle) {
+            Text(
+                text = copy.splitTunnelDesc,
+                fontSize = 10.5.sp,
+                color = AimobixColors.TextSecondary,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(percent = 50))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                ModePill(
+                    label = copy.splitAllApps,
+                    selected = settings.appRoutingMode == AppRoutingMode.ALL_APPS,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onChangeAppRoutingMode(AppRoutingMode.ALL_APPS) },
+                )
+                ModePill(
+                    label = copy.splitExcludeSelected,
+                    selected = settings.appRoutingMode == AppRoutingMode.EXCLUDE_SELECTED,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onChangeAppRoutingMode(AppRoutingMode.EXCLUDE_SELECTED) },
+                )
+            }
+
+            if (settings.appRoutingMode == AppRoutingMode.ALL_APPS) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = copy.splitAllAppsNote,
+                    fontSize = 11.5.sp,
+                    color = AimobixColors.TextSecondary,
+                )
+            } else {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                        .clickable { splitExpanded = !splitExpanded }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${settings.excludedPackages.size} ${copy.splitExcludedCount}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AimobixColors.ConnectedGreen,
+                    )
+                    Text(
+                        text = if (splitExpanded) "▲" else "▼",
+                        fontSize = 10.sp,
+                        color = AimobixColors.TextSecondary,
+                    )
+                }
+
+                if (splitExpanded) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SmallGlassChip(
+                            text = "🇮🇷 ${copy.splitSelectIranian}",
+                            accent = AimobixColors.ConnectedGreen,
+                            onClick = {
+                                val detected = InstalledAppsRepository.detectIranianPackages(installedApps)
+                                onUpdateExcludedPackages(settings.excludedPackages + detected)
+                            },
+                        )
+                        SmallGlassChip(
+                            text = copy.splitClearApps,
+                            accent = AimobixColors.TextSecondary,
+                            onClick = { onUpdateExcludedPackages(emptySet()) },
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.44f))
+                            .border(0.7.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                    ) {
+                        if (splitSearch.isEmpty()) {
+                            Text(
+                                text = copy.splitSearchHint,
+                                fontSize = 11.5.sp,
+                                color = AimobixColors.TextSecondary.copy(alpha = 0.65f),
+                            )
+                        }
+                        BasicTextField(
+                            value = splitSearch,
+                            onValueChange = { splitSearch = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
+                            cursorBrush = SolidColor(AimobixColors.AmberGold),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    if (loadingApps) {
+                        Text(copy.splitLoadingApps, fontSize = 11.sp, color = AimobixColors.TextSecondary)
+                    } else {
+                        val filtered = remember(installedApps, splitSearch, settings.excludedPackages) {
+                            val q = splitSearch.trim().lowercase()
+                            val base = if (q.isEmpty()) installedApps else installedApps.filter {
+                                it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+                            }
+                            base.sortedWith(
+                                compareByDescending<InstalledAppInfo> { settings.excludedPackages.contains(it.packageName) }
+                                    .thenByDescending { it.isIranian }
+                                    .thenBy { it.label.lowercase() }
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            filtered.forEach { app ->
+                                val isEx = settings.excludedPackages.contains(app.packageName)
+                                CompactAppToggleRow(
+                                    app = app,
+                                    badge = when {
+                                        app.isIranian -> "IR"
+                                        app.isGame -> "GAME"
+                                        else -> null
+                                    },
+                                    selected = isEx,
+                                    onToggle = {
+                                        val next = settings.excludedPackages.toMutableSet()
+                                        if (isEx) next.remove(app.packageName) else next.add(app.packageName)
+                                        onUpdateExcludedPackages(next)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Global Block ads card
         GlassSettingsCard(title = copy.adBlockSectionTitle) {
             ToggleRow(
                 badge = { RoutingGlassBadge(size = 36.dp) },
@@ -281,7 +655,7 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Global DNS & Auto MTU card
+        // 5. Global DNS & Auto MTU card
         GlassSettingsCard(title = copy.dnsSectionTitle) {
             Row(
                 modifier = Modifier
@@ -293,11 +667,7 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = copy.mtuAutoLabel,
-                    fontSize = 11.5.sp,
-                    color = AimobixColors.TextSecondary,
-                )
+                Text(text = copy.mtuAutoLabel, fontSize = 11.5.sp, color = AimobixColors.TextSecondary)
                 Text(
                     text = if (vpnState.lastAutoMtu > 0) "${vpnState.lastAutoMtu} B" else "Auto",
                     fontSize = 11.5.sp,
@@ -348,17 +718,8 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            text = copy.dnsAutoLabel,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AimobixColors.TextPrimary,
-                        )
-                        Text(
-                            text = copy.dnsAutoDesc,
-                            fontSize = 10.sp,
-                            color = AimobixColors.TextSecondary,
-                        )
+                        Text(copy.dnsAutoLabel, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
+                        Text(copy.dnsAutoDesc, fontSize = 10.sp, color = AimobixColors.TextSecondary)
                     }
                     DnsTestBadgeButton(
                         testing = dnsTestingKeys["auto"] == true,
@@ -392,24 +753,14 @@ fun SettingsScreen(
                                 )
                                 .clickable {
                                     customError = null
-                                    onUpdateDnsConfig(
-                                        settings.dnsConfig.copy(
-                                            mode = activeMode,
-                                            presetId = preset.id,
-                                        )
-                                    )
+                                    onUpdateDnsConfig(settings.dnsConfig.copy(mode = activeMode, presetId = preset.id))
                                 }
                                 .padding(horizontal = 11.dp, vertical = 9.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    text = label,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AimobixColors.TextPrimary,
-                                )
+                                Text(label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
                                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                     Text(
                                         text = epText,
@@ -426,9 +777,7 @@ fun SettingsScreen(
                                 result = dnsTestResults[preset.id],
                                 testLabel = copy.testLabel,
                                 testingLabel = copy.testingLabel,
-                                onClick = {
-                                    runRealDnsTest(preset.id, activeMode, preset.primary, preset.secondary)
-                                },
+                                onClick = { runRealDnsTest(preset.id, activeMode, preset.primary, preset.secondary) },
                             )
                         }
                     }
@@ -459,53 +808,22 @@ fun SettingsScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = AimobixColors.AmberGold,
                         )
-
                         when (activeMode) {
-                            DnsMode.DOT -> DnsInputField(
-                                value = customDot,
-                                placeholder = copy.dnsCustomDotHint,
-                                onValueChange = { customDot = it; customError = null },
-                            )
-                            DnsMode.DOH -> DnsInputField(
-                                value = customDoh,
-                                placeholder = copy.dnsCustomDohHint,
-                                onValueChange = { customDoh = it; customError = null },
-                            )
+                            DnsMode.DOT -> DnsInputField(customDot, copy.dnsCustomDotHint) { customDot = it; customError = null }
+                            DnsMode.DOH -> DnsInputField(customDoh, copy.dnsCustomDohHint) { customDoh = it; customError = null }
                             DnsMode.IPV4 -> {
-                                DnsInputField(
-                                    value = customV4Primary,
-                                    placeholder = copy.dnsPrimaryHint,
-                                    onValueChange = { customV4Primary = it; customError = null },
-                                )
-                                DnsInputField(
-                                    value = customV4Secondary,
-                                    placeholder = copy.dnsSecondaryOptionalHint,
-                                    onValueChange = { customV4Secondary = it; customError = null },
-                                )
+                                DnsInputField(customV4Primary, copy.dnsPrimaryHint) { customV4Primary = it; customError = null }
+                                DnsInputField(customV4Secondary, copy.dnsSecondaryOptionalHint) { customV4Secondary = it; customError = null }
                             }
                             DnsMode.IPV6 -> {
-                                DnsInputField(
-                                    value = customV6Primary,
-                                    placeholder = copy.dnsPrimaryHint,
-                                    onValueChange = { customV6Primary = it; customError = null },
-                                )
-                                DnsInputField(
-                                    value = customV6Secondary,
-                                    placeholder = copy.dnsSecondaryOptionalHint,
-                                    onValueChange = { customV6Secondary = it; customError = null },
-                                )
+                                DnsInputField(customV6Primary, copy.dnsPrimaryHint) { customV6Primary = it; customError = null }
+                                DnsInputField(customV6Secondary, copy.dnsSecondaryOptionalHint) { customV6Secondary = it; customError = null }
                             }
                             DnsMode.AUTO -> Unit
                         }
-
                         if (!customError.isNullOrBlank()) {
-                            Text(
-                                text = customError.orEmpty(),
-                                fontSize = 10.sp,
-                                color = AimobixColors.ErrorRed,
-                            )
+                            Text(customError.orEmpty(), fontSize = 10.sp, color = AimobixColors.ErrorRed)
                         }
-
                         val candidatePair: () -> Pair<Pair<String, String>?, String?> = {
                             when (activeMode) {
                                 DnsMode.DOT -> {
@@ -525,9 +843,7 @@ fun SettingsScreen(
                                         null to (if (settings.language == AppLanguage.FA) "IPv4 اول معتبر نیست" else "Invalid primary IPv4")
                                     } else if (s.isNotEmpty() && !DnsConfigHelper.isValidIpv4(s)) {
                                         null to (if (settings.language == AppLanguage.FA) "IPv4 دوم معتبر نیست" else "Invalid secondary IPv4")
-                                    } else {
-                                        (p to s) to null
-                                    }
+                                    } else (p to s) to null
                                 }
                                 DnsMode.IPV6 -> {
                                     val p = customV6Primary.trim()
@@ -536,14 +852,11 @@ fun SettingsScreen(
                                         null to (if (settings.language == AppLanguage.FA) "IPv6 اول معتبر نیست" else "Invalid primary IPv6")
                                     } else if (s.isNotEmpty() && !DnsConfigHelper.isValidIpv6(s)) {
                                         null to (if (settings.language == AppLanguage.FA) "IPv6 دوم معتبر نیست" else "Invalid secondary IPv6")
-                                    } else {
-                                        (p to s) to null
-                                    }
+                                    } else (p to s) to null
                                 }
                                 DnsMode.AUTO -> ("" to "") to null
                             }
                         }
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -559,9 +872,7 @@ fun SettingsScreen(
                                     if (pair != null) {
                                         customError = null
                                         runRealDnsTest(activeCustomId, activeMode, pair.first, pair.second)
-                                    } else {
-                                        customError = err
-                                    }
+                                    } else customError = err
                                 },
                             )
                             SmallGlassChip(
@@ -583,9 +894,7 @@ fun SettingsScreen(
                                                 customIpv6Secondary = customV6Secondary.trim(),
                                             )
                                         )
-                                    } else {
-                                        customError = err
-                                    }
+                                    } else customError = err
                                 },
                             )
                         }
@@ -594,7 +903,7 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Full Live Log viewer
+        // 6. Full Live Log viewer (100% off-main-thread Copy & Refresh!)
         GlassSettingsCard(title = copy.logSectionTitle) {
             Row(
                 modifier = Modifier
@@ -633,7 +942,7 @@ fun SettingsScreen(
                         val errOk = !errorsOnly || entry.level == LogLevel.ERROR || entry.level == LogLevel.WARN
                         catOk && errOk
                     }
-                    .takeLast(180)
+                    .takeLast(160)
                     .joinToString("\n") { AppLog.formatEntry(it) }
             }
 
@@ -671,23 +980,42 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
                 SmallGlassChip(
-                    text = copy.refreshLabel,
+                    text = if (refreshingTail) "…" else copy.refreshLabel,
                     accent = Color(0xFF60A5FA),
                     onClick = {
-                        lanternLogTail = AppLog.readLanternTail(maxLines = 90)
+                        if (refreshingTail) return@SmallGlassChip
+                        refreshingTail = true
+                        scope.launch {
+                            val tail = withContext(Dispatchers.IO) {
+                                AppLog.readLanternTail(maxLines = 80)
+                            }
+                            lanternLogTail = tail
+                            refreshingTail = false
+                        }
                     },
                 )
                 SmallGlassChip(
-                    text = if (copiedLogs) "✓" else copy.copyLabel,
+                    text = when {
+                        copyingLogs -> "…"
+                        copiedLogs -> copy.copiedLabel
+                        else -> copy.copyLabel
+                    },
                     accent = AimobixColors.AmberGold,
                     onClick = {
-                        val full = AppLog.formatAll(
-                            filter = selectedLogCategory,
-                            errorsOnly = errorsOnly,
-                            includeLanternLogs = true,
-                        )
-                        clipboard.setText(AnnotatedString(full))
-                        copiedLogs = true
+                        if (copyingLogs) return@SmallGlassChip
+                        copyingLogs = true
+                        scope.launch {
+                            val full = withContext(Dispatchers.IO) {
+                                AppLog.formatAll(
+                                    filter = selectedLogCategory,
+                                    errorsOnly = errorsOnly,
+                                    includeLanternLogs = true,
+                                )
+                            }
+                            clipboard.setText(AnnotatedString(full))
+                            copyingLogs = false
+                            copiedLogs = true
+                        }
                     },
                 )
                 SmallGlassChip(
@@ -729,6 +1057,140 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CompactAppToggleRow(
+    app: InstalledAppInfo,
+    badge: String?,
+    selected: Boolean,
+    onToggle: () -> Unit,
+) {
+    val context = LocalContext.current
+    val iconBitmap by produceState<Bitmap?>(initialValue = null, app.packageName) {
+        value = withContext(Dispatchers.IO) {
+            InstalledAppsRepository.loadIconBitmap(context, app.packageName, 56)
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (selected) Color(0xFF0A241A).copy(alpha = 0.90f)
+                else Color(0xFF141826).copy(alpha = 0.85f)
+            )
+            .border(
+                width = if (selected) 1.dp else 0.7.dp,
+                color = if (selected) AimobixColors.ConnectedGreen.copy(alpha = 0.58f)
+                else Color.White.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(12.dp),
+            )
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(Color.White.copy(alpha = 0.08f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bmp = iconBitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = app.label,
+                    modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)),
+                )
+            } else {
+                Text(app.label.take(1).uppercase(), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AimobixColors.AmberGold)
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = app.label,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AimobixColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (!badge.isNullOrBlank()) {
+                    Text(
+                        text = badge,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (badge == "GAME") Color(0xFFC4B5FD) else AimobixColors.ConnectedGreen,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background((if (badge == "GAME") Color(0xFF8B5CF6) else AimobixColors.ConnectedGreen).copy(alpha = 0.18f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
+            }
+            Text(
+                text = app.packageName,
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                color = AimobixColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(if (selected) AimobixColors.ConnectedGreen else Color.White.copy(alpha = 0.08f))
+                .border(
+                    width = 1.dp,
+                    color = if (selected) AimobixColors.ConnectedGreen else Color.White.copy(alpha = 0.25f),
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_ui_check),
+                    contentDescription = null,
+                    tint = Color.Black,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModePill(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(if (selected) AimobixColors.AmberMid else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 7.dp, horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (selected) Color.Black else AimobixColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -932,10 +1394,7 @@ private fun ToggleRow(
                 )
             }
         }
-        GlassToggleSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-        )
+        GlassToggleSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

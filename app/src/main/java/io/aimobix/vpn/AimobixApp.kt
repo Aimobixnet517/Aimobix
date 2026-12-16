@@ -7,6 +7,7 @@ import io.aimobix.vpn.data.EngineUpdateRepository
 import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.GlobalDnsResolver
+import io.aimobix.vpn.engine.ProtonStore
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.service.AimobixVpnService
 import io.aimobix.vpn.service.AppLog
@@ -43,8 +44,10 @@ class AimobixApp : Application() {
         engineUpdateRepository = EngineUpdateRepository(this, preferencesStore)
 
         val current = preferencesStore.settings.value
+        ProtonStore.init(this)
         AdBlockRepository.init(this, current.blockAds)
         GlobalDnsResolver.updateConfig(current.dnsConfig)
+        AppLog.setLowOverheadMode(current.gamingMode)
 
         AimobixVpnService.ensureNotificationChannel(this)
 

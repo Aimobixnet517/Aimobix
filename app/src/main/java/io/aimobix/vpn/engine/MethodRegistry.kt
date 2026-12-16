@@ -10,6 +10,7 @@ object MethodRegistry {
 
     private val engines: List<VpnMethodEngine> = listOf(
         LanternEngine(),
+        ProtonEngine(),
         // Future methods plug in here seamlessly without modifying UI screens.
     )
 

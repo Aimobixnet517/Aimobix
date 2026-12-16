@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.util.Log
 import go.Seq
 import io.aimobix.vpn.BuildConfig
+import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.model.ServerConfigItem
@@ -126,6 +127,12 @@ private class RealLanternBridge : LanternBridge {
     @Volatile
     private var lastTunnelRestartMs: Long = 0L
 
+    @Volatile
+    private var lastEventRefreshMs: Long = 0L
+
+    @Volatile
+    private var lastUrlTestMs: Long = 0L
+
     private val restartInFlight = AtomicBoolean(false)
     private val recoveryMutex = Mutex()
 
@@ -176,6 +183,8 @@ private class RealLanternBridge : LanternBridge {
             if (!loggingReady) {
                 val dataDir = resolveDataDir(appCtx)
                 val logDir = resolveLogDir(dataDir)
+                // Cap bloated lantern.log (seen at 24 MB / 99k lines on device!) before Go opens it.
+                AppLog.pruneOversizedLanternLogs(dataRoot)
                 val level = if (BuildConfig.DEBUG) "debug" else ""
                 val t2 = SystemClock.elapsedRealtime()
                 ConnectTrace.record("Mobile.initLogging…")
@@ -233,6 +242,9 @@ private class RealLanternBridge : LanternBridge {
         if (alreadyReady) return
 
         preSeedSplitTunnelFile(context)
+        val prefs = context.applicationContext.getSharedPreferences("aimobix_prefs_v1", Context.MODE_PRIVATE)
+        val adsInitiallyOn = currentPolicy.blockAds || prefs.getBoolean("block_ads", false)
+        ensureAdBlockRuleServer(resolveDataDir(context), adsInitiallyOn)
 
         val optsForIpc = buildOpts(context, platformDelegate)
         lastOptsSummary = "ver=${optsForIpc.appVersion} loc=${optsForIpc.locale} tz=${optsForIpc.timeZone}"
@@ -246,6 +258,7 @@ private class RealLanternBridge : LanternBridge {
         onStatus?.invoke("Initializing Radiance…")
         val tRad = SystemClock.elapsedRealtime()
         ConnectTrace.record("Mobile.setupRadiance…")
+        val dataRootDir = resolveDataDir(context)
         Mobile.setupRadiance(
             buildOpts(context, platformDelegate),
             object : FlutterEventEmitter {
@@ -256,7 +269,8 @@ private class RealLanternBridge : LanternBridge {
                         type != "peer-connection" &&
                         type != "data-cap-event" &&
                         type != "unbounded-snapshot" &&
-                        type != "peer-snapshot"
+                        type != "peer-snapshot" &&
+                        type != "server-location"
                     ) {
                         AppLog.info(
                             if (type.contains("err", ignoreCase = true) || type.contains("fail", ignoreCase = true)) {
@@ -275,12 +289,16 @@ private class RealLanternBridge : LanternBridge {
                                 runCatching { Mobile.getAutoLocation() }.getOrNull()
                             }
                             val formatted = LanternServers.formatLocationText(rawLoc)
-                            if (formatted.isNotBlank()) {
+                            if (formatted.isNotBlank() && formatted != cachedLocation) {
                                 cachedLocation = formatted
                                 onLocation?.invoke(formatted)
                                 VpnStateBus.updateLocation(formatted)
                             }
-                            bgScope.launch { refreshServerConfigs(fetchRemote = false) }
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastEventRefreshMs >= 3_000L) {
+                                lastEventRefreshMs = now
+                                bgScope.launch { refreshServerConfigs(fetchRemote = false) }
+                            }
                         }
                         "vpn-disconnected" -> {
                             val svc = activeVpnService
@@ -290,7 +308,17 @@ private class RealLanternBridge : LanternBridge {
                             }
                         }
                         "config" -> {
-                            bgScope.launch { refreshServerConfigs(fetchRemote = false) }
+                            // Keep our local sing-box ad_block rule-set injected whenever Lantern refreshes config.json!
+                            bgScope.launch {
+                                runCatching {
+                                    ensureAdBlockRuleServer(dataRootDir, currentPolicy.blockAds)
+                                }
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastEventRefreshMs >= 3_000L) {
+                                    lastEventRefreshMs = now
+                                    refreshServerConfigs(fetchRemote = false)
+                                }
+                            }
                         }
                     }
                 }
@@ -543,7 +571,10 @@ private class RealLanternBridge : LanternBridge {
                 }
 
                 // Keep remote GitHub smart_routing OFF (blocked in Iran -> stalls); apply offline
-                // Iran domain bypass + Lantern native AdBlock + DNS-layer multi-source AdBlock.
+                // Iran domain bypass + REAL sing-box local AdBlock rule-set via AdBlockRuleServer!
+                AppLog.setLowOverheadMode(policy.gamingMode)
+                val dataDirForRules = resolveDataDir(vpnService)
+                ensureAdBlockRuleServer(dataDirForRules, policy.blockAds)
                 runCatching { Mobile.setSmartRoutingEnabled(false) }
                 runCatching { Mobile.setBlockAdsEnabled(policy.blockAds) }
                 applyIranBypassRules(policy.smartRouting)
@@ -642,18 +673,32 @@ private class RealLanternBridge : LanternBridge {
         }
     }
 
+    private fun ensureAdBlockRuleServer(dataDir: File, blockAdsEnabled: Boolean) {
+        if (blockAdsEnabled) {
+            AdBlockRuleServer.start { AdBlockRepository.readRuleSetBytes() }
+        }
+        val cfgFile = File(dataDir, "config.json")
+        AdBlockRuleServer.injectIntoLanternConfig(cfgFile, blockAdsEnabled)
+    }
+
     override suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean) {
         withContext(Dispatchers.IO) {
             val prev = currentPolicy
             currentPolicy = policy
             GlobalDnsResolver.updateConfig(policy.dnsConfig)
+            AppLog.setLowOverheadMode(policy.gamingMode)
+
+            val svc = activeVpnService
+            if (svc != null) {
+                runCatching { ensureAdBlockRuleServer(resolveDataDir(svc), policy.blockAds) }
+            }
 
             if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
                 runCatching {
                     runCatching { Mobile.setSmartRoutingEnabled(false) }
                     if (prev.blockAds != policy.blockAds) {
                         runCatching { Mobile.setBlockAdsEnabled(policy.blockAds) }
-                        AppLog.info(LogCategory.ADBLOCK, "Lantern native BlockAds -> ${policy.blockAds}")
+                        AppLog.info(LogCategory.ADBLOCK, "Lantern core BlockAds + sing-box ruleset -> ${policy.blockAds}")
                     }
                     if (prev.smartRouting != policy.smartRouting) {
                         applyIranBypassRules(policy.smartRouting)
@@ -662,6 +707,10 @@ private class RealLanternBridge : LanternBridge {
                     val needTunRebuild = prev.appRoutingMode != policy.appRoutingMode ||
                         prev.excludedPackages != policy.excludedPackages ||
                         prev.smartRouting != policy.smartRouting ||
+                        prev.blockAds != policy.blockAds ||
+                        prev.gamingMode != policy.gamingMode ||
+                        prev.gamingDirectPackages != policy.gamingDirectPackages ||
+                        prev.gamingDnsId != policy.gamingDnsId ||
                         prev.dnsConfig.mode != policy.dnsConfig.mode ||
                         prev.dnsConfig.presetId != policy.dnsConfig.presetId ||
                         prev.dnsConfig.customIpv4Primary != policy.dnsConfig.customIpv4Primary ||
@@ -773,11 +822,20 @@ private class RealLanternBridge : LanternBridge {
                 try {
                     VpnStateBus.setTestingConfigs(true)
                     refreshServerConfigs(fetchRemote = false)
-                    AppLog.info(LogCategory.SERVER, "Running Lantern URL tests…")
-                    runCatching { Mobile.runURLTests() }
-                        .onFailure { t ->
-                            AppLog.warn(LogCategory.SERVER, "runURLTests warn: ${describeChain(t)}")
-                        }
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUrlTestMs >= 10_000L) {
+                        lastUrlTestMs = now
+                        AppLog.info(LogCategory.SERVER, "Running Lantern URL tests…")
+                        runCatching { Mobile.runURLTests() }
+                            .onFailure { t ->
+                                val msg = describeChain(t)
+                                if (!msg.contains("already running", ignoreCase = true)) {
+                                    AppLog.warn(LogCategory.SERVER, "runURLTests warn: $msg")
+                                }
+                            }
+                    } else {
+                        AppLog.info(LogCategory.SERVER, "URL test already in progress; polling latest latencies")
+                    }
                     repeat(SERVER_TEST_POLL_COUNT) {
                         delay(SERVER_TEST_POLL_INTERVAL_MS)
                         refreshServerConfigs(fetchRemote = false)
@@ -941,6 +999,7 @@ private class RealLanternBridge : LanternBridge {
         val wd = TunnelHealthWatchdog(
             context = vpnService,
             isTunnelActive = { isRunning() },
+            isGamingMode = { currentPolicy.gamingMode },
             onRecoverNetwork = { reason ->
                 scheduleNetworkRecovery(vpnService, reason)
             },

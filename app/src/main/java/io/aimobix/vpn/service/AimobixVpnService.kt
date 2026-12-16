@@ -21,6 +21,8 @@ import io.aimobix.vpn.engine.EngineStartGate
 import io.aimobix.vpn.engine.GlobalDnsResolver
 import io.aimobix.vpn.engine.LanternEngine
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.ProtonEngine
+import io.aimobix.vpn.engine.ProtonStore
 import io.aimobix.vpn.engine.SpeedConfigProfile
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.GlobalVpnPolicy
@@ -59,7 +61,9 @@ class AimobixVpnService : VpnService() {
         val dataRoot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) dataDir else filesDir
         ConnectTrace.attachStorage(filesDir, dataRoot)
         preferencesStore = PreferencesStore(this)
+        ProtonStore.init(this)
         val settings = preferencesStore.settings.value
+        AppLog.setLowOverheadMode(settings.gamingMode)
         AdBlockRepository.init(this, settings.blockAds)
         GlobalDnsResolver.updateConfig(settings.dnsConfig)
         ensureNotificationChannel(this)
@@ -68,6 +72,7 @@ class AimobixVpnService : VpnService() {
 
     private fun currentPolicy(): GlobalVpnPolicy {
         val settings = preferencesStore.settings.value
+        AppLog.setLowOverheadMode(settings.gamingMode)
         AdBlockRepository.setEnabled(settings.blockAds)
         return settings.toPolicy()
     }
@@ -131,6 +136,7 @@ class AimobixVpnService : VpnService() {
             }
             else -> {
                 val methodId = intent?.getStringExtra(EXTRA_METHOD_ID) ?: LanternEngine.ID
+                val previousMethod = activeMethodId
                 activeMethodId = methodId
                 val promoted = promoteForeground(getString(R.string.vpn_notification_connecting))
                 if (!promoted) {
@@ -141,7 +147,12 @@ class AimobixVpnService : VpnService() {
                     return START_NOT_STICKY
                 }
                 val policy = currentPolicy()
-                serviceScope.launch { startTunnel(methodId, policy) }
+                serviceScope.launch {
+                    if (previousMethod != methodId) {
+                        runCatching { MethodRegistry.engineFor(previousMethod).stop() }
+                    }
+                    startTunnel(methodId, policy)
+                }
             }
         }
         return START_NOT_STICKY
@@ -245,8 +256,15 @@ class AimobixVpnService : VpnService() {
     }
 
     override fun onRevoke() {
-        ConnectTrace.record("Service.onRevoke() (another VPN took over)")
         val currentMethod = activeMethodId
+        if (currentMethod == ProtonEngine.ID) {
+            // WireGuard GoBackend$VpnService owns the live TUN interface when Proton is active;
+            // Android fires onRevoke() on AimobixVpnService during Lantern -> Proton handoff.
+            ConnectTrace.record("Service.onRevoke() ignored during Proton GoBackend ownership")
+            super.onRevoke()
+            return
+        }
+        ConnectTrace.record("Service.onRevoke() (another VPN took over)")
         teardownScope.launch {
             startGate.runStop(onMarkStopping = { VpnStateBus.setDisconnecting() }) {
                 runCatching { MethodRegistry.engineFor(currentMethod).stop() }

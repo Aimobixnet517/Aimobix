@@ -1,18 +1,25 @@
 package io.aimobix.vpn
 
 import io.aimobix.vpn.data.AdBlockRepository
+import io.aimobix.vpn.engine.AdBlockRuleServer
 import io.aimobix.vpn.engine.DnsConfigHelper
 import io.aimobix.vpn.engine.EngineStartGate
+import io.aimobix.vpn.engine.GamingAppsDetector
 import io.aimobix.vpn.engine.IranBypassProfile
 import io.aimobix.vpn.engine.IranianAppsDetector
 import io.aimobix.vpn.engine.LanternEngine
 import io.aimobix.vpn.engine.LanternServers
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.ProtonConfigBuilder
+import io.aimobix.vpn.engine.ProtonEngine
+import io.aimobix.vpn.engine.ProtonSession
 import io.aimobix.vpn.engine.SpeedConfigProfile
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.DnsConfig
 import io.aimobix.vpn.model.DnsMode
+import io.aimobix.vpn.model.GlobalVpnPolicy
+import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.model.ServerProbeStatus
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
@@ -333,9 +340,73 @@ class AimobixUnitTest {
     @Test
     fun speedConfigProfile_resolveAutoMtuRespectsCarrierAndIpv6Headroom() {
         assertEquals(1440, SpeedConfigProfile.resolveAutoMtu(0, 1500, isCellular = false, hasIpv6 = false))
-        assertEquals(1380, SpeedConfigProfile.resolveAutoMtu(0, 0, isCellular = true, hasIpv6 = false))
+        assertEquals(1340, SpeedConfigProfile.resolveAutoMtu(0, 0, isCellular = true, hasIpv6 = false))
+        assertEquals(1320, SpeedConfigProfile.resolveAutoMtu(0, 0, isCellular = true, hasIpv6 = true, gamingMode = true))
+        assertEquals(1400, SpeedConfigProfile.resolveAutoMtu(0, 1500, isCellular = false, hasIpv6 = false, gamingMode = true))
         assertEquals(1340, SpeedConfigProfile.resolveAutoMtu(1500, 1420, isCellular = true, hasIpv6 = true))
         assertEquals(1280, SpeedConfigProfile.resolveAutoMtu(1200, 1280, isCellular = true, hasIpv6 = true))
+    }
+
+    @Test
+    fun adBlockRuleServer_patchesConfigJsonIdempotently() {
+        val raw = """{"options":{"outbounds":[]},"smart_routing":[]}"""
+        val added = AdBlockRuleServer.patchConfigJson(raw, true, "http://127.0.0.1:41957/adblock.json")!!
+        assertTrue(added.contains("\"aimobix_adblock\""))
+        assertTrue(added.contains("http://127.0.0.1:41957/adblock.json"))
+        // Second identical patch is a no-op
+        assertEquals(null, AdBlockRuleServer.patchConfigJson(added, true, "http://127.0.0.1:41957/adblock.json"))
+        // Disabling removes only our entry
+        val removed = AdBlockRuleServer.patchConfigJson(added, false, "")!!
+        assertFalse(removed.contains("aimobix_adblock"))
+        assertTrue(removed.contains("\"options\""))
+    }
+
+    @Test
+    fun protonMethodAndConfigBuilder_workEndToEnd() {
+        val proton = MethodRegistry.descriptorFor(ProtonEngine.ID)
+        assertEquals("پروتون", proton.localizedName(AppLanguage.FA))
+        assertEquals("Proton VPN", proton.localizedName(AppLanguage.EN))
+        assertTrue(proton.supportsAuthWebView)
+        assertTrue(proton.supportsConfigs)
+
+        val logicals = """
+            {"LogicalServers":[
+              {"Name":"NL-FREE#1","ExitCountry":"NL","City":"Amsterdam","Load":42,"Score":1.2,"Tier":0,"Status":1,"Features":0,"Servers":[{"EntryIP":"185.159.156.1","ExitIP":"185.159.156.2","X25519PublicKey":"abcPubKey123=","Status":1}]},
+              {"Name":"CH#10","ExitCountry":"CH","City":"Zurich","Load":89,"Score":2.0,"Tier":2,"Status":1,"Features":4,"Servers":[{"EntryIP":"185.159.157.1","ExitIP":"185.159.157.2","X25519PublicKey":"xyzPubKey456=","Status":1}]}
+            ]}
+        """.trimIndent()
+        val all = ProtonConfigBuilder.parseLogicalsJson(logicals)
+        assertEquals(2, all.size)
+        val filtered = ProtonConfigBuilder.parseLogicalsJson(logicals, freeOnly = true, hideHighLoad = true)
+        assertEquals(1, filtered.size)
+        assertEquals("NL-FREE#1", filtered.first().name)
+
+        val session = ProtonSession(uid = "u1", authToken = "t1", clientPrivateKey = "privKey=", clientPublicKey = "pubKey=")
+        val gamingPolicy = GlobalVpnPolicy(gamingMode = true, gamingDnsId = "game_electro", gamingDirectPackages = setOf("com.tencent.ig"))
+        val wg = ProtonConfigBuilder.buildWireGuardConf(filtered.first(), session, gamingPolicy, mtu = 1320, selfPackage = "io.aimobix.vpn")
+        assertTrue(wg.contains("PrivateKey = privKey="))
+        assertTrue(wg.contains("DNS = 78.157.42.100, 78.157.42.101"))
+        assertTrue(wg.contains("ExcludedApplications = com.tencent.ig"))
+        assertTrue(wg.contains("PersistentKeepalive = 15"))
+        assertTrue(wg.contains("MTU = 1320"))
+
+        val ovpn = ProtonConfigBuilder.buildOpenVpnProfile(filtered.first(), ProtonSettings())
+        assertTrue(ovpn.contains("remote 185.159.156.1 1194"))
+        assertTrue(ovpn.contains("AES-256-GCM"))
+    }
+
+    @Test
+    fun gamingAppsDetectorAndGamingDnsPresets_workAccurately() {
+        assertTrue(GamingAppsDetector.isGameApp("com.tencent.ig", "PUBG Mobile"))
+        assertTrue(GamingAppsDetector.isGameApp("com.example.x", "کالاف دیوتی"))
+        assertTrue(GamingAppsDetector.isGameApp("com.supercell.clashroyale", "Clash Royale"))
+        assertFalse(GamingAppsDetector.isGameApp("com.whatsapp", "WhatsApp"))
+        assertFalse(GamingAppsDetector.isGameApp("ir.divar", "دیوار"))
+
+        val electro = DnsConfigHelper.gamingPresetById("game_electro")
+        assertEquals("78.157.42.100", electro.primary)
+        val radar = DnsConfigHelper.gamingPresetById("game_radar")
+        assertEquals("10.202.10.10", radar.primary)
     }
 
     @Test

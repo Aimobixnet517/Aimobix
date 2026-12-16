@@ -35,7 +35,7 @@ enum class ServerProbeStatus {
 }
 
 /**
- * Engine-agnostic server/config item so Lantern and any future method (Xray, WireGuard, etc.)
+ * Engine-agnostic server/config item so Lantern, Proton VPN, and any future method
  * plug straight into the same liquid-glass Configs tab and live latency tester.
  */
 data class ServerConfigItem(
@@ -51,6 +51,10 @@ data class ServerConfigItem(
     val isAuto: Boolean = false,
     val isTesting: Boolean = false,
     val isLantern: Boolean = true,
+    val loadPercent: Int = -1,
+    val tier: Int = -1,
+    val protocolBadge: String = "",
+    val canExportOvpn: Boolean = false,
 ) {
     val status: ServerProbeStatus
         get() = when {
@@ -106,6 +110,7 @@ data class VpnMethodDescriptor(
     val engineTag: String,
     val supportsConfigs: Boolean = false,
     val supportsMethodSettings: Boolean = true,
+    val supportsAuthWebView: Boolean = false,
     val isAvailable: Boolean = true,
     val isComingSoon: Boolean = false,
 ) {
@@ -156,6 +161,7 @@ data class InstalledAppInfo(
     val packageName: String,
     val label: String,
     val isIranian: Boolean,
+    val isGame: Boolean = false,
 )
 
 enum class DnsMode(val key: String) {
@@ -179,6 +185,7 @@ data class DnsPreset(
     val labelFa: String,
     val primary: String,
     val secondary: String = "",
+    val isGaming: Boolean = false,
 )
 
 data class DnsConfig(
@@ -213,9 +220,20 @@ data class AdBlockStatus(
     val isBaselineOnly: Boolean = true,
 )
 
+/** Method-specific settings for Proton VPN (WireGuard / OpenVPN configs). */
+data class ProtonSettings(
+    val preferOpenVpnExport: Boolean = false,
+    val netShieldLevel: Int = 2, // 0=off, 1=malware, 2=ads+trackers+malware
+    val moderateNat: Boolean = true,
+    val vpnAccelerator: Boolean = true,
+    val persistentKeepaliveSec: Int = 25, // 0=off, 15, 25
+    val freeOnly: Boolean = false,
+    val hideHighLoad: Boolean = true,
+)
+
 /**
- * Shared global policy injected into Lantern AND every future VPN method so AdBlock, DNS,
- * Split Tunnel app routing, and Auto MTU work uniformly with zero per-method drift.
+ * Shared global policy injected into Lantern, Proton VPN, AND every future VPN method so
+ * AdBlock, DNS, Split Tunnel app routing, Gaming Mode, and Auto MTU work uniformly with zero drift.
  */
 data class GlobalVpnPolicy(
     val smartRouting: Boolean = true,
@@ -223,7 +241,24 @@ data class GlobalVpnPolicy(
     val excludedPackages: Set<String> = emptySet(),
     val blockAds: Boolean = false,
     val dnsConfig: DnsConfig = DnsConfig(),
-)
+    val gamingMode: Boolean = false,
+    val gamingDnsId: String = "game_electro",
+    val gamingDirectPackages: Set<String> = emptySet(),
+    val protonSettings: ProtonSettings = ProtonSettings(),
+) {
+    /** Effective excluded packages for VpnService.Builder (merges Split Tunnel + Gaming direct apps). */
+    fun effectiveExcludedPackages(selfPackage: String): Set<String> {
+        val merged = LinkedHashSet<String>()
+        if (appRoutingMode == AppRoutingMode.EXCLUDE_SELECTED) {
+            merged.addAll(excludedPackages)
+        }
+        if (gamingMode) {
+            merged.addAll(gamingDirectPackages)
+        }
+        merged.remove(selfPackage)
+        return merged
+    }
+}
 
 enum class LogLevel {
     INFO,
@@ -242,6 +277,8 @@ enum class LogCategory(val tag: String) {
     ADBLOCK("ADS"),
     MTU("MTU"),
     CORE("CORE"),
+    GAME("GAME"),
+    PROTON("PRT"),
 }
 
 data class LogEntry(
@@ -249,6 +286,7 @@ data class LogEntry(
     val level: LogLevel,
     val category: LogCategory,
     val message: String,
+    val rawTimestamp: String? = null,
 )
 
 data class AppSettings(
@@ -258,6 +296,10 @@ data class AppSettings(
     val excludedPackages: Set<String> = emptySet(),
     val blockAds: Boolean = false,
     val dnsConfig: DnsConfig = DnsConfig(),
+    val gamingMode: Boolean = false,
+    val gamingDnsId: String = "game_electro",
+    val gamingDirectPackages: Set<String> = emptySet(),
+    val protonSettings: ProtonSettings = ProtonSettings(),
     val autoRefreshIp: Boolean = true,
     val dailyEngineSync: Boolean = true,
     val selectedMethodId: String = "lantern",
@@ -268,5 +310,9 @@ data class AppSettings(
         excludedPackages = excludedPackages,
         blockAds = blockAds,
         dnsConfig = dnsConfig,
+        gamingMode = gamingMode,
+        gamingDnsId = gamingDnsId,
+        gamingDirectPackages = gamingDirectPackages,
+        protonSettings = protonSettings,
     )
 }

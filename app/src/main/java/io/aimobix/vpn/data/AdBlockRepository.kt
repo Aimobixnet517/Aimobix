@@ -182,10 +182,15 @@ object AdBlockRepository {
             } else {
                 emptySet()
             }
-            if (loaded.size >= BASELINE_DOMAINS.size) {
+                if (loaded.size >= BASELINE_DOMAINS.size) {
                 domainSet = loaded
             } else {
                 domainSet = BASELINE_DOMAINS
+            }
+            // Ensure sing-box v3 ruleset file always exists immediately on startup (not only after sync!)
+            val rs = ruleSetFile
+            if (rs != null && (!rs.exists() || rs.length() < 32L)) {
+                writeSingBoxRuleSet(rs, domainSet)
             }
             _status.value = AdBlockStatus(
                 enabled = enabled,
@@ -420,7 +425,7 @@ object AdBlockRepository {
                 var first = true
                 var count = 0
                 for (d in domains) {
-                    if (count >= 40_000) break
+                    if (count >= 65_000) break
                     if (!first) w.write(",")
                     first = false
                     w.write("\"")

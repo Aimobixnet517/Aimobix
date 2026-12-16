@@ -1,6 +1,11 @@
 package io.aimobix.vpn.ui
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -37,6 +42,10 @@ import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.ProtonApiClient
+import io.aimobix.vpn.engine.ProtonConfigBuilder
+import io.aimobix.vpn.engine.ProtonEngine
+import io.aimobix.vpn.engine.ProtonStore
 import io.aimobix.vpn.model.AppScreen
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
@@ -50,6 +59,7 @@ import io.aimobix.vpn.ui.components.CircularBottomDock
 import io.aimobix.vpn.ui.components.LanternConfigsSheet
 import io.aimobix.vpn.ui.components.MethodSettingsSheet
 import io.aimobix.vpn.ui.components.MethodsRibbon
+import io.aimobix.vpn.ui.components.ProtonAuthWebViewDialog
 import io.aimobix.vpn.ui.components.SplashOverlay
 import io.aimobix.vpn.ui.components.YouTubeChooserDialog
 import io.aimobix.vpn.ui.screens.HomeScreen
@@ -57,8 +67,10 @@ import io.aimobix.vpn.ui.screens.SettingsScreen
 import io.aimobix.vpn.ui.strings.AimobixLinks
 import io.aimobix.vpn.ui.strings.copyFor
 import io.aimobix.vpn.worker.AdBlockUpdateWorker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AimobixRoot(
@@ -80,6 +92,7 @@ fun AimobixRoot(
     val selectedConfigTag by VpnStateBus.selectedConfigTag.collectAsState()
     val ipSignal by VpnStateBus.ipRefreshSignal.collectAsState()
     val manifest by engineUpdateRepository.manifest.collectAsState()
+    val protonState by ProtonStore.uiState.collectAsState()
 
     val copy = copyFor(settings.language)
     val layoutDir = if (settings.language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -89,6 +102,7 @@ fun AimobixRoot(
     var methodsOpen by remember { mutableStateOf(false) }
     var configsOpen by remember { mutableStateOf(false) }
     var methodSettingsOpen by remember { mutableStateOf(false) }
+    var protonAuthOpen by remember { mutableStateOf(false) }
     var youtubeChooserOpen by remember { mutableStateOf(false) }
 
     val initialIp = remember { preferencesStore.getLastIp() }
@@ -100,6 +114,36 @@ fun AimobixRoot(
                 countryName = initialIp.third,
             )
         )
+    }
+
+    val importConfigLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+                    }.orEmpty().ifBlank { "imported.conf" }
+                    val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    val parsed = ProtonConfigBuilder.parseCustomWgConfig(name, raw)
+                    if (parsed != null) {
+                        ProtonStore.init(context)
+                        ProtonStore.addCustomServer(parsed)
+                        AppLog.info(LogCategory.PROTON, "Imported WireGuard config: ${parsed.name}")
+                        true
+                    } else {
+                        AppLog.warn(LogCategory.PROTON, "Imported file was not a valid WireGuard .conf")
+                        false
+                    }
+                }.getOrDefault(false)
+            }
+            if (imported) {
+                AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+            }
+        }
     }
 
     fun refreshIpNow(settleDelayMs: Long = 0L) {
@@ -118,7 +162,13 @@ fun AimobixRoot(
     }
 
     LaunchedEffect(Unit) {
+        ProtonStore.init(context)
         refreshIpNow()
+    }
+
+    // Keep Configs list in sync whenever the user switches active method (Lantern <-> Proton)
+    LaunchedEffect(settings.selectedMethodId) {
+        AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = false)
     }
 
     LaunchedEffect(ipSignal) {
@@ -130,9 +180,10 @@ fun AimobixRoot(
     val activeMethod = remember(settings.selectedMethodId) {
         MethodRegistry.descriptorFor(settings.selectedMethodId)
     }
+    val isProtonSelected = activeMethod.id == ProtonEngine.ID
 
     val isConnected = vpnState.phase == ConnectionPhase.CONNECTED
-    val anyOverlayOpen = methodsOpen || configsOpen || methodSettingsOpen || youtubeChooserOpen
+    val anyOverlayOpen = methodsOpen || configsOpen || methodSettingsOpen || youtubeChooserOpen || protonAuthOpen
     val backdropBlurModifier = if (anyOverlayOpen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Modifier.blur(18.dp)
     } else {
@@ -178,6 +229,7 @@ fun AimobixRoot(
                             activeMethod = activeMethod,
                             configCount = serverConfigs.size,
                             isTestingConfigs = isTestingConfigs,
+                            protonState = protonState,
                             language = settings.language,
                             copy = copy,
                             onConnectToggle = {
@@ -199,11 +251,8 @@ fun AimobixRoot(
                                     }
                                 }
                             },
-                            onForceStop = onRequestDisconnect,
                             onRefreshIp = { refreshIpNow() },
                             onOpenConfigs = {
-                                // Strictly NO auto-refresh / auto-test on open!
-                                // Only read cached servers currently in Lantern; user taps Update manually.
                                 methodsOpen = false
                                 methodSettingsOpen = false
                                 configsOpen = true
@@ -213,6 +262,12 @@ fun AimobixRoot(
                                 methodsOpen = false
                                 configsOpen = false
                                 methodSettingsOpen = true
+                            },
+                            onOpenProtonAuth = {
+                                methodsOpen = false
+                                configsOpen = false
+                                methodSettingsOpen = false
+                                protonAuthOpen = true
                             },
                             onGitHubClick = { onOpenExternalUrl(AimobixLinks.GITHUB_URL) },
                             onTelegramClick = { onOpenExternalUrl(AimobixLinks.TELEGRAM_URL) },
@@ -224,24 +279,59 @@ fun AimobixRoot(
                             copy = copy,
                             onToggleAutoRefreshIp = { preferencesStore.setAutoRefreshIp(it) },
                             onChangeLanguage = { preferencesStore.setLanguage(it) },
+                            onToggleGamingMode = { enabled ->
+                                preferencesStore.setGamingMode(enabled)
+                                if (isConnected) {
+                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                                }
+                            },
+                            onSelectGamingDns = { dnsId ->
+                                preferencesStore.setGamingDnsId(dnsId)
+                                if (isConnected && settings.gamingMode) {
+                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                                }
+                            },
+                            onUpdateGamingDirectPackages = { pkgs ->
+                                preferencesStore.setGamingDirectPackages(pkgs)
+                                if (isConnected && settings.gamingMode) {
+                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                                }
+                            },
+                            onChangeAppRoutingMode = { mode ->
+                                preferencesStore.setAppRoutingMode(mode)
+                                if (isConnected) {
+                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                                }
+                            },
+                            onUpdateExcludedPackages = { pkgs ->
+                                preferencesStore.setExcludedPackages(pkgs)
+                                if (isConnected) {
+                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                                }
+                            },
                             onToggleBlockAds = { enabled ->
                                 preferencesStore.setBlockAds(enabled)
                                 AdBlockRepository.setEnabled(enabled)
                                 if (enabled) {
                                     AdBlockUpdateWorker.schedule(context)
-                                    scope.launch { AdBlockRepository.updateLists(context, "toggle-on") }
+                                    scope.launch {
+                                        AdBlockRepository.updateLists(context, "toggle-on")
+                                        if (isConnected) {
+                                            AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                                        }
+                                    }
                                 } else {
                                     AdBlockUpdateWorker.cancel(context)
-                                }
-                                if (isConnected) {
-                                    AimobixVpnService.applyPolicy(context, restartIfNeeded = false)
+                                    if (isConnected) {
+                                        AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                                    }
                                 }
                             },
                             onManualUpdateAdBlock = {
                                 scope.launch {
                                     AdBlockRepository.updateLists(context, "manual")
                                     if (isConnected) {
-                                        AimobixVpnService.applyPolicy(context, restartIfNeeded = false)
+                                        AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
                                     }
                                 }
                             },
@@ -257,13 +347,14 @@ fun AimobixRoot(
                 }
             }
 
-            // High-opacity Lantern configs sheet (manual Update only!)
+            // Shared Configs Sheet (Lantern AND Proton WireGuard/OpenVPN!)
             LanternConfigsSheet(
                 visible = configsOpen,
                 configs = serverConfigs,
                 selectedTag = selectedConfigTag,
                 isTesting = isTestingConfigs,
                 copy = copy,
+                isProtonMode = isProtonSelected,
                 onSelectConfig = { tag ->
                     AimobixVpnService.selectServer(context, settings.selectedMethodId, tag)
                     if (isConnected && settings.autoRefreshIp) {
@@ -273,17 +364,31 @@ fun AimobixRoot(
                 onManualUpdate = {
                     AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = true)
                 },
+                onExportOvpn = if (isProtonSelected) {
+                    { tag ->
+                        val srv = ProtonStore.getServers().firstOrNull { it.tag == tag }
+                        if (srv != null) {
+                            val ovpn = ProtonConfigBuilder.buildOpenVpnProfile(srv, settings.protonSettings)
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "${srv.name}.ovpn")
+                                putExtra(Intent.EXTRA_TEXT, ovpn)
+                            }
+                            runCatching { context.startActivity(Intent.createChooser(send, "${srv.name}.ovpn")) }
+                        }
+                    }
+                } else null,
                 onDismiss = { configsOpen = false },
             )
 
-            // Dedicated Method Settings sheet (Smart Routing + Split Tunnel / Iranian app detector)
+            // Per-method settings sheet (Lantern Smart Routing; Proton NetShield/NAT/Keepalive/Import/Logout)
             MethodSettingsSheet(
                 visible = methodSettingsOpen,
                 activeMethod = activeMethod,
                 language = settings.language,
                 smartRouting = settings.smartRouting,
-                appRoutingMode = settings.appRoutingMode,
-                excludedPackages = settings.excludedPackages,
+                protonSettings = settings.protonSettings,
+                protonState = protonState,
                 copy = copy,
                 onToggleSmartRouting = { enabled ->
                     preferencesStore.setSmartRouting(enabled)
@@ -291,19 +396,43 @@ fun AimobixRoot(
                         AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
                     }
                 },
-                onChangeAppRoutingMode = { mode ->
-                    preferencesStore.setAppRoutingMode(mode)
-                    if (isConnected) {
+                onUpdateProtonSettings = { updated ->
+                    preferencesStore.setProtonSettings(updated)
+                    if (isConnected && isProtonSelected) {
                         AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
                     }
                 },
-                onUpdateExcludedPackages = { pkgs ->
-                    preferencesStore.setExcludedPackages(pkgs)
-                    if (isConnected) {
-                        AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                    }
+                onOpenProtonAuth = {
+                    methodSettingsOpen = false
+                    protonAuthOpen = true
+                },
+                onImportProtonConfig = {
+                    runCatching { importConfigLauncher.launch(arrayOf("*/*")) }
+                },
+                onLogoutProton = {
+                    ProtonStore.clearSession()
+                    AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                 },
                 onDismiss = { methodSettingsOpen = false },
+            )
+
+            // In-app Proton VPN WebView signup/login -> automatic WireGuard & OpenVPN sync + latency test!
+            ProtonAuthWebViewDialog(
+                visible = protonAuthOpen,
+                language = settings.language,
+                copy = copy,
+                onAuthenticated = { session ->
+                    protonAuthOpen = false
+                    ProtonStore.saveSession(session)
+                    scope.launch {
+                        val res = ProtonApiClient.syncAccountConfigs(session, settings.protonSettings)
+                        AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                        if (res.ok) {
+                            AimobixVpnService.testServers(context, ProtonEngine.ID)
+                        }
+                    }
+                },
+                onDismiss = { protonAuthOpen = false },
             )
 
             // Method selector sheet (strictly single-language method name only!)

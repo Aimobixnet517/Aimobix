@@ -86,8 +86,10 @@ fun LanternConfigsSheet(
     selectedTag: String,
     isTesting: Boolean,
     copy: AimobixCopy,
+    isProtonMode: Boolean = false,
     onSelectConfig: (String) -> Unit,
     onManualUpdate: () -> Unit,
+    onExportOvpn: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -245,7 +247,7 @@ fun LanternConfigsSheet(
                         ConfigsGlassBadge(size = 34.dp, isActive = isTesting || configs.any { it.delayMs > 0 })
                         Column {
                             Text(
-                                text = copy.configsSheetTitle,
+                                text = if (isProtonMode) copy.protonConfigsTitle else copy.configsSheetTitle,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = AimobixColors.TextPrimary,
@@ -349,7 +351,7 @@ fun LanternConfigsSheet(
                 } else {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = copy.configsUpdateHint,
+                        text = if (isProtonMode) copy.protonConfigsUpdateHint else copy.configsUpdateHint,
                         fontSize = 10.5.sp,
                         color = AimobixColors.TextSecondary.copy(alpha = 0.86f),
                     )
@@ -387,7 +389,11 @@ fun LanternConfigsSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (isTesting) copy.configsTesting else copy.configsEmpty,
+                            text = when {
+                                isTesting -> copy.configsTesting
+                                isProtonMode -> copy.protonConfigsEmpty
+                                else -> copy.configsEmpty
+                            },
                             fontSize = 12.5.sp,
                             color = AimobixColors.TextSecondary,
                         )
@@ -414,6 +420,7 @@ fun LanternConfigsSheet(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelectConfig(tag)
                                 },
+                                onExportOvpn = onExportOvpn,
                             )
                         }
 
@@ -475,6 +482,7 @@ private fun LocationGroupItem(
     copy: AimobixCopy,
     onToggleExpand: () -> Unit,
     onSelectTag: (String) -> Unit,
+    onExportOvpn: ((String) -> Unit)? = null,
 ) {
     val best = group.bestServer
     val groupSelected = !isAutoSelected && group.servers.any { it.tag == selectedTag }
@@ -484,17 +492,17 @@ private fun LocationGroupItem(
         group.city.isNotBlank() -> group.city
         else -> best.tag
     }
-    val subtitle = if (group.servers.size > 1) {
-        "${group.servers.size} ${copy.configsEndpointsLabel} • ${best.type.ifBlank { "Lantern" }.uppercase()}"
-    } else {
-        best.type.ifBlank { "Lantern" }.uppercase()
-    }
+    val extraMeta = buildList {
+        if (group.servers.size > 1) add("${group.servers.size} ${copy.configsEndpointsLabel}")
+        add(best.protocolBadge.ifBlank { best.type.ifBlank { "Lantern" }.uppercase() })
+        if (best.loadPercent >= 0) add("${best.loadPercent}% load")
+    }.joinToString(" • ")
 
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         ServerConfigRow(
             flag = LanternServers.countryFlag(group.countryCode),
             title = title,
-            subtitle = subtitle,
+            subtitle = extraMeta,
             status = best.status,
             delayMs = best.delayMs,
             selected = groupSelected,
@@ -504,6 +512,7 @@ private fun LocationGroupItem(
             nodeCount = group.servers.size,
             expanded = expanded,
             onToggleExpand = if (group.servers.size > 1) onToggleExpand else null,
+            onExportOvpn = if (best.canExportOvpn && onExportOvpn != null) ({ onExportOvpn(best.tag) }) else null,
             onClick = { onSelectTag(best.tag) },
         )
 
@@ -516,7 +525,8 @@ private fun LocationGroupItem(
             ) {
                 group.servers.forEach { node ->
                     val nodeSub = listOfNotNull(
-                        node.type.takeIf { it.isNotBlank() }?.uppercase(),
+                        node.protocolBadge.ifBlank { node.type.takeIf { it.isNotBlank() }?.uppercase().orEmpty() }.takeIf { it.isNotBlank() },
+                        node.loadPercent.takeIf { it >= 0 }?.let { "${it}% load" },
                         node.serverHost.takeIf { it.isNotBlank() },
                     ).joinToString(" • ").ifBlank { node.tag }
                     ServerConfigRow(
@@ -532,6 +542,7 @@ private fun LocationGroupItem(
                         nodeCount = 0,
                         expanded = false,
                         onToggleExpand = null,
+                        onExportOvpn = if (node.canExportOvpn && onExportOvpn != null) ({ onExportOvpn(node.tag) }) else null,
                         onClick = { onSelectTag(node.tag) },
                     )
                 }
@@ -554,6 +565,7 @@ private fun ServerConfigRow(
     nodeCount: Int,
     expanded: Boolean,
     onToggleExpand: (() -> Unit)?,
+    onExportOvpn: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val accent = when {
@@ -660,6 +672,21 @@ private fun ServerConfigRow(
                         color = accent,
                     )
                 }
+            }
+
+            if (onExportOvpn != null) {
+                Text(
+                    text = copy.protonExportOvpn,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFA78BFA),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(Color(0xFF8B5CF6).copy(alpha = 0.20f))
+                        .border(0.6.dp, Color(0xFF8B5CF6).copy(alpha = 0.45f), RoundedCornerShape(percent = 50))
+                        .clickable(onClick = onExportOvpn)
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                )
             }
 
             if (onToggleExpand != null && nodeCount > 1) {

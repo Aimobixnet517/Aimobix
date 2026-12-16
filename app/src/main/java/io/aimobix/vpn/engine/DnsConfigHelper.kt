@@ -7,9 +7,8 @@ import java.io.ByteArrayOutputStream
 import java.util.Locale
 
 /**
- * Pure-Kotlin DNS preset catalog, strict input validation (accepting single-entry custom
- * IPv4/IPv6 DNS!), and RFC 1035 wire query/response helpers shared by GlobalDnsResolver,
- * DnsTester, and JVM unit tests.
+ * Pure-Kotlin DNS preset catalog (including verified Iranian Gaming/Anti-Sanction DNS servers),
+ * strict input validation (accepting single-entry custom IPv4/IPv6 DNS!), and RFC 1035 wire helpers.
  */
 object DnsConfigHelper {
 
@@ -27,6 +26,20 @@ object DnsConfigHelper {
     private val IPV4_REGEX = Regex("^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$")
     private val DOT_HOST_REGEX = Regex("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$")
 
+    /**
+     * Verified Iranian anti-sanction & low-ping gaming DNS providers
+     * (sources: SoroushMB/DNS-Master, Linuxmaster14/dns-switcher, EtherDNS).
+     */
+    val GAMING_PRESETS: List<DnsPreset> = listOf(
+        DnsPreset("game_electro", DnsMode.IPV4, "Electro (Gaming)", "الکترو (گیمینگ)", "78.157.42.100", "78.157.42.101", isGaming = true),
+        DnsPreset("game_electro_new", DnsMode.IPV4, "Electro New", "الکترو جدید", "78.157.108.21", "78.157.108.22", isGaming = true),
+        DnsPreset("game_radar", DnsMode.IPV4, "Radar Game", "رادار گیم", "10.202.10.10", "10.202.10.11", isGaming = true),
+        DnsPreset("game_shecan", DnsMode.IPV4, "Shecan", "شکن", "178.22.122.100", "185.51.200.2", isGaming = true),
+        DnsPreset("game_403", DnsMode.IPV4, "403.online", "403.online", "10.202.10.202", "10.202.10.102", isGaming = true),
+        DnsPreset("game_begzar", DnsMode.IPV4, "Begzar", "بگذر", "185.55.226.26", "185.55.225.25", isGaming = true),
+        DnsPreset("game_zeus", DnsMode.IPV4, "Zeus", "زئوس", "37.32.5.60", "37.32.5.61", isGaming = true),
+    )
+
     val PRESETS: List<DnsPreset> = listOf(
         DnsPreset(AUTO_ID, DnsMode.AUTO, "Auto (method default)", "خودکار (پیش‌فرض متود)", ""),
         // TLS / DoT
@@ -39,32 +52,35 @@ object DnsConfigHelper {
         DnsPreset("doh_google", DnsMode.DOH, "Google DoH", "گوگل DoH", "https://8.8.8.8/dns-query"),
         DnsPreset("doh_quad9", DnsMode.DOH, "Quad9 DoH", "کواد۹ DoH", "https://9.9.9.9/dns-query"),
         DnsPreset("doh_adguard", DnsMode.DOH, "AdGuard DoH", "ادگارد DoH", "https://dns.adguard-dns.com/dns-query"),
-        // IPv4
+        // IPv4 (Global + AdGuard + Iranian Gaming/Anti-Sanction)
         DnsPreset("v4_cf", DnsMode.IPV4, "Cloudflare", "کلودفلر", "1.1.1.1", "1.0.0.1"),
         DnsPreset("v4_google", DnsMode.IPV4, "Google", "گوگل", "8.8.8.8", "8.8.4.4"),
         DnsPreset("v4_quad9", DnsMode.IPV4, "Quad9", "کواد۹", "9.9.9.9", "149.112.112.112"),
+        DnsPreset("v4_adguard", DnsMode.IPV4, "AdGuard", "ادگارد", "94.140.14.14", "94.140.15.15"),
         DnsPreset("v4_opendns", DnsMode.IPV4, "OpenDNS", "اوپن‌دی‌ان‌اس", "208.67.222.222", "208.67.220.220"),
+    ) + GAMING_PRESETS + listOf(
         // IPv6
         DnsPreset("v6_cf", DnsMode.IPV6, "Cloudflare IPv6", "کلودفلر IPv6", "2606:4700:4700::1111", "2606:4700:4700::1001"),
         DnsPreset("v6_google", DnsMode.IPV6, "Google IPv6", "گوگل IPv6", "2001:4860:4860::8888", "2001:4860:4860::8844"),
         DnsPreset("v6_quad9", DnsMode.IPV6, "Quad9 IPv6", "کواد۹ IPv6", "2620:fe::fe", "2620:fe::9"),
+        DnsPreset("v6_adguard", DnsMode.IPV6, "AdGuard IPv6", "ادگارد IPv6", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"),
     )
 
     fun presetsFor(mode: DnsMode): List<DnsPreset> = PRESETS.filter { it.mode == mode }
 
     fun presetById(id: String): DnsPreset? = PRESETS.firstOrNull { it.id == id }
 
-    fun normalizeDotHost(raw: String): String {
-        val stripped = raw.trim()
-            .removePrefix("tls://")
-            .removePrefix("TLS://")
-            .removePrefix("dot://")
-            .substringBefore('/')
-            .substringBefore(':')
-            .trim()
-            .lowercase(Locale.US)
-        return stripped
-    }
+    fun gamingPresetById(id: String): DnsPreset =
+        GAMING_PRESETS.firstOrNull { it.id == id } ?: GAMING_PRESETS.first()
+
+    fun normalizeDotHost(raw: String): String = raw.trim()
+        .removePrefix("tls://")
+        .removePrefix("TLS://")
+        .removePrefix("dot://")
+        .substringBefore('/')
+        .substringBefore(':')
+        .trim()
+        .lowercase(Locale.US)
 
     fun isValidDotHost(raw: String): Boolean {
         val host = normalizeDotHost(raw)
@@ -151,10 +167,8 @@ object DnsConfigHelper {
         val out = ByteArrayOutputStream(64)
         out.write((txId shr 8) and 0xFF)
         out.write(txId and 0xFF)
-        // Flags: RD = 1
         out.write(0x01)
         out.write(0x00)
-        // QDCOUNT = 1, ANCOUNT = 0, NSCOUNT = 0, ARCOUNT = 0
         out.write(0x00); out.write(0x01)
         out.write(0x00); out.write(0x00)
         out.write(0x00); out.write(0x00)
@@ -170,15 +184,12 @@ object DnsConfigHelper {
             }
         }
         out.write(0x00)
-        // QTYPE
         out.write((qtype shr 8) and 0xFF)
         out.write(qtype and 0xFF)
-        // QCLASS = IN (1)
         out.write(0x00); out.write(0x01)
         return out.toByteArray()
     }
 
-    /** Extracts the first QNAME domain from a raw RFC 1035 DNS packet (safe bounds checks). */
     fun extractQueryDomain(packet: ByteArray): String? {
         if (packet.size < 13) return null
         val qdCount = ((packet[4].toInt() and 0xFF) shl 8) or (packet[5].toInt() and 0xFF)
@@ -190,7 +201,6 @@ object DnsConfigHelper {
             guard++
             val len = packet[idx].toInt() and 0xFF
             if (len == 0) break
-            // Reject compression pointers in question section
             if ((len and 0xC0) != 0) return null
             idx++
             if (idx + len > packet.size) return null
@@ -200,38 +210,32 @@ object DnsConfigHelper {
         return if (labels.isEmpty()) null else labels.joinToString(".").lowercase(Locale.US)
     }
 
-    /** Synthesizes a valid RFC 1035 NXDOMAIN/NOERROR response copying the original question section. */
     fun buildSyntheticResponse(query: ByteArray, rcode: Int): ByteArray {
         if (query.size < 12) return ByteArray(0)
-        // Locate end of QNAME + QTYPE + QCLASS
         var idx = 12
         while (idx < query.size) {
             val len = query[idx].toInt() and 0xFF
             if (len == 0) {
-                idx += 5 // null byte + QTYPE(2) + QCLASS(2)
+                idx += 5
                 break
             }
             if ((len and 0xC0) != 0) {
-                idx += 6 // pointer(2) + QTYPE(2) + QCLASS(2)
+                idx += 6
                 break
             }
             idx += 1 + len
         }
         val copyLen = idx.coerceIn(12, query.size)
         val resp = query.copyOf(copyLen)
-        // QR=1, Opcode=0, AA=0, TC=0, RD=original RD
         val rd = query[2].toInt() and 0x01
         resp[2] = (0x80 or rd).toByte()
-        // RA=1, Z=0, RCODE
         resp[3] = (0x80 or (rcode and 0x0F)).toByte()
-        // ANCOUNT=0, NSCOUNT=0, ARCOUNT=0
         resp[6] = 0; resp[7] = 0
         resp[8] = 0; resp[9] = 0
         resp[10] = 0; resp[11] = 0
         return resp
     }
 
-    /** Parses RCODE and IPv4/IPv6 answer addresses from an RFC 1035 response packet. */
     fun parseResponseAddresses(packet: ByteArray): Pair<Int, List<String>> {
         if (packet.size < 12) return 2 to emptyList()
         val rcode = packet[3].toInt() and 0x0F
@@ -287,7 +291,6 @@ object DnsConfigHelper {
         return rcode to addrs
     }
 
-    /** True when response header TC (truncated) bit is set, signaling TCP retry. */
     fun isTruncated(packet: ByteArray): Boolean =
         packet.size >= 4 && (packet[2].toInt() and 0x02) != 0
 }

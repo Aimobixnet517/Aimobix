@@ -17,6 +17,10 @@
 -keep class * implements lantern.io.libbox.NetworkInterfaceIterator { *; }
 -keep class * implements lantern.io.libbox.StringIterator { *; }
 
+# Keep official WireGuard GoBackend tunnel library intact.
+-keep class com.wireguard.** { *; }
+-keep interface com.wireguard.** { *; }
+
 # Keep VPN service, Quick Settings tile, and WorkManager entry points.
 -keep class io.aimobix.vpn.service.AimobixVpnService { *; }
 -keep class io.aimobix.vpn.service.AimobixTileService { *; }

@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit
 internal class TunnelHealthWatchdog(
     @Suppress("UNUSED_PARAMETER") context: Context,
     private val isTunnelActive: () -> Boolean,
+    private val isGamingMode: () -> Boolean = { false },
     private val onRecoverNetwork: (reason: String) -> Unit,
     private val onUnexpectedDisconnect: (reason: String) -> Unit,
     private val onRequestConfigRefresh: () -> Unit,
@@ -70,9 +71,14 @@ internal class TunnelHealthWatchdog(
         lastReportedOnline = hasPhysicalRoute()
 
         loopJob = newScope.launch {
-            AppLog.info(LogCategory.VPN, "Watchdog started (interval=${SpeedConfigProfile.HEALTH_CHECK_INTERVAL_MS}ms)")
+            AppLog.info(LogCategory.VPN, "Watchdog started (interval=${SpeedConfigProfile.HEALTH_CHECK_INTERVAL_MS}ms threshold=${SpeedConfigProfile.HEALTH_FAILURE_THRESHOLD})")
             while (isActive) {
-                delay(SpeedConfigProfile.HEALTH_CHECK_INTERVAL_MS)
+                val interval = if (isGamingMode()) {
+                    SpeedConfigProfile.GAMING_HEALTH_CHECK_INTERVAL_MS
+                } else {
+                    SpeedConfigProfile.HEALTH_CHECK_INTERVAL_MS
+                }
+                delay(interval)
                 val online = hasPhysicalRoute()
                 if (online != lastReportedOnline) {
                     lastReportedOnline = online

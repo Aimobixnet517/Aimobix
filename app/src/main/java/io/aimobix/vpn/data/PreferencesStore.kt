@@ -9,6 +9,7 @@ import io.aimobix.vpn.model.AppSettings
 import io.aimobix.vpn.model.DnsConfig
 import io.aimobix.vpn.model.DnsMode
 import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.service.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +28,7 @@ class PreferencesStore(context: Context) {
 
     private fun readSettings(): AppSettings {
         val rawExcluded = prefs.getStringSet(KEY_EXCLUDED_PACKAGES, emptySet())?.toSet().orEmpty()
+        val rawGameDirect = prefs.getStringSet(KEY_GAMING_DIRECT_PKGS, emptySet())?.toSet().orEmpty()
         val dns = DnsConfig(
             mode = DnsMode.fromKey(prefs.getString(KEY_DNS_MODE, DnsMode.AUTO.key)),
             presetId = prefs.getString(KEY_DNS_PRESET_ID, DnsConfigHelper.AUTO_ID) ?: DnsConfigHelper.AUTO_ID,
@@ -37,6 +39,15 @@ class PreferencesStore(context: Context) {
             customIpv6Primary = prefs.getString(KEY_DNS_CUSTOM_V6_1, "").orEmpty(),
             customIpv6Secondary = prefs.getString(KEY_DNS_CUSTOM_V6_2, "").orEmpty(),
         )
+        val proton = ProtonSettings(
+            preferOpenVpnExport = prefs.getBoolean(KEY_PRT_PREFER_OVPN, false),
+            netShieldLevel = prefs.getInt(KEY_PRT_NETSHIELD, 2).coerceIn(0, 2),
+            moderateNat = prefs.getBoolean(KEY_PRT_MODERATE_NAT, true),
+            vpnAccelerator = prefs.getBoolean(KEY_PRT_ACCEL, true),
+            persistentKeepaliveSec = prefs.getInt(KEY_PRT_KEEPALIVE, 25),
+            freeOnly = prefs.getBoolean(KEY_PRT_FREE_ONLY, false),
+            hideHighLoad = prefs.getBoolean(KEY_PRT_HIDE_HIGH_LOAD, true),
+        )
         return AppSettings(
             language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),
             smartRouting = prefs.getBoolean(KEY_SMART_ROUTING, true),
@@ -44,6 +55,10 @@ class PreferencesStore(context: Context) {
             excludedPackages = rawExcluded,
             blockAds = prefs.getBoolean(KEY_BLOCK_ADS, false),
             dnsConfig = dns,
+            gamingMode = prefs.getBoolean(KEY_GAMING_MODE, false),
+            gamingDnsId = prefs.getString(KEY_GAMING_DNS_ID, "game_electro") ?: "game_electro",
+            gamingDirectPackages = rawGameDirect,
+            protonSettings = proton,
             autoRefreshIp = prefs.getBoolean(KEY_AUTO_IP, true),
             dailyEngineSync = prefs.getBoolean(KEY_DAILY_SYNC, true),
             selectedMethodId = prefs.getString(KEY_METHOD_ID, "lantern") ?: "lantern",
@@ -92,6 +107,39 @@ class PreferencesStore(context: Context) {
             .putString(KEY_DNS_CUSTOM_V6_2, dns.customIpv6Secondary.trim())
             .apply()
         _settings.value = readSettings()
+    }
+
+    fun setGamingMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GAMING_MODE, enabled).apply()
+        _settings.value = readSettings()
+        AppLog.setLowOverheadMode(enabled)
+        AppLog.info(LogCategory.GAME, "Gaming Mode -> $enabled")
+    }
+
+    fun setGamingDnsId(presetId: String) {
+        prefs.edit().putString(KEY_GAMING_DNS_ID, presetId).apply()
+        _settings.value = readSettings()
+        AppLog.info(LogCategory.GAME, "Gaming DNS preset -> $presetId")
+    }
+
+    fun setGamingDirectPackages(packages: Set<String>) {
+        prefs.edit().putStringSet(KEY_GAMING_DIRECT_PKGS, packages.toSet()).apply()
+        _settings.value = readSettings()
+        AppLog.info(LogCategory.GAME, "Gaming direct (Iran IP) apps -> count=${packages.size}")
+    }
+
+    fun setProtonSettings(proton: ProtonSettings) {
+        prefs.edit()
+            .putBoolean(KEY_PRT_PREFER_OVPN, proton.preferOpenVpnExport)
+            .putInt(KEY_PRT_NETSHIELD, proton.netShieldLevel.coerceIn(0, 2))
+            .putBoolean(KEY_PRT_MODERATE_NAT, proton.moderateNat)
+            .putBoolean(KEY_PRT_ACCEL, proton.vpnAccelerator)
+            .putInt(KEY_PRT_KEEPALIVE, proton.persistentKeepaliveSec)
+            .putBoolean(KEY_PRT_FREE_ONLY, proton.freeOnly)
+            .putBoolean(KEY_PRT_HIDE_HIGH_LOAD, proton.hideHighLoad)
+            .apply()
+        _settings.value = readSettings()
+        AppLog.info(LogCategory.PROTON, "Proton settings updated (netShield=${proton.netShieldLevel} modNat=${proton.moderateNat} keepalive=${proton.persistentKeepaliveSec}s)")
     }
 
     fun setAutoRefreshIp(enabled: Boolean) {
@@ -154,6 +202,16 @@ class PreferencesStore(context: Context) {
         private const val KEY_DNS_CUSTOM_V4_2 = "dns_custom_v4_2"
         private const val KEY_DNS_CUSTOM_V6_1 = "dns_custom_v6_1"
         private const val KEY_DNS_CUSTOM_V6_2 = "dns_custom_v6_2"
+        private const val KEY_GAMING_MODE = "gaming_mode"
+        private const val KEY_GAMING_DNS_ID = "gaming_dns_id"
+        private const val KEY_GAMING_DIRECT_PKGS = "gaming_direct_packages"
+        private const val KEY_PRT_PREFER_OVPN = "prt_prefer_ovpn"
+        private const val KEY_PRT_NETSHIELD = "prt_netshield"
+        private const val KEY_PRT_MODERATE_NAT = "prt_moderate_nat"
+        private const val KEY_PRT_ACCEL = "prt_accel"
+        private const val KEY_PRT_KEEPALIVE = "prt_keepalive"
+        private const val KEY_PRT_FREE_ONLY = "prt_free_only"
+        private const val KEY_PRT_HIDE_HIGH_LOAD = "prt_hide_high_load"
         private const val KEY_AUTO_IP = "auto_ip"
         private const val KEY_DAILY_SYNC = "daily_sync"
         private const val KEY_METHOD_ID = "selected_method"

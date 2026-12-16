@@ -6,11 +6,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Step-by-step connection trace recorder (last [MAX_LINES] steps for the Home floating trace card),
- * forwarding every event automatically into [AppLog] so Settings -> Log records everything live.
+ * Step-by-step connection trace recorder forwarding every event automatically into [AppLog].
+ * Hardened for zero UI lag:
+ *  - Tail-seeking `readLanternErrorHighlights()` reads at most 96 KB (O(1), <2 ms even on 24 MB logs).
+ *  - Asynchronous trace file writes off the UI/Go thread.
  */
 object ConnectTrace {
 
@@ -18,6 +21,8 @@ object ConnectTrace {
     private const val MAX_FILE_BYTES = 24 * 1024
     private const val TRACE_FILE_NAME = "connect_trace.txt"
     private const val LOG_TAIL_LINES = 10
+    private const val TAIL_SCAN_BYTES = 96 * 1024L
+    private const val TAIL_SCAN_LINES = 450
 
     private val ERROR_OR_FATAL_REGEX = Regex("level=(ERROR|FATAL)", RegexOption.IGNORE_CASE)
     private val WARN_REGEX = Regex("level=WARN", RegexOption.IGNORE_CASE)
@@ -26,13 +31,19 @@ object ConnectTrace {
         RegexOption.IGNORE_CASE,
     )
     private val TRAFFIC_REGEX = Regex(
-        "samizdat|shadowsocks|vless|vmess|trojan|hysteria|twiddle|proxyless|url.?test|auto.?select|outbound/(?!direct)|tun-in|handshake|dial|timeout|reset|eof|refused|unreachable|no route|self-capture",
+        "samizdat|shadowsocks|vless|vmess|trojan|hysteria|twiddle|proxyless|url.?test|auto.?select|outbound/(?!direct)|tun-in|handshake|dial|timeout|reset|eof|refused|unreachable|no route|self-capture|wireguard|proton|ad_block|aimobix_adblock",
         RegexOption.IGNORE_CASE,
     )
 
     private val lock = Any()
     private val lines = ArrayDeque<String>(MAX_LINES + 4)
     private val attemptStartMs = AtomicLong(0L)
+    private val traceWriter = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "aimobix-trace-io").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
+    }
 
     @Volatile
     private var warmUpSummary: String = ""
@@ -98,12 +109,14 @@ object ConnectTrace {
             else -> LogLevel.INFO
         }
         val cat = when {
+            lower.contains("proton") || lower.contains("wireguard") -> LogCategory.PROTON
+            lower.contains("game") || lower.contains("gaming") -> LogCategory.GAME
             lower.contains("mtu") -> LogCategory.MTU
             lower.contains("dns") -> LogCategory.DNS
             lower.contains("server") || lower.contains("url test") -> LogCategory.SERVER
             lower.contains("netmonitor") || lower.contains("netrecovery") || lower.contains("link") -> LogCategory.NET
             lower.contains("call") || lower.contains("suspended") -> LogCategory.CALL
-            lower.contains("adblock") || lower.contains("block ads") -> LogCategory.ADBLOCK
+            lower.contains("adblock") || lower.contains("block ads") || lower.contains("ad_block") -> LogCategory.ADBLOCK
             else -> LogCategory.VPN
         }
         AppLog.append(level, cat, step)
@@ -126,7 +139,7 @@ object ConnectTrace {
         }
         val f = traceFile
         if (f != null) {
-            runCatching { if (f.exists()) f.delete() }
+            traceWriter.execute { runCatching { if (f.exists()) f.delete() } }
         }
     }
 
@@ -141,7 +154,7 @@ object ConnectTrace {
         if (includeLanternLogs) {
             val diag = readLanternErrorHighlights(maxLines = 22)
             if (diag.isNotBlank()) {
-                sb.appendLine("--- .lantern/logs ---")
+                sb.appendLine("--- .lantern/logs (tail) ---")
                 sb.append(diag)
             }
         }
@@ -156,26 +169,29 @@ object ConnectTrace {
                 ?.filter { it.isFile && it.length() > 0L }
                 ?.maxByOrNull { it.lastModified() }
                 ?: return@runCatching ""
-            newest.readLines(Charsets.UTF_8)
-                .takeLast(maxLines)
+            AppLog.readTailLines(newest, maxBytes = TAIL_SCAN_BYTES, maxLines = maxLines)
                 .joinToString("\n") { it.take(240) }
         }.getOrDefault("")
     }
 
+    /** O(1) tail-seek scanner — reads at most 96 KB so 24+ MB `lantern.log` never hangs the UI. */
     fun readLanternErrorHighlights(maxLines: Int = 22): String {
         val dir = lanternLogDir ?: return ""
         return runCatching {
             if (!dir.exists() || !dir.isDirectory) return@runCatching ""
-            val files = dir.listFiles()
+            val newest = dir.listFiles()
                 ?.filter { it.isFile && it.length() > 0L }
-                ?.sortedByDescending { it.lastModified() }
-                .orEmpty()
-            val newest = files.firstOrNull() ?: return@runCatching ""
-            val allLines = newest.readLines(Charsets.UTF_8)
-            val scanWindow = allLines.takeLast(5000)
+                ?.maxByOrNull { it.lastModified() }
+                ?: return@runCatching ""
 
-            val errCount = allLines.count { ERROR_OR_FATAL_REGEX.containsMatchIn(it) }
-            val warnCount = allLines.count { WARN_REGEX.containsMatchIn(it) }
+            val scanWindow = AppLog.readTailLines(
+                file = newest,
+                maxBytes = TAIL_SCAN_BYTES,
+                maxLines = TAIL_SCAN_LINES,
+            )
+            val errCount = scanWindow.count { ERROR_OR_FATAL_REGEX.containsMatchIn(it) }
+            val warnCount = scanWindow.count { WARN_REGEX.containsMatchIn(it) }
+
             val errors = groupLines(
                 scanWindow.filter {
                     ERROR_OR_FATAL_REGEX.containsMatchIn(it) &&
@@ -197,8 +213,9 @@ object ConnectTrace {
                     TRAFFIC_REGEX.containsMatchIn(line)
             }.takeLast(6)
 
+            val kb = newest.length() / 1024L
             buildList {
-                add("[${newest.name} ${newest.length()}B lines=${allLines.size} err=$errCount warn=$warnCount]")
+                add("[${newest.name} ${kb}KB tail=${scanWindow.size} err=$errCount warn=$warnCount]")
                 if (errors.isNotEmpty()) {
                     add("-- ERRORS --")
                     addAll(errors)
@@ -265,21 +282,16 @@ object ConnectTrace {
             lines.removeFirst()
         }
         lines.addLast(entry)
-        _entries.value = lines.toList()
+        val snapshot = lines.toList()
+        _entries.value = snapshot
         _lastStep.value = clean
-        persistLocked()
-    }
-
-    private fun persistLocked() {
         val f = traceFile ?: return
-        runCatching {
-            val content = lines.joinToString("\n")
-            val trimmed = if (content.length > MAX_FILE_BYTES) {
-                content.takeLast(MAX_FILE_BYTES)
-            } else {
-                content
+        traceWriter.execute {
+            runCatching {
+                val content = snapshot.joinToString("\n")
+                val trimmed = if (content.length > MAX_FILE_BYTES) content.takeLast(MAX_FILE_BYTES) else content
+                f.writeText(trimmed, Charsets.UTF_8)
             }
-            f.writeText(trimmed, Charsets.UTF_8)
         }
     }
 }

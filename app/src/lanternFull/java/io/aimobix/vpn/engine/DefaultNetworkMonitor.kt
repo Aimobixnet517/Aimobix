@@ -406,9 +406,15 @@ object DefaultNetworkMonitor {
     private fun linkFingerprint(lp: LinkProperties?): String {
         if (lp == null) return ""
         val name = lp.interfaceName.orEmpty()
-        val addrs = lp.linkAddresses.mapNotNull { it.address?.hostAddress }.sorted().joinToString(",")
-        val dns = lp.dnsServers.mapNotNull { it.hostAddress }.sorted().joinToString(",")
-        return "$name|$addrs|$dns"
+        // Only track interface name + IPv4 addresses so ephemeral cellular IPv6/DNS churn
+        // on carriers (ccmni1/rmnet*) does NOT falsely tear down active samizdat/WG streams!
+        val v4Addrs = lp.linkAddresses
+            .mapNotNull { it.address }
+            .filterIsInstance<Inet4Address>()
+            .mapNotNull { it.hostAddress }
+            .sorted()
+            .joinToString(",")
+        return "$name|$v4Addrs"
     }
 
     private fun findPhysicalNetwork(cm: ConnectivityManager): Network? = runCatching {
