@@ -227,6 +227,13 @@ jobs:
           echo "::notice title=Version Code::AIMOBIX_VERSION_CODE=${AIMOBIX_VERSION_CODE}"
           if ! gradle --no-daemon --stacktrace testDebugUnitTest assembleRelease 2>&1 | tee /tmp/gradle.log; then
             python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for xf in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              root = ET.parse(xf).getroot()
+              for tc in root.findall("testcase"):
+                  for fail in tc.findall("failure"):
+                      msg = f"{tc.attrib.get('classname')}.{tc.attrib.get('name')}: {fail.attrib.get('message', '')}"
+                      print(f"::error title=JUnit::{msg.replace('%','%25').replace(chr(10),' ')[:350]}")
           text = open("/tmp/gradle.log", encoding="utf-8", errors="replace").read()
           lines = text.splitlines()
           picked = [l for l in lines if any(k in l for k in ["Caused by:", "Received status code", "Read timed out", "ConnectException", "UnknownHostException", "Unresolved reference", "overrides nothing", "is not abstract", "e: ", "Execution failed", "Manifest merger", "Could not get resource"])]

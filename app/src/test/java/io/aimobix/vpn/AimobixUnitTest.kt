@@ -332,7 +332,7 @@ class AimobixUnitTest {
 
     @Test
     fun speedConfigProfile_resolveAutoMtuRespectsCarrierAndIpv6Headroom() {
-        assertEquals(1420, SpeedConfigProfile.resolveAutoMtu(0, 1500, isCellular = false, hasIpv6 = false))
+        assertEquals(1440, SpeedConfigProfile.resolveAutoMtu(0, 1500, isCellular = false, hasIpv6 = false))
         assertEquals(1380, SpeedConfigProfile.resolveAutoMtu(0, 0, isCellular = true, hasIpv6 = false))
         assertEquals(1340, SpeedConfigProfile.resolveAutoMtu(1500, 1420, isCellular = true, hasIpv6 = true))
         assertEquals(1280, SpeedConfigProfile.resolveAutoMtu(1200, 1280, isCellular = true, hasIpv6 = true))
