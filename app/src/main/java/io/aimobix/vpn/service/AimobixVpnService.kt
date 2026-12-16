@@ -55,6 +55,7 @@ class AimobixVpnService : VpnService() {
 
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler)
     @Volatile private var activeMethodId: String = LanternEngine.ID
+    @Volatile private var activeTestJob: kotlinx.coroutines.Job? = null
     private lateinit var preferencesStore: PreferencesStore
 
     override fun onCreate() {
@@ -92,6 +93,9 @@ class AimobixVpnService : VpnService() {
             }
             ACTION_STOP -> {
                 userDisconnected = true
+                activeTestJob?.cancel()
+                activeTestJob = null
+                io.aimobix.vpn.engine.ProtonApiClient.cancelInFlightCalls()
                 serviceScope.launch { stopTunnel(stopServiceAfter = true) }
             }
             ACTION_REFRESH_CONFIG -> {
@@ -116,14 +120,24 @@ class AimobixVpnService : VpnService() {
                 val fetchRemote = intent.getBooleanExtra(EXTRA_FETCH_REMOTE, false)
                 serviceScope.launch {
                     runCatching { MethodRegistry.engineFor(methodId).refreshServerConfigs(fetchRemote) }
-                        .onFailure { t -> AppLog.warn(LogCategory.SERVER, "refreshServerConfigs failed: ${describeThrowable(t)}") }
+                        .onFailure { t ->
+                            if (t !is kotlinx.coroutines.CancellationException) {
+                                AppLog.warn(LogCategory.SERVER, "refreshServerConfigs failed: ${describeThrowable(t)}")
+                            }
+                        }
                 }
             }
             ACTION_TEST_SERVERS -> {
                 val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
-                serviceScope.launch {
-                    runCatching { MethodRegistry.engineFor(methodId).testServerConfigs() }
-                        .onFailure { t -> AppLog.warn(LogCategory.SERVER, "testServerConfigs failed: ${describeThrowable(t)}") }
+                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER).orEmpty().ifBlank { "all" }
+                activeTestJob?.cancel()
+                activeTestJob = serviceScope.launch {
+                    runCatching { MethodRegistry.engineFor(methodId).testServerConfigs(protocolFilter) }
+                        .onFailure { t ->
+                            if (t !is kotlinx.coroutines.CancellationException) {
+                                AppLog.warn(LogCategory.SERVER, "testServerConfigs failed: ${describeThrowable(t)}")
+                            }
+                        }
                 }
             }
             ACTION_TEST_SINGLE_SERVER -> {
@@ -433,6 +447,7 @@ class AimobixVpnService : VpnService() {
         const val EXTRA_RESTART_IF_NEEDED = "extra_restart_if_needed"
         const val EXTRA_FETCH_REMOTE = "extra_fetch_remote"
         const val EXTRA_SERVER_TAG = "extra_server_tag"
+        const val EXTRA_PROTOCOL_FILTER = "extra_protocol_filter"
         const val CHANNEL_ID = "aimobix_vpn_status"
         private const val NOTIFICATION_ID = 1001
 
@@ -503,12 +518,13 @@ class AimobixVpnService : VpnService() {
             }
         }
 
-        fun testServers(context: Context, methodId: String) {
+        fun testServers(context: Context, methodId: String, protocolFilter: String = "all") {
             runCatching {
                 context.startService(
                     Intent(context, AimobixVpnService::class.java).apply {
                         action = ACTION_TEST_SERVERS
                         putExtra(EXTRA_METHOD_ID, methodId)
+                        putExtra(EXTRA_PROTOCOL_FILTER, protocolFilter)
                     }
                 )
             }

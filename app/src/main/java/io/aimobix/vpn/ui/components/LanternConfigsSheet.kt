@@ -100,7 +100,7 @@ fun LanternConfigsSheet(
     isProtonMode: Boolean = false,
     onSelectConfig: (String) -> Unit,
     onManualUpdate: () -> Unit,
-    onTestAll: (() -> Unit)? = null,
+    onTestAll: ((String) -> Unit)? = null,
     onTestSingle: ((String) -> Unit)? = null,
     onExportOvpn: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -313,36 +313,6 @@ fun LanternConfigsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (isProtonMode && onTestAll != null) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(percent = 50))
-                                    .background(AimobixColors.ConnectedGreen.copy(alpha = 0.18f))
-                                    .border(0.7.dp, AimobixColors.ConnectedGreen.copy(alpha = 0.50f), RoundedCornerShape(percent = 50))
-                                    .clickable(enabled = !isTesting && configs.isNotEmpty()) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onTestAll()
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (isTesting) {
-                                    CircularProgressIndicator(
-                                        color = AimobixColors.ConnectedGreen,
-                                        strokeWidth = 1.6.dp,
-                                        modifier = Modifier.size(11.dp),
-                                    )
-                                }
-                                Text(
-                                    text = if (isTesting) copy.testingLabel else copy.protonTestAll,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AimobixColors.ConnectedGreen,
-                                )
-                            }
-                        }
-
                         Row(
                             modifier = Modifier
                                 .glassSurface(
@@ -450,37 +420,79 @@ fun LanternConfigsSheet(
                     }
 
                     Spacer(modifier = Modifier.height(7.dp))
-                    // Protocol filter chips: All | WireGuard | OpenVPN UDP | OpenVPN TCP
+                    // Protocol filter chips + pinned per-tab Test button right beside WireGuard / OpenVPN UDP / TCP!
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        ProtocolFilterChip(
-                            label = copy.protonFilterAll,
-                            selected = protoFilter == "all",
-                            accent = AimobixColors.AmberGold,
-                            onClick = { protoFilter = "all" },
-                        )
-                        ProtocolFilterChip(
-                            label = "WireGuard",
-                            selected = protoFilter == ProtonProtocol.WIREGUARD.key,
-                            accent = AimobixColors.ConnectedGreen,
-                            onClick = { protoFilter = ProtonProtocol.WIREGUARD.key },
-                        )
-                        ProtocolFilterChip(
-                            label = "OpenVPN UDP",
-                            selected = protoFilter == ProtonProtocol.OPENVPN_UDP.key,
-                            accent = Color(0xFFFBBF24),
-                            onClick = { protoFilter = ProtonProtocol.OPENVPN_UDP.key },
-                        )
-                        ProtocolFilterChip(
-                            label = "OpenVPN TCP",
-                            selected = protoFilter == ProtonProtocol.OPENVPN_TCP.key,
-                            accent = Color(0xFFA78BFA),
-                            onClick = { protoFilter = ProtonProtocol.OPENVPN_TCP.key },
-                        )
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ProtocolFilterChip(
+                                label = copy.protonFilterAll,
+                                selected = protoFilter == "all",
+                                accent = AimobixColors.AmberGold,
+                                onClick = { protoFilter = "all" },
+                            )
+                            ProtocolFilterChip(
+                                label = "WireGuard",
+                                selected = protoFilter == ProtonProtocol.WIREGUARD.key,
+                                accent = AimobixColors.ConnectedGreen,
+                                onClick = { protoFilter = ProtonProtocol.WIREGUARD.key },
+                            )
+                            ProtocolFilterChip(
+                                label = "OpenVPN UDP",
+                                selected = protoFilter == ProtonProtocol.OPENVPN_UDP.key,
+                                accent = Color(0xFFFBBF24),
+                                onClick = { protoFilter = ProtonProtocol.OPENVPN_UDP.key },
+                            )
+                            ProtocolFilterChip(
+                                label = "OpenVPN TCP",
+                                selected = protoFilter == ProtonProtocol.OPENVPN_TCP.key,
+                                accent = Color(0xFFA78BFA),
+                                onClick = { protoFilter = ProtonProtocol.OPENVPN_TCP.key },
+                            )
+                        }
+                        if (onTestAll != null) {
+                            val activeProtoLabel = when (protoFilter) {
+                                ProtonProtocol.WIREGUARD.key -> "WG"
+                                ProtonProtocol.OPENVPN_UDP.key -> "UDP"
+                                ProtonProtocol.OPENVPN_TCP.key -> "TCP"
+                                else -> copy.protonFilterAll
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .background(AimobixColors.ConnectedGreen.copy(alpha = 0.22f))
+                                    .border(0.8.dp, AimobixColors.ConnectedGreen.copy(alpha = 0.60f), RoundedCornerShape(percent = 50))
+                                    .clickable(enabled = !isTesting && configs.isNotEmpty()) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onTestAll(protoFilter)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (isTesting) {
+                                    CircularProgressIndicator(
+                                        color = AimobixColors.ConnectedGreen,
+                                        strokeWidth = 1.6.dp,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                }
+                                Text(
+                                    text = if (isTesting) copy.testingLabel else "${copy.testLabel} $activeProtoLabel",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AimobixColors.ConnectedGreen,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))

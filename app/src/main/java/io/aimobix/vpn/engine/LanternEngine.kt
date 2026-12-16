@@ -60,7 +60,7 @@ class LanternEngine(
     override suspend fun refreshServerConfigs(fetchRemote: Boolean): List<ServerConfigItem> =
         bridge.refreshServerConfigs(fetchRemote)
 
-    override suspend fun testServerConfigs() {
+    override suspend fun testServerConfigs(protocolFilter: String) {
         bridge.testServerConfigs()
     }
 

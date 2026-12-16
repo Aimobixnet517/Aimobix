@@ -32,7 +32,7 @@ interface VpnMethodEngine {
 
     /** Server/config listing & manual refresh/update + live latency probing. */
     suspend fun refreshServerConfigs(fetchRemote: Boolean = false): List<ServerConfigItem> = emptyList()
-    suspend fun testServerConfigs() {}
+    suspend fun testServerConfigs(protocolFilter: String = "all") {}
     suspend fun testSingleServerConfig(tag: String) {}
     suspend fun selectServerConfig(tag: String) {}
     fun selectedServerTag(): String = LanternServers.AUTO_TAG

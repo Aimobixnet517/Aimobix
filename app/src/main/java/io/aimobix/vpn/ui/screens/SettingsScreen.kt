@@ -1,6 +1,8 @@
 package io.aimobix.vpn.ui.screens
 
+import android.content.Intent
 import android.graphics.Bitmap
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -142,6 +144,7 @@ fun SettingsScreen(
     var errorsOnly by remember { mutableStateOf(false) }
     var lanternLogTail by remember { mutableStateOf("") }
     var copyingLogs by remember { mutableStateOf(false) }
+    var exportingLogs by remember { mutableStateOf(false) }
     var copiedLogs by remember { mutableStateOf(false) }
     var refreshingTail by remember { mutableStateOf(false) }
 
@@ -836,7 +839,9 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
                 SmallGlassChip(
@@ -849,6 +854,45 @@ fun SettingsScreen(
                             val tail = withContext(Dispatchers.IO) { AppLog.readLanternTail(maxLines = 80) }
                             lanternLogTail = tail
                             refreshingTail = false
+                        }
+                    },
+                )
+                SmallGlassChip(
+                    text = if (exportingLogs) "…" else copy.exportTxtLabel,
+                    accent = AimobixColors.ConnectedGreen,
+                    onClick = {
+                        if (exportingLogs) return@SmallGlassChip
+                        exportingLogs = true
+                        scope.launch {
+                            runCatching {
+                                val file = withContext(Dispatchers.IO) {
+                                    AppLog.exportToFile(
+                                        filesDir = context.filesDir,
+                                        filter = selectedLogCategory,
+                                        errorsOnly = errorsOnly,
+                                        includeLanternLogs = true,
+                                    )
+                                }
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    file,
+                                )
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(Intent.EXTRA_SUBJECT, file.name)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, file.name))
+                            }.onFailure { t ->
+                                android.widget.Toast.makeText(
+                                    context,
+                                    t.message ?: "Could not export log",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                            exportingLogs = false
                         }
                     },
                 )

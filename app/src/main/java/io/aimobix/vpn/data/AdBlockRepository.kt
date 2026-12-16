@@ -45,7 +45,7 @@ object AdBlockRepository {
         BlocklistSource("adaway", "AdAway", "https://adaway.org/hosts.txt"),
         BlocklistSource("stevenblack", "StevenBlack", "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"),
         BlocklistSource("peterlowe", "Peter Lowe", "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext"),
-        BlocklistSource("hagezi_light", "Hagezi Light", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/light.txt"),
+        BlocklistSource("hagezi_light", "Hagezi Light", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt"),
         BlocklistSource("onehosts_lite", "1Hosts Lite", "https://o0.pages.dev/Lite/hosts.txt"),
     )
 

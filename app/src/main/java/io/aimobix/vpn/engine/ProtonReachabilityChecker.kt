@@ -17,8 +17,8 @@ import java.util.concurrent.TimeUnit
 object ProtonReachabilityChecker {
 
     private val CANDIDATE_URLS = listOf(
-        "https://account.protonvpn.com/login",
         "https://account.proton.me/login",
+        "https://account.protonvpn.com/login",
     )
 
     private val DATA_PROBE_URLS = listOf(

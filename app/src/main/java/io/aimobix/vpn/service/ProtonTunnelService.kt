@@ -111,6 +111,7 @@ class ProtonTunnelService : VpnService() {
             }
             ACTION_STOP -> {
                 cancelAttempt = true
+                runCatching { probeClient.dispatcher.cancelAll() }
                 serviceScope.launch {
                     stopTunnelAndSelf()
                 }
@@ -121,6 +122,7 @@ class ProtonTunnelService : VpnService() {
 
     override fun onRevoke() {
         cancelAttempt = true
+        runCatching { probeClient.dispatcher.cancelAll() }
         serviceScope.launch { stopTunnelAndSelf() }
         super.onRevoke()
     }
@@ -205,7 +207,7 @@ class ProtonTunnelService : VpnService() {
                         activeLocation = cand.location
                         activeDetail = if (cand.port > 0) "${cand.label} • port ${cand.port} (${verified.second}ms)" else "${cand.label} (${verified.second}ms)"
                         promoteForeground(cand.location.ifBlank { "Proton VPN" })
-                        emitState(STATE_CONNECTED, cand.location, activeDetail, "")
+                        emitState(STATE_CONNECTED, cand.location, activeDetail, "", workingPort = cand.port)
                         startStatsLoop(goBackend)
                         return@withLock
                     } else {
@@ -360,13 +362,14 @@ class ProtonTunnelService : VpnService() {
         }
     }
 
-    private fun emitState(state: String, location: String, detail: String, error: String) {
+    private fun emitState(state: String, location: String, detail: String, error: String, workingPort: Int = 0) {
         val intent = Intent(BROADCAST_STATE).apply {
             setPackage(packageName)
             putExtra(EXTRA_STATE, state)
             putExtra(EXTRA_LOCATION, location)
             putExtra(EXTRA_DETAIL, detail)
             putExtra(EXTRA_ERROR, error)
+            if (workingPort > 0) putExtra(EXTRA_WORKING_PORT, workingPort)
         }
         sendBroadcast(intent)
     }
@@ -460,6 +463,7 @@ class ProtonTunnelService : VpnService() {
         const val EXTRA_LOCATION = "location"
         const val EXTRA_DETAIL = "detail"
         const val EXTRA_ERROR = "error"
+        const val EXTRA_WORKING_PORT = "working_port"
         const val EXTRA_RX_BYTES = "rx_bytes"
         const val EXTRA_TX_BYTES = "tx_bytes"
 
@@ -472,7 +476,7 @@ class ProtonTunnelService : VpnService() {
         private const val NOTIFICATION_ID = 1002
         private const val ACTIVE_WG_FILE = ".active_wg.enc"
         private const val ERROR_FILE = "last_proton_error.txt"
-        private const val HANDSHAKE_WAIT_MS = 4_800L
+        private const val HANDSHAKE_WAIT_MS = 3_800L
 
         private fun activeConfigFile(context: Context): File =
             File(File(context.filesDir, "proton").apply { mkdirs() }, ACTIVE_WG_FILE)

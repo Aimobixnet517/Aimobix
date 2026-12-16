@@ -527,7 +527,7 @@ fun AimobixRoot(
                     AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = true)
                 },
                 onTestAll = if (isProtonSelected) {
-                    { AimobixVpnService.testServers(context, ProtonEngine.ID) }
+                    { protocolFilter -> AimobixVpnService.testServers(context, ProtonEngine.ID, protocolFilter) }
                 } else null,
                 onTestSingle = if (isProtonSelected) {
                     { tag -> AimobixVpnService.testSingleServer(context, ProtonEngine.ID, tag) }
@@ -673,7 +673,7 @@ fun AimobixRoot(
                 onSyncCompleted = { _, res ->
                     AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                     if (res.ok) {
-                        AimobixVpnService.testServers(context, ProtonEngine.ID)
+                        AimobixVpnService.testServers(context, ProtonEngine.ID, ProtonProtocol.WIREGUARD.key)
                     }
                 },
                 onConfigImported = {

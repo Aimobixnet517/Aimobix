@@ -85,6 +85,10 @@ class ProtonEngine : VpnMethodEngine {
                 }
                 ProtonTunnelService.STATE_CONNECTED -> {
                     tunnelUp = true
+                    val workingPort = intent.getIntExtra(ProtonTunnelService.EXTRA_WORKING_PORT, 0)
+                    if (workingPort > 0) {
+                        ProtonStore.setLastWorkingWgPort(workingPort)
+                    }
                     if (location.isNotBlank()) {
                         activeLocation = location
                         VpnStateBus.updateLocation(location)
@@ -165,7 +169,7 @@ class ProtonEngine : VpnMethodEngine {
 
             // Guarantee a genuine Ed25519 certificate is registered BEFORE trying WireGuard handshake.
             if (!target.isCustomImported) {
-                session = ProtonApiClient.ensureKeyPair(session)
+                session = ProtonApiClient.ensureKeyPair(session, persist = true)
                 if (!session.hasValidCert) {
                     VpnStateBus.updateDetail("Registering Proton WireGuard certificate…")
                     val (updated, err) = ProtonApiClient.registerCertificate(session)
@@ -253,8 +257,14 @@ class ProtonEngine : VpnMethodEngine {
         }
 
         val out = mutableListOf<ProtonTunnelService.Candidate>()
-        // Try primary server across Proton's official WireGuard ports (prioritizes 51820 & 443 first!)
-        val primaryPorts = listOf(51820, 443, 4500, 1224, 500, 88)
+        // Prioritize last verified working port first for ~1s reconnects matching Lantern!
+        val lastPort = ProtonStore.getLastWorkingWgPort()
+        val defaultPorts = listOf(51820, 443, 4500, 1224, 500, 88)
+        val primaryPorts = if (lastPort in defaultPorts) {
+            listOf(lastPort) + defaultPorts.filter { it != lastPort }
+        } else {
+            defaultPorts
+        }
         val primaryLabel = primary.country.ifBlank { primary.countryCode.ifBlank { primary.name } }
         val primaryLoc = "${LanternServers.countryFlag(primary.countryCode)} $primaryLabel".trim()
         for (port in primaryPorts) {
@@ -309,6 +319,7 @@ class ProtonEngine : VpnMethodEngine {
 
     override suspend fun stop() {
         withContext(Dispatchers.IO) {
+            ProtonApiClient.cancelInFlightCalls()
             pendingConnect?.complete(Result.failure(IllegalStateException("Cancelled")))
             pendingConnect = null
             val wasUp = tunnelUp
@@ -317,7 +328,7 @@ class ProtonEngine : VpnMethodEngine {
             activeServer = null
             appContext?.let { ctx ->
                 ProtonTunnelService.stop(ctx)
-                if (wasUp) delay(250L)
+                if (wasUp) delay(150L)
             }
         }
     }
@@ -366,14 +377,16 @@ class ProtonEngine : VpnMethodEngine {
             pushServersToBus(isTesting = VpnStateBus.isTestingConfigs.value)
         }
 
-    override suspend fun testServerConfigs() {
+    override suspend fun testServerConfigs(protocolFilter: String) {
         withContext(Dispatchers.IO) {
             appContext?.let { ProtonStore.init(it) }
             VpnStateBus.setTestingConfigs(true)
             try {
                 val list = ProtonStore.getServers()
-                AppLog.info(LogCategory.PROTON, "Testing ALL ${list.size} Proton configs (real TLS RTT)…")
-                ProtonApiClient.probeServersLatency(list) { updated ->
+                val filterKey = protocolFilter.lowercase().trim().ifBlank { "all" }
+                val targetCount = if (filterKey == "all") list.size else list.count { it.protocol.key == filterKey }
+                AppLog.info(LogCategory.PROTON, "Testing $targetCount Proton configs [$filterKey] (TLS+SNI RTT)…")
+                ProtonApiClient.probeServersLatency(list, filterKey) { updated ->
                     val selected = ProtonStore.getSelectedTag()
                     val items = updated.map { it.toConfigItem(selected, isTesting = true) }
                     VpnStateBus.updateServerConfigs(items, selected)
@@ -391,11 +404,11 @@ class ProtonEngine : VpnMethodEngine {
             val target = ProtonStore.getServers().firstOrNull { it.tag == tag } ?: return@withContext
             VpnStateBus.setSingleServerTesting(tag, true)
             try {
-                val measured = ProtonApiClient.probeSingleServerLatency(target)
+                val (measured, reason) = ProtonApiClient.probeSingleServerLatency(target)
                 ProtonStore.updateSingleServer(measured)
                 AppLog.info(
                     LogCategory.PROTON,
-                    "Test ${measured.name} [${measured.protocol.badge}] -> ${if (measured.delayMs > 0) "${measured.delayMs}ms" else "failed"}"
+                    "Test ${measured.name} [${measured.protocol.badge}] -> ${if (measured.delayMs > 0) "${measured.delayMs}ms" else "failed"} ($reason)"
                 )
             } finally {
                 VpnStateBus.setSingleServerTesting(tag, false)

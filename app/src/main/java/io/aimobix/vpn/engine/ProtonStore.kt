@@ -45,6 +45,7 @@ object ProtonStore {
     private const val KEY_OVPN_CA = "ovpn_ca_pem"
     private const val KEY_OVPN_TLS_CRYPT = "ovpn_tls_crypt_pem"
     private const val KEY_SELECTED_TAG = "selected_tag"
+    private const val KEY_LAST_WG_PORT = "last_wg_port"
     private const val DIR_NAME = "proton"
     private const val SERVERS_FILE = "servers.json"
     private const val MAX_EXPORT_AGE_MS = 24L * 60L * 60L * 1000L
@@ -193,6 +194,17 @@ object ProtonStore {
     fun setSelectedTag(tag: String) {
         synchronized(lock) {
             prefs?.edit()?.putString(KEY_SELECTED_TAG, tag.ifBlank { ProtonConfigBuilder.AUTO_TAG })?.apply()
+        }
+    }
+
+    fun getLastWorkingWgPort(): Int = synchronized(lock) {
+        prefs?.getInt(KEY_LAST_WG_PORT, 0) ?: 0
+    }
+
+    fun setLastWorkingWgPort(port: Int) {
+        if (port <= 0) return
+        synchronized(lock) {
+            prefs?.edit()?.putInt(KEY_LAST_WG_PORT, port)?.apply()
         }
     }
 

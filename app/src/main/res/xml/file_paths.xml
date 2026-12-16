@@ -3,4 +3,7 @@
     <files-path
         name="proton_configs"
         path="proton/" />
+    <files-path
+        name="aimobix_logs"
+        path="logs/" />
 </paths>

@@ -212,6 +212,47 @@ object AppLog {
         return sb.toString().trimEnd()
     }
 
+    /**
+     * Exports redacted logs + ConnectTrace + crash/proton error files to `filesDir/logs/aimobix_log_*.txt`
+     * (`0600`, auto-purges exports older than 24h) for easy file sharing via FileProvider.
+     */
+    fun exportToFile(
+        filesDir: File,
+        filter: LogCategory? = null,
+        errorsOnly: Boolean = false,
+        includeLanternLogs: Boolean = true,
+    ): File {
+        val dir = File(filesDir, "logs").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        runCatching {
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".txt") && f.lastModified() < cutoff) f.delete()
+            }
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val target = File(dir, "aimobix_log_$stamp.txt")
+        val content = buildString {
+            appendLine("=== Aimobix Log Export ($stamp) ===")
+            appendLine()
+            appendLine(formatAll(filter = filter, errorsOnly = errorsOnly, includeLanternLogs = includeLanternLogs))
+            val protonErr = File(filesDir, "last_proton_error.txt")
+            if (protonErr.exists() && protonErr.length() > 0L) {
+                appendLine()
+                appendLine("--- last_proton_error.txt ---")
+                appendLine(protonErr.readText(Charsets.UTF_8).take(2000))
+            }
+            val crash = File(filesDir, "last_crash.txt")
+            if (crash.exists() && crash.length() > 0L) {
+                appendLine()
+                appendLine("--- last_crash.txt ---")
+                appendLine(crash.readText(Charsets.UTF_8).take(2000))
+            }
+        }
+        target.writeText(SecureVault.redactSensitive(content), Charsets.UTF_8)
+        SecureVault.restrictFilePermissions(target)
+        return target
+    }
+
     /** Fast tail-seek reader for `.lantern/logs` — O(1) even on 24+ MB files. */
     fun readLanternTail(maxLines: Int = 60): String {
         val dir = lanternLogDir ?: return ""
