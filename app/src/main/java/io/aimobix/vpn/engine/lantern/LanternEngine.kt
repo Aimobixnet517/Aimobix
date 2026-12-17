@@ -1,6 +1,8 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.lantern
 
 import android.net.VpnService
+import io.aimobix.vpn.engine.core.MethodCapabilities
+import io.aimobix.vpn.engine.core.VpnMethodEngine
 import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
@@ -22,6 +24,15 @@ class LanternEngine(
         supportsMethodSettings = true,
         isAvailable = true,
         isComingSoon = false,
+    )
+
+    override val capabilities: MethodCapabilities = MethodCapabilities(
+        supportsCustomAdBlockList = true,
+        supportsEncryptedDns = true,
+        supportsIpv6Dns = true,
+        supportsSplitTunnel = true,
+        supportsAutoMtu = true,
+        hasBuiltInAdFilter = false,
     )
 
     override val isCoreBundled: Boolean

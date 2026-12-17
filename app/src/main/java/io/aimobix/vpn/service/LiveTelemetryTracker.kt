@@ -48,7 +48,7 @@ data class TelemetrySnapshot(
  *  - Measures real live RTT ping via lightweight HTTPS HEAD (`cp.cloudflare.com/generate_204`),
  *    falling back to TCP `1.1.1.1:443` connect RTT (`-1` on genuine timeout).
  *  - Invokes [onStallDetected] when a connected method repeatedly fails live probes so
- *    [io.aimobix.vpn.engine.DnsFailoverManager] can check active DNS & failover automatically.
+ *    [io.aimobix.vpn.engine.core.DnsFailoverManager] can check active DNS & failover automatically.
  */
 object LiveTelemetryTracker {
 

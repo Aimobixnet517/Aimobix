@@ -9,8 +9,8 @@ import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.EngineUpdateRepository
 import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
-import io.aimobix.vpn.engine.GlobalDnsResolver
-import io.aimobix.vpn.engine.ProtonStore
+import io.aimobix.vpn.engine.core.GlobalDnsResolver
+import io.aimobix.vpn.engine.proton.ProtonStore
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.security.SecureVault
 import io.aimobix.vpn.service.AimobixVpnService

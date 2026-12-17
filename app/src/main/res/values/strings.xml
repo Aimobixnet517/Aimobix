@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Aimobix</string>
+    <string name="app_name">Aimobix 1.0.0</string>
     <string name="vpn_notification_channel">Aimobix</string>
     <string name="vpn_notification_connecting">Connecting via Lantern…</string>
     <string name="vpn_notification_connected">Protected via Lantern</string>

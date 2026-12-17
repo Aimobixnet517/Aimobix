@@ -103,7 +103,7 @@ jobs:
               echo "::error::Missing split APK for ${ABI}"
               exit 1
             fi
-            OUT_NAME="Aimobix-v1.0.0-${ABI}.apk"
+            OUT_NAME="Aimobix-1.0.0-Vc${AIMOBIX_VERSION_CODE}-${ABI}.apk"
             cp "${SRC_APK}" "release-out/${OUT_NAME}"
             if [[ "${{ steps.signing.outputs.signed }}" == "true" ]]; then
               VERIFY_OUT=$("${APKSIGNER}" verify --verbose --print-certs "release-out/${OUT_NAME}")
@@ -130,10 +130,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v1.0.0-draft"
-          NOTES="Aimobix v1.0.0 (Draft) — Daily Lantern engine sync (${{ steps.sync.outputs.upstream_tag }}, commit \`${{ steps.sync.outputs.upstream_commit }}\`). Lean per-ABI APKs (arm64-v8a & armeabi-v7a). Signed: ${{ steps.signing.outputs.signed }}. Verify with SHA256SUMS.txt."
+          NOTES="Aimobix 1.0.0 — Draft Vc${{ github.run_number }}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release edit "${TAG}" --draft --prerelease --title "Aimobix v1.0.0 (Draft)" --notes "${NOTES}"
+            gh release edit "${TAG}" --draft --prerelease --title "Draft Vc${{ github.run_number }}" --notes "${NOTES}"
             gh release upload "${TAG}" release-out/* --clobber
           else
-            gh release create "${TAG}" release-out/* --draft --prerelease --title "Aimobix v1.0.0 (Draft)" --notes "${NOTES}"
+            gh release create "${TAG}" release-out/* --draft --prerelease --title "Draft Vc${{ github.run_number }}" --notes "${NOTES}"
           fi

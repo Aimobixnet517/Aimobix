@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher

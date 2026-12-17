@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.core
 
 /**
  * Pure policy & tuning constants for Aimobix's tunnel engines (Lantern, Proton VPN, future methods).
@@ -32,8 +32,10 @@ object SpeedConfigProfile {
     const val NETWORK_RESET_COOLDOWN_MS = 12_000L
     const val TUNNEL_RESTART_COOLDOWN_MS = 20_000L
     const val CONFIG_REFRESH_COOLDOWN_MS = 60_000L
-    const val DNS_QUERY_TIMEOUT_MS = 2_800L
-    const val FAST_STARTUP_RTT_THRESHOLD_MS = 650L
+    const val DNS_QUERY_TIMEOUT_MS = 3_500L
+    const val FAST_STARTUP_RTT_THRESHOLD_MS = 850L
+    const val RELATIVE_SWITCH_MIN_GAIN_MS = 250L
+    const val PROTON_MOBILE_SAFE_MTU = 1280
 
     val FALLBACK_DNS: List<String> = listOf("1.1.1.1", "8.8.8.8")
     val ADGUARD_DNS_IPV4: List<String> = listOf("94.140.14.14", "94.140.15.15")
@@ -112,5 +114,14 @@ object SpeedConfigProfile {
         val cleaned = rawTag?.trim()?.removePrefix("v")?.removePrefix("V").orEmpty()
         val semverMatch = Regex("^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$").matches(cleaned)
         return if (semverMatch) cleaned else DEFAULT_ENGINE_CLIENT_VERSION
+    }
+
+    /** Converts a 2-letter ISO country code (e.g. "DE", "NL", "US") to a flag emoji (shared across all methods). */
+    fun countryFlagEmoji(countryCode: String?): String {
+        val code = countryCode?.trim()?.uppercase(java.util.Locale.US).orEmpty()
+        if (code.length != 2 || !code[0].isLetter() || !code[1].isLetter()) return "🌐"
+        val first = Character.codePointAt(code, 0) - 'A'.code + 0x1F1E6
+        val second = Character.codePointAt(code, 1) - 'A'.code + 0x1F1E6
+        return String(Character.toChars(first)) + String(Character.toChars(second))
     }
 }

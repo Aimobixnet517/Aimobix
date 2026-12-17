@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.core
 
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.service.AppLog

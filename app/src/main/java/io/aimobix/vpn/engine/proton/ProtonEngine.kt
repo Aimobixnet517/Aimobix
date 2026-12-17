@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.proton
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -22,6 +22,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import io.aimobix.vpn.engine.core.DnsConfigHelper
+import io.aimobix.vpn.engine.core.MethodCapabilities
+import io.aimobix.vpn.engine.core.SpeedConfigProfile
+import io.aimobix.vpn.engine.core.VpnMethodEngine
 
 /**
  * Second real connection method for Aimobix: **Proton VPN**.
@@ -46,6 +50,15 @@ class ProtonEngine : VpnMethodEngine {
         supportsAuthWebView = true,
         isAvailable = true,
         isComingSoon = false,
+    )
+
+    override val capabilities: MethodCapabilities = MethodCapabilities(
+        supportsCustomAdBlockList = false, // WireGuard (:proton) has no sing-box rule-set engine; use NetShield instead
+        supportsEncryptedDns = false,      // Raw WireGuard DNS field accepts IPv4/IPv6 addresses only, not DoT/DoH
+        supportsIpv6Dns = true,
+        supportsSplitTunnel = true,
+        supportsAutoMtu = true,
+        hasBuiltInAdFilter = true,         // Proton NetShield inside method settings
     )
 
     override val isCoreBundled: Boolean = true
@@ -305,7 +318,7 @@ class ProtonEngine : VpnMethodEngine {
 
         fun makeCandidate(srv: ProtonServer): ProtonTunnelService.Candidate {
             val lbl = srv.country.ifBlank { srv.countryCode.ifBlank { srv.name } }
-            val loc = "${LanternServers.countryFlag(srv.countryCode)} $lbl".trim()
+            val loc = "${SpeedConfigProfile.countryFlagEmoji(srv.countryCode)} $lbl".trim()
             val conf = ProtonConfigBuilder.buildWireGuardConf(
                 server = srv,
                 session = session,

@@ -280,6 +280,7 @@ fun GlassToggleSwitch(
             )
             .border(1.dp, rimColor, RoundedCornerShape(percent = 50))
             .clickable(
+                enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) { onCheckedChange(!checked) }

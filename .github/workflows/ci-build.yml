@@ -285,7 +285,7 @@ jobs:
               ls -la app/build/outputs/apk/release/
               exit 1
             fi
-            APK_NAME="Aimobix-v1.0.0-vc${AIMOBIX_VERSION_CODE}-${ABI}.apk"
+            APK_NAME="Aimobix-1.0.0-Vc${AIMOBIX_VERSION_CODE}-${ABI}.apk"
             OUT_APK="dist-apks/${APK_NAME}"
             cp "${SRC_APK}" "${OUT_APK}"
             SIZE_H=$(ls -lh "${OUT_APK}" | awk '{print $5}')
@@ -378,15 +378,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v1.0.0-draft"
-          ARM64_NAME="Aimobix-v1.0.0-vc${{ github.run_number }}-arm64-v8a.apk"
-          ARM32_NAME="Aimobix-v1.0.0-vc${{ github.run_number }}-armeabi-v7a.apk"
+          ARM64_NAME="Aimobix-1.0.0-Vc${{ github.run_number }}-arm64-v8a.apk"
+          ARM32_NAME="Aimobix-1.0.0-Vc${{ github.run_number }}-armeabi-v7a.apk"
           ARM64_SZ=$(ls -lh "dist-apks/${ARM64_NAME}" | awk '{print $5}')
           ARM32_SZ=$(ls -lh "dist-apks/${ARM32_NAME}" | awk '{print $5}')
-          NOTES="Aimobix v1.0.0 (Draft vc${{ github.run_number }}) — Lean per-ABI split APKs: \`${ARM64_NAME}\` (${ARM64_SZ}, modern 64-bit phones) & \`${ARM32_NAME}\` (${ARM32_SZ}, older 32-bit phones). Commit \`${GITHUB_SHA::7}\`, signed v1+v2+v3=${{ steps.signing.outputs.configured }}. Verify with SHA256SUMS.txt."
+          NOTES="Aimobix 1.0.0 — Draft Vc${{ github.run_number }} (${ARM64_NAME} ${ARM64_SZ}, ${ARM32_NAME} ${ARM32_SZ})"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release delete "${TAG}" --yes || true
           fi
-          gh release create "${TAG}" "dist-apks/${ARM64_NAME}" "dist-apks/${ARM32_NAME}" dist-apks/SHA256SUMS.txt --draft --prerelease --target "${GITHUB_SHA}" --title "Aimobix v1.0.0 (Draft vc${{ github.run_number }})" --notes "${NOTES}"
+          gh release create "${TAG}" "dist-apks/${ARM64_NAME}" "dist-apks/${ARM32_NAME}" dist-apks/SHA256SUMS.txt --draft --prerelease --target "${GITHUB_SHA}" --title "Draft Vc${{ github.run_number }}" --notes "${NOTES}"
           echo "::notice title=Draft Release::Published ${ARM64_NAME} (${ARM64_SZ}) & ${ARM32_NAME} (${ARM32_SZ})"
 
       - name: Upload Aimobix v1.0.0-draft split APKs

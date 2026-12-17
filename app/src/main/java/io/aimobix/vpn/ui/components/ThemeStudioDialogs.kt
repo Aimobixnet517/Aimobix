@@ -71,7 +71,9 @@ fun ThemePresetPickerGrid(
     activeThemeId: String,
     customPalette: AimobixThemePalette,
     language: AppLanguage,
-    onSelectPreset: (AimobixThemePalette) -> Unit,
+    stagedPalette: AimobixThemePalette?,
+    onStagePreset: (AimobixThemePalette) -> Unit,
+    onConfirmStagedPreset: (AimobixThemePalette) -> Unit,
     onOpenCustomPicker: () -> Unit,
 ) {
     val isFa = language == AppLanguage.FA
@@ -80,6 +82,7 @@ fun ThemePresetPickerGrid(
             Triple(p, if (isFa) p.nameFa else p.nameEn, false)
         } + Triple(customPalette, if (isFa) "سفارشی +" else "Custom +", true)
     }
+    val highlightedId = stagedPalette?.id ?: activeThemeId
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -91,20 +94,73 @@ fun ThemePresetPickerGrid(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 rowItems.forEach { (palette, label, isCustom) ->
-                    val selected = if (isCustom) activeThemeId == "custom" else activeThemeId == palette.id
+                    val selected = if (isCustom) highlightedId == "custom" else highlightedId == palette.id
                     ThemeMiniIconCard(
                         palette = palette,
                         label = label,
                         selected = selected,
                         isCustomBadge = isCustom,
                         onClick = {
-                            if (isCustom) onOpenCustomPicker() else onSelectPreset(palette)
+                            if (isCustom) onOpenCustomPicker() else onStagePreset(palette)
                         },
                         modifier = Modifier.weight(1f),
                     )
                 }
                 repeat((4 - rowItems.size).coerceAtLeast(0)) {
                     Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+
+        // Inline confirm bar right beside the selected color — tapping Confirm immediately closes app & applies!
+        val chosen = stagedPalette
+        if (chosen != null) {
+            val btnFg = AimobixColors.contrastOn(chosen.mid)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(chosen.primary.copy(alpha = 0.14f))
+                    .border(0.9.dp, chosen.bright.copy(alpha = 0.45f), RoundedCornerShape(15.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(chosen.bright, chosen.primary, chosen.deep)))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+                    )
+                    Text(
+                        text = if (isFa) chosen.nameFa else chosen.nameEn,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = chosen.bright,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Brush.linearGradient(listOf(chosen.bright, chosen.mid, chosen.deep)))
+                        .clickable { onConfirmStagedPreset(chosen) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (isFa) "تأیید ✓" else "Confirm ✓",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = btnFg,
+                    )
                 }
             }
         }
@@ -484,7 +540,7 @@ fun CustomThemePickerOverlay(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (isFa) "انتخاب رنگ" else "Use Color",
+                            text = if (isFa) "تأیید ✓" else "Confirm ✓",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = applyBtnFg,

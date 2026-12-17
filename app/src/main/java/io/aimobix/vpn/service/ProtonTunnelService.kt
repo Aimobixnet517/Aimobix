@@ -19,7 +19,7 @@ import com.wireguard.android.backend.Tunnel
 import com.wireguard.config.Config
 import io.aimobix.vpn.MainActivity
 import io.aimobix.vpn.R
-import io.aimobix.vpn.engine.ProtonStealthRelay
+import io.aimobix.vpn.engine.proton.ProtonStealthRelay
 import io.aimobix.vpn.security.SecureVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

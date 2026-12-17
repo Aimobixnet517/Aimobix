@@ -60,10 +60,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
-import io.aimobix.vpn.engine.ProtonApiClient
-import io.aimobix.vpn.engine.ProtonConfigBuilder
-import io.aimobix.vpn.engine.ProtonSession
-import io.aimobix.vpn.engine.ProtonStore
+import io.aimobix.vpn.engine.proton.ProtonApiClient
+import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
+import io.aimobix.vpn.engine.proton.ProtonSession
+import io.aimobix.vpn.engine.proton.ProtonStore
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.model.ProtonSettings

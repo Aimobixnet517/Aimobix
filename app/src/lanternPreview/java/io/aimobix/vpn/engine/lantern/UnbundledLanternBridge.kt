@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.lantern
 
 import android.net.VpnService
 import io.aimobix.vpn.model.GlobalVpnPolicy

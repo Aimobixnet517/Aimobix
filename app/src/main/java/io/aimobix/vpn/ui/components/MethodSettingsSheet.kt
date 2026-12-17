@@ -63,8 +63,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
-import io.aimobix.vpn.engine.ProtonEngine
-import io.aimobix.vpn.engine.ProtonUiState
+import io.aimobix.vpn.engine.proton.ProtonEngine
+import io.aimobix.vpn.engine.proton.ProtonUiState
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.model.VpnMethodDescriptor
@@ -341,8 +341,11 @@ fun MethodSettingsSheet(
                                 }
                             }
                             Text(
-                                text = if (isFa) "Stealth ترافیک WireGuard را درون TLS پورت ۴۴۳ پنهان می‌کند تا بلاک‌هول UDP ایران دور زده شود."
-                                else "Stealth wraps WireGuard inside TLS on TCP 443 to bypass UDP filtering & blackholes.",
+                                text = if (isFa) {
+                                    "Stealth ترافیک WireGuard را درون TLS پورت ۴۴۳ پنهان می‌کند تا بلاک‌هول UDP ایران دور زده شود. (پروفایل‌های OpenVPN UDP/TCP در لیست سرورها فقط برای خروجی .ovpn هستند.)"
+                                } else {
+                                    "Stealth wraps WireGuard inside TLS on TCP 443 to bypass UDP filtering. (OpenVPN UDP/TCP entries in the server list are for .ovpn export only.)"
+                                },
                                 fontSize = 10.5.sp,
                                 color = AimobixColors.TextSecondary,
                             )

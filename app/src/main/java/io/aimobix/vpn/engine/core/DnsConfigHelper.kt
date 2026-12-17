@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.core
 
 import io.aimobix.vpn.model.DnsConfig
 import io.aimobix.vpn.model.DnsMode

@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.lantern
 
 import android.content.Context
 import android.os.SystemClock
@@ -19,6 +19,7 @@ import okhttp3.Request
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.TimeUnit
+import io.aimobix.vpn.engine.core.SpeedConfigProfile
 
 /**
  * Self-healing tunnel watchdog tailored for cellular handovers, weak signal, and voice calls:

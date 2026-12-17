@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.proton
 
 import android.os.SystemClock
 import io.aimobix.vpn.model.LogCategory

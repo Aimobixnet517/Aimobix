@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.lantern
 
 import android.content.Context
 import android.net.ConnectivityManager
@@ -19,6 +19,7 @@ import java.net.Inet6Address
 import java.net.NetworkInterface
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import io.aimobix.vpn.engine.core.SpeedConfigProfile
 
 /**
  * Physical-first network monitor aligned with official `getlantern/lantern` AND hardened

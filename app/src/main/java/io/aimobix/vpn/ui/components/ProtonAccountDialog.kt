@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import io.aimobix.vpn.R
-import io.aimobix.vpn.engine.ProtonUiState
+import io.aimobix.vpn.engine.proton.ProtonUiState
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.ui.theme.AimobixColors
 
@@ -183,6 +183,16 @@ fun ProtonAccountOverlay(
                         copyAvailable = protonState.openVpnPassword.isNotBlank(),
                         onToggle = { showPassword = !showPassword },
                         onCopy = { clipboard.setText(AnnotatedString(protonState.openVpnPassword)) },
+                    )
+                    Text(
+                        text = if (isFa) {
+                            "این مقادیر بدون هیچ تغییری مستقیماً از پاسخ رسمی سرور Proton دریافت شده‌اند."
+                        } else {
+                            "Values shown verbatim from Proton's official server response — never altered."
+                        },
+                        fontSize = 10.5.sp,
+                        color = AimobixColors.TextMuted,
+                        lineHeight = 14.sp,
                     )
 
                     Row(

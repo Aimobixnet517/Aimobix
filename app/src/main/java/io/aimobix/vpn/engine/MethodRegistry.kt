@@ -1,6 +1,9 @@
 package io.aimobix.vpn.engine
 
 import io.aimobix.vpn.model.VpnMethodDescriptor
+import io.aimobix.vpn.engine.core.VpnMethodEngine
+import io.aimobix.vpn.engine.lantern.LanternEngine
+import io.aimobix.vpn.engine.proton.ProtonEngine
 
 /**
  * Central pluggable registry for Aimobix connection methods.

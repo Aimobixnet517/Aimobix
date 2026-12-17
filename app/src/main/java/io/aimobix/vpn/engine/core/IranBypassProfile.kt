@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.core
 
 /**
  * Curated domestic Iran bypass profile used when Aimobix Smart Routing is enabled.

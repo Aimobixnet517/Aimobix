@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.proton
 
 import com.wireguard.crypto.Key
 import com.wireguard.crypto.KeyPair

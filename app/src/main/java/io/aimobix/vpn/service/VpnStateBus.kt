@@ -1,7 +1,7 @@
 package io.aimobix.vpn.service
 
 import io.aimobix.vpn.BuildConfig
-import io.aimobix.vpn.engine.LanternServers
+import io.aimobix.vpn.engine.lantern.LanternServers
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnRuntimeState

@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.lantern
 
 import android.content.Context
 import android.content.pm.PackageInfo
@@ -54,6 +54,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import io.aimobix.vpn.engine.core.AdBlockRuleServer
+import io.aimobix.vpn.engine.core.GlobalDnsResolver
+import io.aimobix.vpn.engine.core.IranBypassProfile
+import io.aimobix.vpn.engine.core.SpeedConfigProfile
 
 /**
  * Production Lantern bridge engineered for Aimobix:
@@ -935,9 +939,14 @@ private class RealLanternBridge : LanternBridge {
             if (!userWantsConnected || activeVpnService !== vpnService) return
             val list = refreshServerConfigs(fetchRemote = false)
             val best = list
-                .filter { it.delayMs in 1..600 && it.consecutiveFailures == 0 && it.tag != LanternServers.AUTO_TAG }
+                .filter { it.delayMs in 1..1_500 && it.consecutiveFailures == 0 && it.tag != LanternServers.AUTO_TAG }
                 .minByOrNull { it.delayMs }
-            if (best != null && preferredServerTag == LanternServers.AUTO_TAG) {
+            val significantlyFaster = best != null && (
+                initialRtt < 0 ||
+                    (initialRtt - best.delayMs >= SpeedConfigProfile.RELATIVE_SWITCH_MIN_GAIN_MS &&
+                        best.delayMs * 10 <= initialRtt * 7)
+                )
+            if (best != null && significantlyFaster && preferredServerTag == LanternServers.AUTO_TAG) {
                 val liveSelected = runCatching { Mobile.getSelectedServer() }.getOrNull().orEmpty().trim()
                 if (best.tag != liveSelected) {
                     AppLog.info(

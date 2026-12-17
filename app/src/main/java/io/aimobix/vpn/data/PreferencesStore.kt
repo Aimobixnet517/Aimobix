@@ -2,7 +2,7 @@ package io.aimobix.vpn.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import io.aimobix.vpn.engine.DnsConfigHelper
+import io.aimobix.vpn.engine.core.DnsConfigHelper
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.AppRoutingMode
 import io.aimobix.vpn.model.AppSettings
@@ -173,6 +173,27 @@ class PreferencesStore(context: Context) {
             .apply()
         _settings.value = readSettings()
         AppLog.info(LogCategory.APP, "Theme applied -> $themeId (mono=$customMono)")
+    }
+
+    /** Synchronously persists the confirmed theme using commit() right before closing the app. */
+    fun setThemeImmediate(
+        themeId: String,
+        customMono: Boolean = _settings.value.customThemeMono,
+        customPrimaryArgb: Int = _settings.value.customThemePrimaryArgb,
+        customSecondaryArgb: Int = _settings.value.customThemeSecondaryArgb,
+    ) {
+        prefs.edit()
+            .putString(KEY_THEME_ID, themeId)
+            .putBoolean(KEY_THEME_CUSTOM_MONO, customMono)
+            .putInt(KEY_THEME_CUSTOM_PRIMARY, customPrimaryArgb)
+            .putInt(KEY_THEME_CUSTOM_SECONDARY, customSecondaryArgb)
+            .remove(KEY_PENDING_THEME_ID)
+            .remove(KEY_PENDING_THEME_MONO)
+            .remove(KEY_PENDING_THEME_PRIMARY)
+            .remove(KEY_PENDING_THEME_SECONDARY)
+            .commit()
+        _settings.value = readSettings()
+        AppLog.info(LogCategory.APP, "Theme committed synchronously -> $themeId (mono=$customMono)")
     }
 
     /** Queues a theme choice to take effect ONLY on the next full cold app restart ("بعداً"). */

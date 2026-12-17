@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.proton
 
 import io.aimobix.vpn.model.AppRoutingMode
 import io.aimobix.vpn.model.DnsMode
@@ -6,6 +6,8 @@ import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.model.ServerConfigItem
 import java.util.Locale
+import io.aimobix.vpn.engine.core.DnsConfigHelper
+import io.aimobix.vpn.engine.core.SpeedConfigProfile
 
 enum class ProtonProtocol(
     val key: String,
@@ -183,38 +185,9 @@ object ProtonConfigBuilder {
             DnsMode.IPV4, DnsMode.IPV6 -> {
                 if (endpoints.isNotEmpty()) endpoints else listOf(PROTON_DEFAULT_DNS)
             }
-            DnsMode.DOH, DnsMode.DOT -> {
-                val mapped = endpoints.flatMap { mapEncryptedDnsToIps(it) }.distinct()
-                if (mapped.isNotEmpty()) mapped else listOf(PROTON_DEFAULT_DNS)
-            }
-            DnsMode.AUTO -> listOf(PROTON_DEFAULT_DNS)
-        }
-    }
-
-    /**
-     * WireGuard `[Interface] DNS` only accepts numeric IP addresses (not `https://` URLs or hostnames),
-     * so we map Settings DoH / DoT selections to the matching resolver's real Anycast IPv4s.
-     */
-    private fun mapEncryptedDnsToIps(rawEndpoint: String): List<String> {
-        val s = rawEndpoint.trim().lowercase()
-        return when {
-            s.contains("1.1.1.1") || s.contains("1.0.0.1") || s.contains("one.one.one.one") || s.contains("cloudflare") ->
-                listOf("1.1.1.1", "1.0.0.1")
-            s.contains("8.8.8.8") || s.contains("8.8.4.4") || s.contains("dns.google") ->
-                listOf("8.8.8.8", "8.8.4.4")
-            s.contains("9.9.9.9") || s.contains("149.112.112.112") || s.contains("quad9") ->
-                listOf("9.9.9.9", "149.112.112.112")
-            s.contains("adguard") || s.contains("94.140.14.14") ->
-                listOf("94.140.14.14", "94.140.15.15")
-            s.contains("opendns") || s.contains("208.67.222.222") ->
-                listOf("208.67.222.222", "208.67.220.220")
-            s.contains("shecan") || s.contains("178.22.122.100") ->
-                listOf("178.22.122.100", "185.51.200.2")
-            s.contains("electro") || s.contains("78.157.42.100") ->
-                listOf("78.157.42.100", "78.157.42.101")
-            DnsConfigHelper.isValidIpv4(rawEndpoint.trim()) || DnsConfigHelper.isValidIpv6(rawEndpoint.trim()) ->
-                listOf(rawEndpoint.trim())
-            else -> emptyList()
+            // WireGuard `[Interface] DNS` accepts numeric IPv4/IPv6 only — never DoT/DoH URLs.
+            // Settings UI locks DoT/DoH while Proton is selected; fall back honestly to Proton's resolver.
+            DnsMode.DOH, DnsMode.DOT, DnsMode.AUTO -> listOf(PROTON_DEFAULT_DNS)
         }
     }
 
@@ -405,21 +378,35 @@ object ProtonConfigBuilder {
         val protoLine = if (isTcp) "tcp-client" else "udp"
         val ports = if (isTcp) ProtonProtocol.OPENVPN_TCP.defaultPorts else ProtonProtocol.OPENVPN_UDP.defaultPorts
         val remoteIp = server.entryIp.ifBlank { server.domain }
+        val baseUser = session.openVpnUsername.trim()
         val suffix = buildString {
-            if (settings.netShieldLevel == 1) append("+f1")
-            else if (settings.netShieldLevel >= 2) append("+f2")
-            if (settings.moderateNat) append("+nr")
+            if (!baseUser.contains('+')) {
+                if (settings.netShieldLevel == 1) append("+f1")
+                else if (settings.netShieldLevel >= 2) append("+f2")
+                if (settings.moderateNat) append("+nr")
+            }
         }
-        val userHint = if (session.openVpnUsername.isNotBlank()) "${session.openVpnUsername}$suffix" else "your_openvpn_username$suffix"
+        val effectiveUserHint = when {
+            baseUser.isEmpty() -> "(copy exact OpenVPN username from account.protonvpn.com)"
+            suffix.isNotEmpty() -> "$baseUser$suffix"
+            else -> baseUser
+        }
 
         return buildString {
             appendLine("# Aimobix Proton VPN - ${server.name} (${server.country}) [${if (isTcp) "OpenVPN TCP" else "OpenVPN UDP"}]")
             if (session.accountEmail.isNotBlank()) {
                 appendLine("# Account Email: ${session.accountEmail}")
             }
-            appendLine("# OpenVPN Username: $userHint")
+            if (baseUser.isNotEmpty()) {
+                appendLine("# Exact OpenVPN Username (raw from Proton API): $baseUser")
+                if (suffix.isNotEmpty()) {
+                    appendLine("# Optional Proton Feature Suffix Applied: $effectiveUserHint")
+                }
+            } else {
+                appendLine("# OpenVPN Username: $effectiveUserHint")
+            }
             if (session.openVpnPassword.isNotBlank()) {
-                appendLine("# OpenVPN Password: attached in Aimobix (tap Copy after connecting)")
+                appendLine("# OpenVPN Password: exact value available in Aimobix Account card")
             } else {
                 appendLine("# OpenVPN Password: copy from account.protonvpn.com/account-password")
             }
@@ -544,15 +531,21 @@ object ProtonConfigBuilder {
         return COUNTRY_NAMES[up] ?: up
     }
 
-    /** Extracts Proton OpenVPN credentials (`VPN.Name`, `VPN.Password`, `VPN.MaxTier`) from `/api/vpn/v2`. */
+    /**
+     * Strictly extracts exact Proton OpenVPN credentials (`VPN.Name`, `VPN.Password`, `VPN.MaxTier`)
+     * from the top-level fields of the `"VPN": { ... }` object inside `/api/vpn/v2` (or `/api/vpn/v1`).
+     * Never scans outside `"VPN"` and never fabricates, guesses, or alters credentials.
+     */
     fun parseVpnInfoJson(rawJson: String): Triple<String, String, Int>? {
-        if (rawJson.isBlank() || !rawJson.contains("\"VPN\"")) return null
-        val vpnIdx = rawJson.indexOf("\"VPN\"")
-        val sub = rawJson.substring(vpnIdx)
-        val name = extractString(sub, "Name").orEmpty()
-        val pass = extractString(sub, "Password").orEmpty()
-        val maxTier = extractInt(sub, "MaxTier", 0)
-        return if (name.isNotBlank() || pass.isNotBlank()) Triple(name, pass, maxTier) else null
+        if (rawJson.isBlank()) return null
+        val vpnObj = extractDirectObjectForKey(rawJson, "VPN") ?: return null
+        val fields = parseTopLevelJsonFields(vpnObj)
+        val name = fields["Name"]?.trim().orEmpty()
+        val pass = fields["Password"].orEmpty() // preserve exact characters including whitespace if any
+        val maxTier = fields["MaxTier"]?.toIntOrNull() ?: 0
+        // Reject implausible non-credential values (must come verbatim from Proton's VPN object).
+        val safeName = if (name.contains('@') || name.contains(' ')) "" else name
+        return if (safeName.isNotBlank() || pass.isNotBlank()) Triple(safeName, pass, maxTier) else null
     }
 
     /**
@@ -680,7 +673,7 @@ object ProtonConfigBuilder {
 
     private fun extractString(json: String, key: String): String? {
         val m = Regex("\"$key\"\\s*:\\s*\"((?:\\\\.|[^\"])*)\"").find(json) ?: return null
-        return m.groupValues[1].replace("\\\"", "\"").replace("\\\\", "\\").replace("\\/", "/")
+        return unescapeJsonString(m.groupValues[1])
     }
 
     private fun extractInt(json: String, key: String, default: Int): Int {
@@ -691,5 +684,162 @@ object ProtonConfigBuilder {
     private fun extractDouble(json: String, key: String, default: Double): Double {
         val m = Regex("\"$key\"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)").find(json) ?: return default
         return m.groupValues[1].toDoubleOrNull() ?: default
+    }
+
+    /** Finds a direct top-level object value (`{ ... }`) for [key] inside a JSON object string. */
+    private fun extractDirectObjectForKey(json: String, key: String): String? {
+        val n = json.length
+        var i = 0
+        while (i < n && json[i].isWhitespace()) i++
+        if (i >= n || json[i] != '{') return null
+        i++
+        var depth = 1
+        while (i < n && depth > 0) {
+            i = skipWhitespace(json, i)
+            if (i >= n) break
+            val c = json[i]
+            if (depth == 1 && c == '"') {
+                val (fieldName, afterKey) = readJsonString(json, i) ?: return null
+                var p = skipWhitespace(json, afterKey)
+                if (p < n && json[p] == ':') {
+                    p = skipWhitespace(json, p + 1)
+                    if (fieldName == key && p < n && json[p] == '{') {
+                        val end = findMatchingBrace(json, p) ?: return null
+                        return json.substring(p, end + 1)
+                    }
+                    i = p
+                    continue
+                }
+                i = afterKey
+                continue
+            }
+            when (c) {
+                '"' -> i = (readJsonString(json, i)?.second ?: (i + 1))
+                '{' -> { depth++; i++ }
+                '}' -> { depth--; i++ }
+                else -> i++
+            }
+        }
+        return null
+    }
+
+    /** Parses ONLY depth-1 scalar string/number fields from a JSON object string (never descends into nested objects/arrays). */
+    private fun parseTopLevelJsonFields(objJson: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        val n = objJson.length
+        var i = skipWhitespace(objJson, 0)
+        if (i >= n || objJson[i] != '{') return out
+        i++
+        while (i < n) {
+            i = skipWhitespace(objJson, i)
+            if (i >= n || objJson[i] == '}') break
+            if (objJson[i] == ',') { i++; continue }
+            if (objJson[i] != '"') break
+            val (key, afterKey) = readJsonString(objJson, i) ?: break
+            var p = skipWhitespace(objJson, afterKey)
+            if (p >= n || objJson[p] != ':') break
+            p = skipWhitespace(objJson, p + 1)
+            if (p >= n) break
+            when (objJson[p]) {
+                '"' -> {
+                    val (valStr, afterVal) = readJsonString(objJson, p) ?: break
+                    out[key] = valStr
+                    i = afterVal
+                }
+                '{' -> i = (findMatchingBrace(objJson, p)?.plus(1)) ?: break
+                '[' -> i = (findMatchingBracket(objJson, p)?.plus(1)) ?: break
+                else -> {
+                    val start = p
+                    while (p < n && objJson[p] != ',' && objJson[p] != '}') p++
+                    out[key] = objJson.substring(start, p).trim()
+                    i = p
+                }
+            }
+        }
+        return out
+    }
+
+    private fun skipWhitespace(s: String, start: Int): Int {
+        var i = start
+        while (i < s.length && s[i].isWhitespace()) i++
+        return i
+    }
+
+    private fun findMatchingBrace(s: String, openIdx: Int): Int? = findMatchingDelim(s, openIdx, '{', '}')
+    private fun findMatchingBracket(s: String, openIdx: Int): Int? = findMatchingDelim(s, openIdx, '[', ']')
+
+    private fun findMatchingDelim(s: String, openIdx: Int, open: Char, close: Char): Int? {
+        var depth = 0
+        var inStr = false
+        var i = openIdx
+        while (i < s.length) {
+            val c = s[i]
+            if (inStr) {
+                if (c == '\\') i++
+                else if (c == '"') inStr = false
+            } else {
+                when (c) {
+                    '"' -> inStr = true
+                    open -> depth++
+                    close -> {
+                        depth--
+                        if (depth == 0) return i
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun readJsonString(s: String, quoteIdx: Int): Pair<String, Int>? {
+        if (quoteIdx >= s.length || s[quoteIdx] != '"') return null
+        val raw = StringBuilder()
+        var i = quoteIdx + 1
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '\\') {
+                if (i + 1 >= s.length) return null
+                raw.append('\\').append(s[i + 1])
+                i += 2
+            } else if (c == '"') {
+                return unescapeJsonString(raw.toString()) to (i + 1)
+            } else {
+                raw.append(c)
+                i++
+            }
+        }
+        return null
+    }
+
+    private fun unescapeJsonString(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '\\' && i + 1 < raw.length) {
+                when (val next = raw[i + 1]) {
+                    '"' -> { sb.append('"'); i += 2 }
+                    '\\' -> { sb.append('\\'); i += 2 }
+                    '/' -> { sb.append('/'); i += 2 }
+                    'b' -> { sb.append('\b'); i += 2 }
+                    'f' -> { sb.append('\u000C'); i += 2 }
+                    'n' -> { sb.append('\n'); i += 2 }
+                    'r' -> { sb.append('\r'); i += 2 }
+                    't' -> { sb.append('\t'); i += 2 }
+                    'u' -> {
+                        if (i + 6 <= raw.length) {
+                            val code = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                            if (code != null) { sb.append(code.toChar()); i += 6 }
+                            else { sb.append("\\u"); i += 2 }
+                        } else { sb.append("\\u"); i += 2 }
+                    }
+                    else -> { sb.append(next); i += 2 }
+                }
+            } else {
+                sb.append(c); i++
+            }
+        }
+        return sb.toString()
     }
 }

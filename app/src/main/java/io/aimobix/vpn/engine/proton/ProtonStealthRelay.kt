@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.proton
 
 import android.content.Context
 import android.net.ConnectivityManager
@@ -124,8 +124,9 @@ class ProtonStealthRelay(
 
     private inner class UdpPath(
         lane: Lane,
+        setupMs: Long,
         private val socket: DatagramSocket,
-    ) : Path(lane) {
+    ) : Path(lane, setupMs) {
         override fun offer(packet: ByteArray): Boolean {
             if (dropped || closed.get()) return false
             return runCatching {
@@ -167,6 +168,17 @@ class ProtonStealthRelay(
     private val dialingSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
     private val recentUp = ArrayDeque<Pair<Long, ByteArray>>()
     private val activeRacers = ArrayList<Path>()
+    private val leftOut = HashSet<Path>()
+    private val avoidUntil = HashMap<String, Long>()
+
+    @Volatile private var raceFirstSendMs = 0L
+    @Volatile private var raceAnswered = false
+    @Volatile private var raceAnsweredAtMs = 0L
+    @Volatile private var raceNarrowing = false
+    @Volatile private var stepSinceMs = 0L
+    @Volatile private var stepGotHandshake = false
+    @Volatile private var lastRaceAtMs = 0L
+    @Volatile private var everWon = false
 
     @Volatile private var wgPeer: SocketAddress? = null
     @Volatile private var winner: Path? = null
@@ -201,14 +213,18 @@ class ProtonStealthRelay(
         if (base.isEmpty()) return base
 
         // Promote remembered winning lane on this server/network to the front (cross-process safe JSON file).
+        val now = SystemClock.elapsedRealtime()
+        val avoided = synchronized(lock) { avoidUntil.filterValues { it > now }.keys }
         val cache = readRouteCache(appCtx)
         val rememberId = cache.optString(serverRouteKey()).ifBlank { cache.optString(netRouteKey()) }
             .substringBefore('|')
-            .takeIf { it.isNotBlank() }
-        return if (rememberId != null) {
-            base.sortedBy { if (it.id == rememberId) 0 else 1 }
-        } else {
-            base
+            .takeIf { it.isNotBlank() && it !in avoided }
+        return base.sortedBy {
+            when {
+                it.id in avoided -> 2
+                rememberId != null && it.id == rememberId -> 0
+                else -> 1
+            }
         }
     }
 
@@ -230,21 +246,36 @@ class ProtonStealthRelay(
         )
         thread(name = "prt-relay-up", isDaemon = true) { pumpUp() }
         // Start dialing immediately in parallel so TLS Stealth is warm when WG sends its first packet!
-        startLaneDials()
+        startDialWave()
     }
 
-    private fun startLaneDials() {
+    private fun startDialWave() {
+        val now = SystemClock.elapsedRealtime()
+        val avoided: Set<String>
         synchronized(lock) {
-            if (dialStarted || closed.get()) return
+            if (closed.get() || winner != null) return
+            if (lastRaceAtMs > 0L && now - lastRaceAtMs < RACE_GAP_MS) return
+            lastRaceAtMs = now
+            raceFirstSendMs = 0L
+            raceAnswered = false
+            raceAnsweredAtMs = 0L
+            raceNarrowing = false
+            stepSinceMs = now
+            stepGotHandshake = false
+            leftOut.clear()
             dialStarted = true
+            avoided = avoidUntil.filterValues { it > now }.keys
         }
-        val hasStealth = enabledLanes.any { it.isStealth }
-        for (lane in enabledLanes) {
+        val wave = enabledLanes.sortedBy { if (it.id in avoided) 1 else 0 }
+        val hasStealth = wave.any { it.isStealth }
+        for (lane in wave) {
             thread(name = "prt-dial-${lane.id}", isDaemon = true) {
                 try {
                     // Delay raw UDP slightly when racing alongside TLS Stealth so an IPv4 UDP
                     // handshake-blackhole does not consume WireGuard's first Noise_IK initiation.
-                    if (!lane.isStealth && hasStealth && lane.id != enabledLanes.first().id) {
+                    if (lane.id in avoided) {
+                        Thread.sleep(AVOID_LATE_MS)
+                    } else if (!lane.isStealth && hasStealth && lane.id != wave.first().id) {
                         Thread.sleep(UDP_DELAY_MS)
                     }
                     if (closed.get() || winner != null) return@thread
@@ -262,8 +293,8 @@ class ProtonStealthRelay(
                         } else {
                             activeRacers.add(path)
                             accepted = true
-                            val now = SystemClock.elapsedRealtime()
-                            replay = recentUp.filter { now - it.first <= RECENT_MAX_AGE_MS }.map { it.second }
+                            val t = SystemClock.elapsedRealtime()
+                            replay = recentUp.filter { t - it.first <= RECENT_MAX_AGE_MS }.map { it.second }
                         }
                     }
                     if (!accepted) {
@@ -271,7 +302,11 @@ class ProtonStealthRelay(
                         return@thread
                     }
                     path.start()
-                    replay.forEach { path.offer(it) }
+                    val tReplay = SystemClock.elapsedRealtime()
+                    replay.forEach {
+                        path.markSent(it, tReplay)
+                        path.offer(it)
+                    }
                 } catch (_: InterruptedException) {
                 } catch (t: Throwable) {
                     onLog("Relay dial ${lane.id} err: ${t.javaClass.simpleName}", true)
@@ -285,11 +320,13 @@ class ProtonStealthRelay(
         val host = rawHost.trim().removePrefix("[").removeSuffix("]")
         if (host.isBlank()) return null
         return try {
+            val t0 = SystemClock.elapsedRealtime()
             val s = DatagramSocket()
             physicalNet?.bindSocket(s)
             s.connect(InetSocketAddress(host, wgPort))
+            val ms = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
             onLog("Relay ${lane.id} UDP ready (port=$wgPort)", false)
-            UdpPath(lane, s)
+            UdpPath(lane, ms, s)
         } catch (e: Throwable) {
             onLog("Relay ${lane.id} UDP fail: ${e.javaClass.simpleName}", true)
             null
@@ -300,40 +337,46 @@ class ProtonStealthRelay(
         val rawHost = if (lane.isIpv6) entryIpv6 else entryIpv4
         val host = rawHost.trim().removePrefix("[").removeSuffix("]")
         if (host.isBlank()) return null
-        var raw: Socket? = null
-        return try {
-            val t0 = SystemClock.elapsedRealtime()
-            val sock = physicalNet?.socketFactory?.createSocket() ?: Socket()
-            raw = sock
-            dialingSockets.add(sock)
-            if (closed.get()) {
-                sock.close()
-                return null
+        // Two fast attempts with distinct SNIs improve DPI evasion on filtered cellular lines.
+        repeat(2) { attempt ->
+            if (closed.get() || winner != null) return null
+            var raw: Socket? = null
+            try {
+                val t0 = SystemClock.elapsedRealtime()
+                val sock = physicalNet?.socketFactory?.createSocket() ?: Socket()
+                raw = sock
+                dialingSockets.add(sock)
+                if (closed.get()) {
+                    sock.close()
+                    return null
+                }
+                sock.tcpNoDelay = true
+                val connectMs = if (lane.isIpv6) CONNECT_V6_MS else CONNECT_V4_MS
+                sock.connect(InetSocketAddress(host, STEALTH_TLS_PORT), connectMs)
+                sock.soTimeout = TLS_HANDSHAKE_MS
+                val sni = randomServerName()
+                val ssl = TRUST_ALL_SSL.socketFactory.createSocket(sock, sni, STEALTH_TLS_PORT, true) as SSLSocket
+                ssl.sslParameters = ssl.sslParameters.apply {
+                    serverNames = listOf(SNIHostName(sni))
+                }
+                ssl.startHandshake()
+                ssl.soTimeout = 0
+                // Match Proton's official Stealth client settle delay so server does not drop initial WG frame.
+                Thread.sleep(100L)
+                val ms = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+                onLog("Relay ${lane.id} TLS up in ${ms}ms", false)
+                return TlsStealthPath(lane, ms, ssl, ssl.inputStream, ssl.outputStream)
+            } catch (e: Throwable) {
+                runCatching { raw?.close() }
+                if (attempt == 1 || closed.get()) {
+                    val msg = e.message?.replace(IP_SCRUB, "…")?.take(72).orEmpty()
+                    onLog("Relay ${lane.id} Stealth fail: ${e.javaClass.simpleName}: $msg", true)
+                }
+            } finally {
+                raw?.let { dialingSockets.remove(it) }
             }
-            sock.tcpNoDelay = true
-            val connectMs = if (lane.isIpv6) CONNECT_V6_MS else CONNECT_V4_MS
-            sock.connect(InetSocketAddress(host, STEALTH_TLS_PORT), connectMs)
-            sock.soTimeout = TLS_HANDSHAKE_MS
-            val sni = randomServerName()
-            val ssl = TRUST_ALL_SSL.socketFactory.createSocket(sock, sni, STEALTH_TLS_PORT, true) as SSLSocket
-            ssl.sslParameters = ssl.sslParameters.apply {
-                serverNames = listOf(SNIHostName(sni))
-            }
-            ssl.startHandshake()
-            ssl.soTimeout = 0
-            // Match Proton's official Stealth client settle delay so server does not drop initial WG frame.
-            Thread.sleep(100L)
-            val ms = SystemClock.elapsedRealtime() - t0
-            onLog("Relay ${lane.id} TLS up in ${ms}ms", false)
-            TlsStealthPath(lane, ssl, ssl.inputStream, ssl.outputStream)
-        } catch (e: Throwable) {
-            runCatching { raw?.close() }
-            val msg = e.message?.replace(IP_SCRUB, "…")?.take(72).orEmpty()
-            onLog("Relay ${lane.id} Stealth fail: ${e.javaClass.simpleName}: $msg", true)
-            null
-        } finally {
-            raw?.let { dialingSockets.remove(it) }
         }
+        return null
     }
 
     private fun pumpUp() {
@@ -350,19 +393,75 @@ class ProtonStealthRelay(
             val len = p.length
             if (len <= 0 || len > MAX_FRAME) continue
             val pkt = buf.copyOfRange(p.offset, p.offset + len)
+            val now = SystemClock.elapsedRealtime()
             totalUpPackets++
+            val isInit = pkt[0] == 1.toByte()
+
+            // Active stall & handshake-silence watchdog on the winning lane: auto-re-race on DPI freeze!
+            winner?.let { w ->
+                when {
+                    isInit && w.isSilentSinceHandshake(now) -> dropPath(w, "silent-after-handshake", stalled = true)
+                    w.isStalled(now) -> dropPath(w, "data-stall", stalled = true)
+                }
+            }
+
+            var needReRace = false
             val targets: List<Path> = synchronized(lock) {
                 if (closed.get()) return@synchronized emptyList()
                 winner?.let { return@synchronized listOf(it) }
-                val now = SystemClock.elapsedRealtime()
                 recentUp.addLast(now to pkt)
                 while (recentUp.size > RECENT_MAX || (recentUp.isNotEmpty() && now - recentUp.first().first > RECENT_MAX_AGE_MS)) {
                     recentUp.removeFirst()
                 }
-                activeRacers.toList()
+                if (activeRacers.isEmpty()) {
+                    needReRace = true
+                    return@synchronized emptyList()
+                }
+                if (raceFirstSendMs == 0L) raceFirstSendMs = now
+                // Active race narrowing (ported from mlmvpn ProtonStealth):
+                // drop the quickest lane when it carries no real data back (one-way filter blackhole)
+                // so slower TLS/IPv6 Stealth lanes receive the next initiation & answer!
+                if (!raceNarrowing) {
+                    if (activeRacers.size >= 2 && now - raceFirstSendMs >= STUCK_MS) {
+                        raceNarrowing = true
+                        leaveOutQuickestLocked(now)
+                    }
+                } else {
+                    val advance = if (raceAnswered || everWon) {
+                        now - maxOf(stepSinceMs, raceAnsweredAtMs) >= TURN_MS
+                    } else {
+                        isInit && stepGotHandshake
+                    }
+                    if (advance) leaveOutQuickestLocked(now)
+                }
+                if (isInit) stepGotHandshake = true
+                activeRacers.filter { it !in leftOut }
             }
-            targets.forEach { it.offer(pkt) }
+            if (needReRace) {
+                startDialWave()
+                continue
+            }
+            targets.forEach {
+                it.markSent(pkt, now)
+                it.offer(pkt)
+            }
         }
+    }
+
+    /** Under [lock]. Drops the quickest remaining lane(s) from the current race wave. */
+    private fun leaveOutQuickestLocked(now: Long) {
+        val inRace = activeRacers.filter { it !in leftOut }
+        val quickest = inRace.minOfOrNull { it.setupMs } ?: return
+        val out = inRace.filter { it.setupMs == quickest }
+        if (out.isEmpty() || out.size == inRace.size) {
+            leftOut.clear()
+        } else {
+            leftOut.addAll(out)
+        }
+        stepSinceMs = now
+        stepGotHandshake = false
+        val remaining = activeRacers.filter { it !in leftOut }.joinToString(",") { it.lane.id }
+        onLog("Relay narrowing stuck race -> trying [$remaining]", false)
     }
 
     private fun pumpTlsDown(path: Path, stream: InputStream) {
@@ -403,9 +502,17 @@ class ProtonStealthRelay(
 
     private fun deliverDown(path: Path, packet: ByteArray) {
         if (closed.get() || path.dropped) return
+        val now = SystemClock.elapsedRealtime()
+        path.markReceived(packet, now)
         totalDownPackets++
         path.bytesDown += packet.size.toLong()
         if (packet.isNotEmpty() && packet[0] == 2.toByte()) {
+            synchronized(lock) {
+                if (!raceAnswered) {
+                    raceAnswered = true
+                    raceAnsweredAtMs = now
+                }
+            }
             if (!handshakeSeen) {
                 handshakeSeen = true
                 onLog("Relay ${path.lane.id}: WG handshake reply!", false)
@@ -429,11 +536,13 @@ class ProtonStealthRelay(
         synchronized(lock) {
             if (winner != null || closed.get()) return
             winner = path
+            everWon = true
             dataSeen = true
             winningLaneId = path.lane.id
             losers = activeRacers.filter { it !== path }
             activeRacers.clear()
             activeRacers.add(path)
+            leftOut.clear()
         }
         losers.forEach { it.dropped = true; it.close() }
         val stamp = "${path.lane.id}|${System.currentTimeMillis()}"
@@ -441,7 +550,7 @@ class ProtonStealthRelay(
         onLog("Relay WINNER -> ${path.lane.id} (real data rx=${path.bytesDown}B)", false)
     }
 
-    private fun dropPath(path: Path, reason: String) {
+    private fun dropPath(path: Path, reason: String, stalled: Boolean = false) {
         if (path.dropped) return
         path.dropped = true
         val wasWinner: Boolean
@@ -449,10 +558,17 @@ class ProtonStealthRelay(
             wasWinner = (winner === path)
             if (wasWinner) winner = null
             activeRacers.remove(path)
+            leftOut.remove(path)
+            if (stalled) {
+                avoidUntil[path.lane.id] = SystemClock.elapsedRealtime() + AVOID_TTL_MS
+            }
         }
         path.close()
         if (!closed.get()) {
             onLog("Relay ${path.lane.id} dropped ($reason)", wasWinner)
+            if (wasWinner && stalled) {
+                startDialWave()
+            }
         }
     }
 
@@ -462,6 +578,7 @@ class ProtonStealthRelay(
         synchronized(lock) {
             toClose = activeRacers.toList()
             activeRacers.clear()
+            leftOut.clear()
             winner = null
             recentUp.clear()
         }
@@ -490,6 +607,13 @@ class ProtonStealthRelay(
         private const val CONNECT_V4_MS = 3_000
         private const val TLS_HANDSHAKE_MS = 3_500
         private const val UDP_DELAY_MS = 550L
+        private const val AVOID_LATE_MS = 1_600L
+        private const val AVOID_TTL_MS = 90_000L
+        private const val RACE_GAP_MS = 1_500L
+        private const val STUCK_MS = 2_800L
+        private const val TURN_MS = 3_200L
+        private const val STALE_MS = 8_000L
+        private const val STALL_MS = 9_000L
 
         private val IP_SCRUB = Regex("/?\\[?[0-9a-fA-F]*[:.][0-9a-fA-F:.]{5,}\\]?(\\s*\\(port \\d+\\))?")
         private val RNG = SecureRandom()

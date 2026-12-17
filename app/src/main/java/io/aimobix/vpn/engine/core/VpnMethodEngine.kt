@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.core
 
 import android.content.Context
 import io.aimobix.vpn.model.GlobalVpnPolicy
@@ -7,12 +7,12 @@ import io.aimobix.vpn.model.VpnMethodDescriptor
 
 /**
  * Pluggable contract for every VPN connection method registered in Aimobix.
- * Adding a future method (e.g. Xray, WireGuard, Hysteria, Psiphon) only requires
- * implementing this interface and registering it in [MethodRegistry].
+ * Core code depends ONLY on this contract and NEVER imports method-specific packages.
  * Global DNS, AdBlock, Split Tunnel app routing, and Auto MTU flow uniformly via [GlobalVpnPolicy].
  */
 interface VpnMethodEngine {
     val descriptor: VpnMethodDescriptor
+    val capabilities: MethodCapabilities
     val isCoreBundled: Boolean
 
     val supportsServerConfigs: Boolean get() = descriptor.supportsConfigs
@@ -35,8 +35,12 @@ interface VpnMethodEngine {
     suspend fun testServerConfigs(protocolFilter: String = "all") {}
     suspend fun testSingleServerConfig(tag: String) {}
     suspend fun selectServerConfig(tag: String) {}
-    fun selectedServerTag(): String = LanternServers.AUTO_TAG
+    fun selectedServerTag(): String = AUTO_SERVER_TAG
 
     fun isRunning(): Boolean
     fun currentLocation(): String
+
+    companion object {
+        const val AUTO_SERVER_TAG = "auto"
+    }
 }

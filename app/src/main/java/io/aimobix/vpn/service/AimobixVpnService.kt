@@ -17,14 +17,14 @@ import io.aimobix.vpn.MainActivity
 import io.aimobix.vpn.R
 import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.PreferencesStore
-import io.aimobix.vpn.engine.DnsFailoverManager
-import io.aimobix.vpn.engine.EngineStartGate
-import io.aimobix.vpn.engine.GlobalDnsResolver
-import io.aimobix.vpn.engine.LanternEngine
+import io.aimobix.vpn.engine.core.DnsFailoverManager
+import io.aimobix.vpn.engine.core.EngineStartGate
+import io.aimobix.vpn.engine.core.GlobalDnsResolver
+import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.MethodRegistry
-import io.aimobix.vpn.engine.ProtonEngine
-import io.aimobix.vpn.engine.ProtonStore
-import io.aimobix.vpn.engine.SpeedConfigProfile
+import io.aimobix.vpn.engine.proton.ProtonEngine
+import io.aimobix.vpn.engine.proton.ProtonStore
+import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.LogCategory
@@ -104,7 +104,7 @@ class AimobixVpnService : VpnService() {
                 userDisconnected = true
                 activeTestJob?.cancel()
                 activeTestJob = null
-                io.aimobix.vpn.engine.ProtonApiClient.cancelInFlightCalls()
+                io.aimobix.vpn.engine.proton.ProtonApiClient.cancelInFlightCalls()
                 serviceScope.launch { stopTunnel(stopServiceAfter = true) }
             }
             ACTION_REFRESH_CONFIG -> {

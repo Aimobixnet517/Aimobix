@@ -1,4 +1,4 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.lantern
 
 import android.net.ConnectivityManager
 import android.net.DnsResolver
@@ -53,6 +53,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
+import io.aimobix.vpn.engine.core.DnsConfigHelper
+import io.aimobix.vpn.engine.core.GlobalDnsResolver
+import io.aimobix.vpn.engine.core.SpeedConfigProfile
 
 /**
  * Clean Aimobix implementation of Lantern's `utils.PlatformInterface` bound directly to

@@ -73,8 +73,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
-import io.aimobix.vpn.engine.LanternServers
-import io.aimobix.vpn.engine.ProtonProtocol
+import io.aimobix.vpn.engine.lantern.LanternServers
+import io.aimobix.vpn.engine.proton.ProtonProtocol
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.ServerLocationGroup
 import io.aimobix.vpn.model.ServerProbeStatus

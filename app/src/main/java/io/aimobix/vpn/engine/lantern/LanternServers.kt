@@ -1,5 +1,7 @@
-package io.aimobix.vpn.engine
+package io.aimobix.vpn.engine.lantern
 
+import io.aimobix.vpn.engine.core.MethodCapabilities
+import io.aimobix.vpn.engine.core.VpnMethodEngine
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.ServerLocationGroup
 import java.util.Locale
@@ -15,7 +17,7 @@ import java.util.Locale
  */
 object LanternServers {
 
-    const val AUTO_TAG = "auto"
+    const val AUTO_TAG = VpnMethodEngine.AUTO_SERVER_TAG
 
     /** Converts a 2-letter ISO country code (e.g. "DE", "NL", "US") to a flag emoji. */
     fun countryFlag(countryCode: String?): String {

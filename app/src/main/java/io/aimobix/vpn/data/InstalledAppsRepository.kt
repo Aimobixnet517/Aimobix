@@ -8,7 +8,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
-import io.aimobix.vpn.engine.IranianAppsDetector
+import io.aimobix.vpn.engine.core.IranianAppsDetector
 import io.aimobix.vpn.model.InstalledAppInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

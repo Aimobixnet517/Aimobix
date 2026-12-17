@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.AimobixApp
@@ -72,8 +73,9 @@ import io.aimobix.vpn.BuildConfig
 import io.aimobix.vpn.R
 import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.InstalledAppsRepository
-import io.aimobix.vpn.engine.DnsConfigHelper
-import io.aimobix.vpn.engine.GlobalDnsResolver
+import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.core.DnsConfigHelper
+import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.AppRoutingMode
 import io.aimobix.vpn.model.AppSettings
@@ -126,7 +128,7 @@ fun SettingsScreen(
     copy: AimobixCopy,
     onToggleAutoRefreshIp: (Boolean) -> Unit,
     onChangeLanguage: (AppLanguage) -> Unit,
-    onSelectThemePreset: (AimobixThemePalette) -> Unit,
+    onConfirmThemePreset: (AimobixThemePalette) -> Unit,
     onOpenCustomThemePicker: () -> Unit,
     onChangeAppRoutingMode: (AppRoutingMode) -> Unit,
     onUpdateExcludedPackages: (Set<String>) -> Unit,
@@ -140,11 +142,16 @@ fun SettingsScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
+    val activeEngine = remember(settings.selectedMethodId) { MethodRegistry.engineFor(settings.selectedMethodId) }
+    val caps = activeEngine.capabilities
+    val activeMethodLabel = if (settings.language == AppLanguage.FA) activeEngine.descriptor.nameFa else activeEngine.descriptor.nameEn
+
     val adStatus by AdBlockRepository.status.collectAsState()
     val vpnState by VpnStateBus.state.collectAsState()
     val logEntries by AppLog.entries.collectAsState()
 
     var lastCrash by remember { mutableStateOf(AimobixApp.readLastCrash(context)) }
+    var stagedThemePalette by remember { mutableStateOf<AimobixThemePalette?>(null) }
     var selectedLogCategory by remember { mutableStateOf<LogCategory?>(null) }
     var errorsOnly by remember { mutableStateOf(false) }
     var lanternLogTail by remember { mutableStateOf("") }
@@ -238,18 +245,34 @@ fun SettingsScreen(
                     ),
                 ),
             )
-            Text(
-                text = "v${BuildConfig.VERSION_NAME}",
-                fontSize = 11.5.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                color = AimobixColors.AmberGold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(AimobixColors.AmberGold.copy(alpha = 0.14f))
-                    .border(0.7.dp, AimobixColors.AmberGold.copy(alpha = 0.36f), RoundedCornerShape(percent = 50))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = activeMethodLabel,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AimobixColors.ConnectedGreen,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(AimobixColors.ConnectedGreen.copy(alpha = 0.14f))
+                        .border(0.7.dp, AimobixColors.ConnectedGreen.copy(alpha = 0.36f), RoundedCornerShape(percent = 50))
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+                Text(
+                    text = "Aimobix ${BuildConfig.VERSION_NAME}",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = AimobixColors.AmberGold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(AimobixColors.AmberGold.copy(alpha = 0.14f))
+                        .border(0.7.dp, AimobixColors.AmberGold.copy(alpha = 0.36f), RoundedCornerShape(percent = 50))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
         }
 
         // 0. Theme & Launcher Icon (Collapsed by default)
@@ -269,7 +292,12 @@ fun SettingsScreen(
                 activeThemeId = settings.themeId,
                 customPalette = customThemePreview,
                 language = settings.language,
-                onSelectPreset = onSelectThemePreset,
+                stagedPalette = stagedThemePalette,
+                onStagePreset = { palette -> stagedThemePalette = palette },
+                onConfirmStagedPreset = { palette ->
+                    stagedThemePalette = null
+                    onConfirmThemePreset(palette)
+                },
                 onOpenCustomPicker = onOpenCustomThemePicker,
             )
         }
@@ -467,73 +495,105 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Global Block ads & spam filter (Collapsed by default; Update applies live!)
+        // 3. Global Block ads & spam filter (locked transparently when active method does not run Aimobix's rule-set!)
+        val adBlockSupported = caps.supportsCustomAdBlockList
         AccordionSettingsCard(
             title = copy.adBlockSectionTitle,
-            summary = if (settings.blockAds) {
-                String.format(Locale.US, "%,d", adStatus.totalDomains)
-            } else {
-                if (settings.language == AppLanguage.FA) "خاموش" else "Off"
+            summary = when {
+                !adBlockSupported && caps.hasBuiltInAdFilter ->
+                    if (settings.language == AppLanguage.FA) "قفل · NetShield" else "Locked · NetShield"
+                !adBlockSupported ->
+                    if (settings.language == AppLanguage.FA) "غیرفعال" else "Unsupported"
+                settings.blockAds -> String.format(Locale.US, "%,d", adStatus.totalDomains)
+                else -> if (settings.language == AppLanguage.FA) "خاموش" else "Off"
             },
             expanded = secAdBlock,
             onToggle = { secAdBlock = !secAdBlock },
         ) {
-            ToggleRow(
-                badge = { RoutingGlassBadge(size = 36.dp) },
-                title = copy.adBlockToggle,
-                subtitle = copy.adBlockDesc,
-                checked = settings.blockAds,
-                onCheckedChange = onToggleBlockAds,
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black.copy(alpha = 0.34f))
-                    .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            if (!adBlockSupported) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AimobixColors.AmberGold.copy(alpha = 0.14f))
+                        .border(0.8.dp, AimobixColors.AmberGold.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = "${String.format(Locale.US, "%,d", adStatus.totalDomains)} ${copy.adBlockDomainsLabel}",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        color = if (settings.blockAds) AimobixColors.ConnectedGreen else AimobixColors.TextPrimary,
+                        text = if (settings.language == AppLanguage.FA) {
+                            "🔒 لیست فیلتر تبلیغات Aimobix در متود $activeMethodLabel اجرا نمی‌شود. برای مسدودسازی تبلیغات، گزینه NetShield را در تنظیمات همین متود فعال کنید."
+                        } else {
+                            "🔒 Aimobix's domain AdBlock list is not supported on $activeMethodLabel. Enable NetShield inside $activeMethodLabel settings instead."
+                        },
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                        color = AimobixColors.AmberGold,
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "${copy.adBlockLastSyncLabel}: $lastSyncFormatted (${adStatus.activeSources}/${adStatus.totalSources})",
-                        fontSize = 10.sp,
-                        color = AimobixColors.TextSecondary,
-                    )
-                    if (adBlockLiveNotice) {
-                        Text(
-                            text = copy.adBlockUpdatedLive,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AimobixColors.ConnectedGreen,
-                        )
-                    } else if (!adStatus.lastError.isNullOrBlank()) {
-                        Text(
-                            text = adStatus.lastError.orEmpty(),
-                            fontSize = 9.5.sp,
-                            color = AimobixColors.AmberGold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
-                SmallGlassChip(
-                    text = if (adStatus.isUpdating) copy.updatingLabel else copy.updateLabel,
-                    accent = AimobixColors.AmberGold,
-                    onClick = { if (!adStatus.isUpdating) onManualUpdateAdBlock() },
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            Column(modifier = Modifier.alpha(if (adBlockSupported) 1f else 0.45f)) {
+                ToggleRow(
+                    badge = { RoutingGlassBadge(size = 36.dp) },
+                    title = copy.adBlockToggle,
+                    subtitle = copy.adBlockDesc,
+                    checked = adBlockSupported && settings.blockAds,
+                    enabled = adBlockSupported,
+                    onCheckedChange = { if (adBlockSupported) onToggleBlockAds(it) },
                 )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.34f))
+                        .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "${String.format(Locale.US, "%,d", adStatus.totalDomains)} ${copy.adBlockDomainsLabel}",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (adBlockSupported && settings.blockAds) AimobixColors.ConnectedGreen else AimobixColors.TextPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${copy.adBlockLastSyncLabel}: $lastSyncFormatted (${adStatus.activeSources}/${adStatus.totalSources})",
+                            fontSize = 10.sp,
+                            color = AimobixColors.TextSecondary,
+                        )
+                        if (adBlockLiveNotice && adBlockSupported) {
+                            Text(
+                                text = copy.adBlockUpdatedLive,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.ConnectedGreen,
+                            )
+                        } else if (!adStatus.lastError.isNullOrBlank()) {
+                            Text(
+                                text = adStatus.lastError.orEmpty(),
+                                fontSize = 9.5.sp,
+                                color = AimobixColors.AmberGold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    SmallGlassChip(
+                        text = if (adStatus.isUpdating) copy.updatingLabel else copy.updateLabel,
+                        accent = AimobixColors.AmberGold,
+                        enabled = adBlockSupported && !adStatus.isUpdating,
+                        onClick = { if (adBlockSupported && !adStatus.isUpdating) onManualUpdateAdBlock() },
+                    )
+                }
             }
         }
 
@@ -573,12 +633,19 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 DnsMode.entries.forEach { mode ->
+                    val modeSupported = when (mode) {
+                        DnsMode.DOT, DnsMode.DOH -> caps.supportsEncryptedDns
+                        DnsMode.IPV6 -> caps.supportsIpv6Dns
+                        else -> true
+                    }
                     val selected = settings.dnsConfig.mode == mode
                     FilterChipPill(
-                        label = mode.name,
+                        label = if (modeSupported) mode.name else "🔒 ${mode.name}",
                         selected = selected,
                         accent = AimobixColors.AmberMid,
+                        enabled = modeSupported,
                         onClick = {
+                            if (!modeSupported) return@FilterChipPill
                             customError = null
                             val nextPreset = if (mode == DnsMode.AUTO) {
                                 DnsConfigHelper.AUTO_ID
@@ -589,6 +656,23 @@ fun SettingsScreen(
                         },
                     )
                 }
+            }
+
+            if (!caps.supportsEncryptedDns) {
+                Spacer(modifier = Modifier.height(8.dp))
+                val usingLocked = settings.dnsConfig.mode == DnsMode.DOT || settings.dnsConfig.mode == DnsMode.DOH
+                Text(
+                    text = if (settings.language == AppLanguage.FA) {
+                        if (usingLocked) "🔒 متود $activeMethodLabel از DoT/DoH پشتیبانی نمی‌کند و موقتاً از DNS پیش‌فرض (Auto) استفاده می‌کند."
+                        else "🔒 DoT و DoH در متود $activeMethodLabel قفل هستند (WireGuard فقط IPv4/IPv6 می‌پذیرد)."
+                    } else {
+                        if (usingLocked) "🔒 $activeMethodLabel does not support DoT/DoH — using Auto resolver while active."
+                        else "🔒 DoT/DoH are locked for $activeMethodLabel (WireGuard accepts numeric IPv4/IPv6 only)."
+                    },
+                    fontSize = 10.sp,
+                    color = AimobixColors.AmberGold,
+                    lineHeight = 14.sp,
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1317,22 +1401,37 @@ private fun FilterChipPill(
     label: String,
     selected: Boolean,
     accent: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Text(
         text = label,
         fontSize = 10.5.sp,
         fontWeight = FontWeight.SemiBold,
-        color = if (selected) Color.Black else AimobixColors.TextSecondary,
+        color = when {
+            !enabled -> AimobixColors.TextSecondary.copy(alpha = 0.42f)
+            selected -> Color.Black
+            else -> AimobixColors.TextSecondary
+        },
         modifier = Modifier
             .clip(RoundedCornerShape(percent = 50))
-            .background(if (selected) accent else Color.White.copy(alpha = 0.08f))
+            .background(
+                when {
+                    !enabled -> Color.White.copy(alpha = 0.03f)
+                    selected -> accent
+                    else -> Color.White.copy(alpha = 0.08f)
+                }
+            )
             .border(
                 width = 0.7.dp,
-                color = if (selected) accent else Color.White.copy(alpha = 0.18f),
+                color = when {
+                    !enabled -> Color.White.copy(alpha = 0.09f)
+                    selected -> accent
+                    else -> Color.White.copy(alpha = 0.18f)
+                },
                 shape = RoundedCornerShape(percent = 50),
             )
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp),
     )
 }
@@ -1341,18 +1440,19 @@ private fun FilterChipPill(
 private fun SmallGlassChip(
     text: String,
     accent: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Text(
         text = text,
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
-        color = accent,
+        color = if (enabled) accent else AimobixColors.TextSecondary.copy(alpha = 0.45f),
         modifier = Modifier
             .clip(RoundedCornerShape(percent = 50))
-            .background(accent.copy(alpha = 0.16f))
-            .border(0.8.dp, accent.copy(alpha = 0.38f), RoundedCornerShape(percent = 50))
-            .clickable(onClick = onClick)
+            .background(if (enabled) accent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f))
+            .border(0.8.dp, if (enabled) accent.copy(alpha = 0.38f) else Color.White.copy(alpha = 0.10f), RoundedCornerShape(percent = 50))
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     )
 }
@@ -1363,6 +1463,7 @@ private fun ToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -1392,7 +1493,7 @@ private fun ToggleRow(
                 )
             }
         }
-        GlassToggleSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        GlassToggleSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 

@@ -222,7 +222,7 @@ object AdBlockRepository {
     /** Absolute path to a sing-box v3 rule-set JSON for future VPN methods (Xray/sing-box). */
     fun ruleSetPath(): String? = ruleSetFile?.takeIf { it.exists() }?.absolutePath
 
-    /** Reads the compact sing-box v3 AdBlock rule-set JSON bytes served by [io.aimobix.vpn.engine.AdBlockRuleServer]. */
+    /** Reads the compact sing-box v3 AdBlock rule-set JSON bytes served by [io.aimobix.vpn.engine.core.AdBlockRuleServer]. */
     fun readRuleSetBytes(): ByteArray {
         val rs = ruleSetFile
         if (rs != null && (!rs.exists() || rs.length() < 32L)) {

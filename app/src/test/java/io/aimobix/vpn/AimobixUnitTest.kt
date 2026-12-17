@@ -1,18 +1,18 @@
 package io.aimobix.vpn
 
 import io.aimobix.vpn.data.AdBlockRepository
-import io.aimobix.vpn.engine.AdBlockRuleServer
-import io.aimobix.vpn.engine.DnsConfigHelper
-import io.aimobix.vpn.engine.EngineStartGate
-import io.aimobix.vpn.engine.IranBypassProfile
-import io.aimobix.vpn.engine.IranianAppsDetector
-import io.aimobix.vpn.engine.LanternEngine
-import io.aimobix.vpn.engine.LanternServers
+import io.aimobix.vpn.engine.core.AdBlockRuleServer
+import io.aimobix.vpn.engine.core.DnsConfigHelper
+import io.aimobix.vpn.engine.core.EngineStartGate
+import io.aimobix.vpn.engine.core.IranBypassProfile
+import io.aimobix.vpn.engine.core.IranianAppsDetector
+import io.aimobix.vpn.engine.lantern.LanternEngine
+import io.aimobix.vpn.engine.lantern.LanternServers
 import io.aimobix.vpn.engine.MethodRegistry
-import io.aimobix.vpn.engine.ProtonConfigBuilder
-import io.aimobix.vpn.engine.ProtonEngine
-import io.aimobix.vpn.engine.ProtonSession
-import io.aimobix.vpn.engine.SpeedConfigProfile
+import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
+import io.aimobix.vpn.engine.proton.ProtonEngine
+import io.aimobix.vpn.engine.proton.ProtonSession
+import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.DnsConfig
@@ -29,6 +29,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -394,9 +396,9 @@ class AimobixUnitTest {
         // Multi-protocol expansion: WireGuard + OpenVPN UDP + OpenVPN TCP per logical server!
         val expanded = ProtonConfigBuilder.expandAllProtocols(filtered)
         assertEquals(3, expanded.size)
-        assertEquals(io.aimobix.vpn.engine.ProtonProtocol.WIREGUARD, expanded[0].protocol)
-        assertEquals(io.aimobix.vpn.engine.ProtonProtocol.OPENVPN_UDP, expanded[1].protocol)
-        assertEquals(io.aimobix.vpn.engine.ProtonProtocol.OPENVPN_TCP, expanded[2].protocol)
+        assertEquals(io.aimobix.vpn.engine.proton.ProtonProtocol.WIREGUARD, expanded[0].protocol)
+        assertEquals(io.aimobix.vpn.engine.proton.ProtonProtocol.OPENVPN_UDP, expanded[1].protocol)
+        assertEquals(io.aimobix.vpn.engine.proton.ProtonProtocol.OPENVPN_TCP, expanded[2].protocol)
         val wgItem = expanded[0].toConfigItem("", false)
         val udpItem = expanded[1].toConfigItem("", false)
         val tcpItem = expanded[2].toConfigItem("", false)
@@ -442,7 +444,7 @@ class AimobixUnitTest {
             Endpoint = 185.159.156.5:51820
         """.trimIndent()
         val parsedWg = ProtonConfigBuilder.parseCustomConfig("de-fra.conf", wgSample)!!
-        assertEquals(io.aimobix.vpn.engine.ProtonProtocol.WIREGUARD, parsedWg.protocol)
+        assertEquals(io.aimobix.vpn.engine.proton.ProtonProtocol.WIREGUARD, parsedWg.protocol)
         assertEquals("185.159.156.5", parsedWg.entryIp)
 
         val ovpnTcpSample = """
@@ -456,7 +458,7 @@ class AimobixUnitTest {
             </ca>
         """.trimIndent()
         val parsedTcp = ProtonConfigBuilder.parseCustomConfig("ch-zurich-tcp.ovpn", ovpnTcpSample)!!
-        assertEquals(io.aimobix.vpn.engine.ProtonProtocol.OPENVPN_TCP, parsedTcp.protocol)
+        assertEquals(io.aimobix.vpn.engine.proton.ProtonProtocol.OPENVPN_TCP, parsedTcp.protocol)
         assertEquals("185.159.158.9", parsedTcp.entryIp)
         assertEquals(listOf(443), parsedTcp.ports)
     }
@@ -522,7 +524,7 @@ class AimobixUnitTest {
         assertEquals("v6ReadyKey=", parsed[0].publicKey)
         assertTrue(parsed[0].toConfigItem("", false).protocolBadge.contains("IPv6"))
 
-        val session = io.aimobix.vpn.engine.ProtonSession(
+        val session = io.aimobix.vpn.engine.proton.ProtonSession(
             clientPrivateKey = "priv=",
             clientAddress = "10.2.0.2/32",
         )
@@ -547,5 +549,75 @@ class AimobixUnitTest {
         assertTrue(wg.contains("10.2.0.1/32"))
         assertFalse(wg.contains("0.0.0.0/0"))
         assertFalse(wg.contains("PersistentKeepalive"))
+    }
+
+    @Test
+    fun protonVpnInfoParserIsStrictlyScopedAndSafe() {
+        // Must ignore unrelated Name/Password fields outside "VPN" or inside nested objects.
+        val tricky = """
+            {
+              "Code": 1000,
+              "Name": "WRONG_OUTER_NAME",
+              "User": { "Name": "user@example.com", "Password": "WRONG_USER_PASS" },
+              "VPN": {
+                "Nested": { "Name": "WRONG_NESTED_NAME", "Password": "WRONG_NESTED_PASS" },
+                "PlanName": "free",
+                "MaxTier": 2,
+                "Name": "ab12CD34ef",
+                "Password": "p@ss\\\"word\\\\123"
+              },
+              "Other": { "Name": "WRONG_AFTER_NAME" }
+            }
+        """.trimIndent()
+        val parsed = ProtonConfigBuilder.parseVpnInfoJson(tricky)
+        assertNotNull(parsed)
+        assertEquals("ab12CD34ef", parsed!!.first)
+        assertEquals("p@ss\\\"word\\\\123", parsed.second)
+        assertEquals(2, parsed.third)
+
+        // When VPN object lacks Name/Password, NEVER fall back to outer/email fields!
+        val missingCreds = """
+            {
+              "Code": 1000,
+              "Name": "WRONG_OUTER",
+              "VPN": { "PlanName": "free", "MaxTier": 0 },
+              "After": { "Name": "WRONG_AFTER", "Password": "WRONG" }
+            }
+        """.trimIndent()
+        assertNull(ProtonConfigBuilder.parseVpnInfoJson(missingCreds))
+
+        // Reject email-like values inside VPN.Name.
+        val emailInName = """{"VPN":{"Name":"alice@proton.me","Password":"secret","MaxTier":0}}"""
+        val emailParsed = ProtonConfigBuilder.parseVpnInfoJson(emailInName)
+        assertNotNull(emailParsed)
+        assertEquals("", emailParsed!!.first)
+        assertEquals("secret", emailParsed.second)
+    }
+
+    @Test
+    fun methodCapabilitiesEnforceRealEngineLimitations() {
+        val lantern = MethodRegistry.engineFor(LanternEngine.ID).capabilities
+        assertTrue(lantern.supportsCustomAdBlockList)
+        assertTrue(lantern.supportsEncryptedDns)
+        assertTrue(lantern.supportsSplitTunnel)
+
+        val proton = MethodRegistry.engineFor(ProtonEngine.ID).capabilities
+        assertFalse(proton.supportsCustomAdBlockList)
+        assertFalse(proton.supportsEncryptedDns)
+        assertTrue(proton.hasBuiltInAdFilter)
+        assertTrue(proton.supportsSplitTunnel)
+
+        // Proton WireGuard resolver must NOT pretend DoH/DoT URLs work — falls back to 10.2.0.1.
+        val dohPolicy = GlobalVpnPolicy(
+            dnsConfig = DnsConfig(mode = DnsMode.DOH, presetId = "cloudflare_doh")
+        )
+        assertEquals(listOf("10.2.0.1"), ProtonConfigBuilder.resolveDnsList(dohPolicy))
+
+        // Numeric IPv4 DNS IS genuinely honored by Proton WireGuard.
+        val ipv4Policy = GlobalVpnPolicy(
+            dnsConfig = DnsConfig(mode = DnsMode.IPV4, presetId = "quad9_v4")
+        )
+        val ipv4Dns = ProtonConfigBuilder.resolveDnsList(ipv4Policy)
+        assertTrue(ipv4Dns.isNotEmpty() && ipv4Dns.all { !it.startsWith("https://") && !it.startsWith("tls://") })
     }
 }

@@ -61,14 +61,14 @@ import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.EngineUpdateRepository
 import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
-import io.aimobix.vpn.engine.GlobalDnsResolver
+import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
-import io.aimobix.vpn.engine.ProtonApiClient
-import io.aimobix.vpn.engine.ProtonConfigBuilder
-import io.aimobix.vpn.engine.ProtonEngine
-import io.aimobix.vpn.engine.ProtonProtocol
-import io.aimobix.vpn.engine.ProtonReachabilityChecker
-import io.aimobix.vpn.engine.ProtonStore
+import io.aimobix.vpn.engine.proton.ProtonApiClient
+import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
+import io.aimobix.vpn.engine.proton.ProtonEngine
+import io.aimobix.vpn.engine.proton.ProtonProtocol
+import io.aimobix.vpn.engine.proton.ProtonReachabilityChecker
+import io.aimobix.vpn.engine.proton.ProtonStore
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.AppScreen
 import io.aimobix.vpn.model.ConnectionPhase
@@ -80,7 +80,6 @@ import io.aimobix.vpn.service.ConnectTrace
 import android.app.Activity
 import io.aimobix.vpn.ui.components.CustomThemePickerOverlay
 import io.aimobix.vpn.ui.components.ProtonAccountOverlay
-import io.aimobix.vpn.ui.components.ThemeRestartConfirmOverlay
 import io.aimobix.vpn.ui.theme.AimobixThemePalette
 import io.aimobix.vpn.ui.theme.AimobixThemePalettes
 import io.aimobix.vpn.ui.theme.AppIconSwitcher
@@ -144,12 +143,39 @@ fun AimobixRoot(
     var protonAuthOpen by remember { mutableStateOf(false) }
     var protonAccountOpen by remember { mutableStateOf(false) }
     var customThemeOpen by remember { mutableStateOf(false) }
-    var pendingThemePalette by remember { mutableStateOf<AimobixThemePalette?>(null) }
-    var pendingCustomMono by remember { mutableStateOf(false) }
-    var pendingCustomPrimaryArgb by remember { mutableStateOf(0) }
-    var pendingCustomSecondaryArgb by remember { mutableStateOf(0) }
     var protonInitialUrl by remember { mutableStateOf("https://account.protonvpn.com/login") }
     var youtubeChooserOpen by remember { mutableStateOf(false) }
+
+    // Immediately closes the app UI, synchronously persists the confirmed theme,
+    // finishes applying the matching launcher icon, then exits cleanly for reopen.
+    fun applyThemeAndCloseNow(
+        chosen: AimobixThemePalette,
+        customMono: Boolean = settings.customThemeMono,
+        customPrimaryArgb: Int = settings.customThemePrimaryArgb,
+        customSecondaryArgb: Int = settings.customThemeSecondaryArgb,
+    ) {
+        val appCtx = context.applicationContext
+        if (chosen.id == "custom") {
+            preferencesStore.setThemeImmediate(
+                themeId = "custom",
+                customMono = customMono,
+                customPrimaryArgb = customPrimaryArgb,
+                customSecondaryArgb = customSecondaryArgb,
+            )
+        } else {
+            preferencesStore.setThemeImmediate(themeId = chosen.id)
+        }
+        AimobixColors.applyPalette(chosen)
+        (context as? Activity)?.let { act ->
+            runCatching { act.finishAndRemoveTask() }
+                .onFailure { runCatching { act.finishAffinity() } }
+        }
+        Thread({
+            runCatching { AppIconSwitcher.applyIconForPalette(appCtx, chosen) }
+            runCatching { Thread.sleep(350L) }
+            exitProcess(0)
+        }, "aimobix-theme-apply").start()
+    }
 
     // Guided Proton reachability / auto-connect-method flow
     var protonAccessStep by remember { mutableStateOf(ProtonAccessStep.IDLE) }
@@ -448,8 +474,8 @@ fun AimobixRoot(
                             copy = copy,
                             onToggleAutoRefreshIp = { preferencesStore.setAutoRefreshIp(it) },
                             onChangeLanguage = { preferencesStore.setLanguage(it) },
-                            onSelectThemePreset = { palette ->
-                                pendingThemePalette = palette
+                            onConfirmThemePreset = { palette ->
+                                applyThemeAndCloseNow(palette)
                             },
                             onOpenCustomThemePicker = {
                                 customThemeOpen = true
@@ -699,7 +725,7 @@ fun AimobixRoot(
                     }
                 },
                 onResetProtonRoutes = {
-                    io.aimobix.vpn.engine.ProtonStealthRelay.clearRouteCache(context)
+                    io.aimobix.vpn.engine.proton.ProtonStealthRelay.clearRouteCache(context)
                     val msg = if (settings.language == AppLanguage.FA) "کش مسیرهای Stealth / UDP پاک شد"
                     else "Cleared Stealth / UDP route cache"
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -727,6 +753,7 @@ fun AimobixRoot(
             )
 
             // Full-spectrum HSV Custom Theme Studio (Mono or Dual-Tone)
+            // Tapping Confirm closes the app immediately and finishes applying theme + icon.
             CustomThemePickerOverlay(
                 visible = customThemeOpen,
                 initialMono = settings.customThemeMono,
@@ -735,57 +762,19 @@ fun AimobixRoot(
                 language = settings.language,
                 onApply = { isMono, c1Argb, c2Argb ->
                     customThemeOpen = false
-                    pendingCustomMono = isMono
-                    pendingCustomPrimaryArgb = c1Argb
-                    pendingCustomSecondaryArgb = c2Argb
-                    pendingThemePalette = AimobixThemePalettes.buildCustom(
+                    val chosen = AimobixThemePalettes.buildCustom(
                         isMono = isMono,
                         primaryColor = Color(c1Argb),
                         secondaryColor = Color(c2Argb),
                     )
+                    applyThemeAndCloseNow(
+                        chosen = chosen,
+                        customMono = isMono,
+                        customPrimaryArgb = c1Argb,
+                        customSecondaryArgb = c2Argb,
+                    )
                 },
                 onDismiss = { customThemeOpen = false },
-            )
-
-            // Confirm immediately after picking any theme: close app now or apply later!
-            val themeToConfirm = pendingThemePalette
-            ThemeRestartConfirmOverlay(
-                visible = themeToConfirm != null,
-                palette = themeToConfirm ?: AimobixThemePalettes.resolve(settings),
-                language = settings.language,
-                onCloseAppNow = {
-                    val chosen = themeToConfirm ?: return@ThemeRestartConfirmOverlay
-                    if (chosen.id == "custom") {
-                        preferencesStore.setTheme(
-                            themeId = "custom",
-                            customMono = pendingCustomMono,
-                            customPrimaryArgb = pendingCustomPrimaryArgb,
-                            customSecondaryArgb = pendingCustomSecondaryArgb,
-                        )
-                    } else {
-                        preferencesStore.setTheme(themeId = chosen.id)
-                    }
-                    AimobixColors.applyPalette(chosen)
-                    AppIconSwitcher.applyIconForPalette(context, chosen)
-                    pendingThemePalette = null
-                    (context as? Activity)?.finishAffinity()
-                    exitProcess(0)
-                },
-                onLater = {
-                    val chosen = themeToConfirm ?: return@ThemeRestartConfirmOverlay
-                    // Queue theme ONLY — do NOT alter live colors or launcher icon until user fully closes & reopens!
-                    if (chosen.id == "custom") {
-                        preferencesStore.setPendingTheme(
-                            themeId = "custom",
-                            customMono = pendingCustomMono,
-                            customPrimaryArgb = pendingCustomPrimaryArgb,
-                            customSecondaryArgb = pendingCustomSecondaryArgb,
-                        )
-                    } else {
-                        preferencesStore.setPendingTheme(themeId = chosen.id)
-                    }
-                    pendingThemePalette = null
-                },
             )
 
             // Guided Proton reachability -> method picker -> auto-connect -> verify -> WebView
