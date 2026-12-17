@@ -201,9 +201,15 @@ internal class LanternPlatformAdapter(
                         r6Count++
                     }
                 }
-                if (r6Count == 0 && v6Addrs.isNotEmpty()) {
+                if (r6Count == 0) {
+                    if (v6Addrs.isEmpty()) {
+                        runCatching {
+                            builder.addAddress("fdfe:dcba:9876::1", 126)
+                            v6Addrs.add("fdfe:dcba:9876::1" to 126)
+                        }
+                    }
                     runCatching {
-                        builder.addRoute("::", 0)
+                        builder.addRoute(IpPrefix(InetAddress.getByName("::"), 0))
                         r6Count = 1
                     }
                 }
@@ -241,10 +247,22 @@ internal class LanternPlatformAdapter(
                         r6Count++
                     }
                 }
-                if (r4Count == 0 && r6Count == 0 && v4Addrs.isNotEmpty()) {
+                if (r4Count == 0 && v4Addrs.isNotEmpty()) {
                     runCatching {
                         builder.addRoute("0.0.0.0", 0)
                         r4Count = 1
+                    }
+                }
+                if (r6Count == 0) {
+                    if (v6Addrs.isEmpty()) {
+                        runCatching {
+                            builder.addAddress("fdfe:dcba:9876::1", 126)
+                            v6Addrs.add("fdfe:dcba:9876::1" to 126)
+                        }
+                    }
+                    runCatching {
+                        builder.addRoute("::", 0)
+                        r6Count = 1
                     }
                 }
             }
@@ -261,7 +279,7 @@ internal class LanternPlatformAdapter(
         }
         ConnectTrace.record(
             "openTun(mtu=$mtu v4=${v4Addrs.size} v6=${v6Addrs.size} " +
-                "dns=${dnsServers.joinToString(",")} r4=$r4Count r6=$r6Count " +
+                "dns=${dnsServers.joinToString(",")} r4=$r4Count r6=$r6Count v6sink=${v6Addrs.any { it.first.startsWith("fdfe:") }} " +
                 "smart=${policy.smartRouting} appMode=${policy.appRoutingMode.key} excluded=$excludedApps ads=${policy.blockAds})"
         )
 

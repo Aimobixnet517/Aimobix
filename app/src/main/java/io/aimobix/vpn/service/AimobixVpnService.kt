@@ -127,8 +127,9 @@ class AimobixVpnService : VpnService() {
             ACTION_REFRESH_SERVERS -> {
                 val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
                 val fetchRemote = intent.getBooleanExtra(EXTRA_FETCH_REMOTE, false)
+                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER).orEmpty().ifBlank { "all" }
                 serviceScope.launch {
-                    runCatching { MethodRegistry.engineFor(methodId).refreshServerConfigs(fetchRemote) }
+                    runCatching { MethodRegistry.engineFor(methodId).refreshServerConfigs(fetchRemote, protocolFilter) }
                         .onFailure { t ->
                             if (t !is kotlinx.coroutines.CancellationException) {
                                 AppLog.warn(LogCategory.SERVER, "refreshServerConfigs failed: ${describeThrowable(t)}")
@@ -515,13 +516,19 @@ class AimobixVpnService : VpnService() {
             }
         }
 
-        fun refreshServers(context: Context, methodId: String, fetchRemote: Boolean = false) {
+        fun refreshServers(
+            context: Context,
+            methodId: String,
+            fetchRemote: Boolean = false,
+            protocolFilter: String = "all",
+        ) {
             runCatching {
                 context.startService(
                     Intent(context, AimobixVpnService::class.java).apply {
                         action = ACTION_REFRESH_SERVERS
                         putExtra(EXTRA_METHOD_ID, methodId)
                         putExtra(EXTRA_FETCH_REMOTE, fetchRemote)
+                        putExtra(EXTRA_PROTOCOL_FILTER, protocolFilter)
                     }
                 )
             }

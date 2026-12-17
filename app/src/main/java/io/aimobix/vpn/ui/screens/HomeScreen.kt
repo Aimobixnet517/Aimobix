@@ -255,8 +255,7 @@ fun HomeScreen(
                     Text(
                         text = when {
                             protonState.isSyncing -> copy.protonAuthSyncing
-                            protonState.isLoggedIn ->
-                                "${copy.protonConnectedAccount} (${protonState.serverCount})"
+                            protonState.isLoggedIn -> copy.protonConnectedAccount
                             else -> copy.protonAuthButton
                         },
                         fontSize = 12.5.sp,

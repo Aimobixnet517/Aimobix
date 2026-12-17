@@ -9,9 +9,13 @@ import io.aimobix.vpn.engine.core.IranianAppsDetector
 import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.lantern.LanternServers
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.proton.ProtonApiClient
 import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
 import io.aimobix.vpn.engine.proton.ProtonEngine
+import io.aimobix.vpn.engine.proton.ProtonProtocol
+import io.aimobix.vpn.engine.proton.ProtonServer
 import io.aimobix.vpn.engine.proton.ProtonSession
+import io.aimobix.vpn.engine.proton.ProtonStealthRelay
 import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
@@ -619,5 +623,76 @@ class AimobixUnitTest {
         )
         val ipv4Dns = ProtonConfigBuilder.resolveDnsList(ipv4Policy)
         assertTrue(ipv4Dns.isNotEmpty() && ipv4Dns.all { !it.startsWith("https://") && !it.startsWith("tls://") })
+    }
+
+    @Test
+    fun protonWireGuardConfigPreventsIpv6LeakInBothLanModes() {
+        val srv = ProtonServer(
+            tag = "nl_wg_1",
+            name = "NL-FREE#1",
+            country = "Netherlands",
+            countryCode = "NL",
+            city = "Amsterdam",
+            domain = "nl-01.example.net",
+            entryIp = "198.51.100.10",
+            entryIpv6 = "2001:db8::10",
+            exitIp = "198.51.100.11",
+            publicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            protocol = ProtonProtocol.WIREGUARD,
+            tier = 0,
+            loadPercent = 20,
+            ports = listOf(51820),
+        )
+        val session = ProtonSession(
+            clientPrivateKey = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+            clientAddress = "10.2.0.2/32",
+        )
+        val noLan = ProtonConfigBuilder.buildWireGuardConf(
+            srv, session, GlobalVpnPolicy(protonSettings = ProtonSettings(allowLan = false)), 1280
+        )
+        assertTrue("Full tunnel must route ::/0 to stop IPv6 leaks", noLan.contains("AllowedIPs = 0.0.0.0/0, ::/0"))
+
+        val withLan = ProtonConfigBuilder.buildWireGuardConf(
+            srv, session, GlobalVpnPolicy(protonSettings = ProtonSettings(allowLan = true)), 1280
+        )
+        assertTrue("Allow LAN mode must still route public IPv6 (2000::/3)", withLan.contains("2000::/3"))
+        assertTrue("Allow LAN mode must keep Proton DNS inside VPN", withLan.contains("10.2.0.1/32"))
+    }
+
+    @Test
+    fun tlsClientHelloFragmentsIntoTwoValidRfc8446Records() {
+        val payload = ByteArray(120) { (it and 0xFF).toByte() }
+        val record = ByteArray(5 + payload.size)
+        record[0] = 0x16 // Handshake
+        record[1] = 0x03 // TLS major
+        record[2] = 0x01 // TLS 1.0 record layer header for ClientHello
+        record[3] = ((payload.size ushr 8) and 0xFF).toByte()
+        record[4] = (payload.size and 0xFF).toByte()
+        System.arraycopy(payload, 0, record, 5, payload.size)
+
+        val split = ProtonStealthRelay.fragmentClientHelloToTwoRecords(record, splitOffset = 2)
+        assertNotNull(split)
+        val (r1, r2) = split!!
+        assertEquals(0x16, r1[0].toInt() and 0xFF)
+        assertEquals(0x03, r1[1].toInt() and 0xFF)
+        assertEquals(2, ((r1[3].toInt() and 0xFF) shl 8) or (r1[4].toInt() and 0xFF))
+        assertEquals(0x16, r2[0].toInt() and 0xFF)
+        assertEquals(0x03, r2[1].toInt() and 0xFF)
+        assertEquals(118, ((r2[3].toInt() and 0xFF) shl 8) or (r2[4].toInt() and 0xFF))
+
+        val reassembled = r1.copyOfRange(5, r1.size) + r2.copyOfRange(5, r2.size)
+        assertTrue("Reassembled ClientHello payload must be byte-identical", reassembled.contentEquals(payload))
+    }
+
+    @Test
+    fun protonCertRequestIncludesAllRealFeatureFlags() {
+        val json = ProtonApiClient.buildCertificateRequestJson(
+            ed25519PublicPem = "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----",
+            deviceName = "Aimobix-Test",
+            protonSettings = ProtonSettings(netShieldLevel = 2, moderateNat = true, vpnAccelerator = false),
+        )
+        assertTrue(json.contains("\"netshield-level\":2"))
+        assertTrue(json.contains("\"randomized-nat\":true"))
+        assertTrue(json.contains("\"SplitTCP\":false"))
     }
 }

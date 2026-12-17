@@ -361,10 +361,12 @@ class ProtonEngine : VpnMethodEngine {
             .distinctBy { it.countryCode.ifBlank { it.entryIp } }
             .sortedWith(
                 compareBy<ProtonServer>(
+                    // Unified Auto Mode ranking: healthy pinged servers FIRST (lowest RTT -> highest),
+                    // then untested, then failed — matching the exact sorted order shown in the sheet.
+                    { if (it.consecutiveFailures > 0) 2 else if (it.delayMs > 0) 0 else 1 },
+                    { if (it.delayMs > 0 && it.consecutiveFailures == 0) it.delayMs else Int.MAX_VALUE },
                     { if (lastWorkingTag.isNotBlank() && it.tag == lastWorkingTag) 0 else 1 },
                     { if (it.entryIpv6.isNotBlank()) 0 else 1 },
-                    { if (it.delayMs > 0) 0 else 1 },
-                    { if (it.delayMs > 0) it.delayMs else Int.MAX_VALUE },
                     { if (it.countryCode.uppercase() in preferredCountries) 0 else 1 },
                     { it.loadPercent },
                 )
@@ -427,7 +429,7 @@ class ProtonEngine : VpnMethodEngine {
         return fromApp ?: currentPolicy.protonSettings
     }
 
-    override suspend fun refreshServerConfigs(fetchRemote: Boolean): List<ServerConfigItem> =
+    override suspend fun refreshServerConfigs(fetchRemote: Boolean, protocolFilter: String): List<ServerConfigItem> =
         withContext(Dispatchers.IO) {
             appContext?.let { ProtonStore.init(it) }
             val live = liveProtonSettings()
@@ -440,7 +442,7 @@ class ProtonEngine : VpnMethodEngine {
                 } else {
                     AppLog.warn(LogCategory.PROTON, "Cannot sync Proton servers before signing in via WebView")
                 }
-                testServerConfigs()
+                testServerConfigs(protocolFilter.ifBlank { ProtonProtocol.WIREGUARD.key })
             }
             pushServersToBus(isTesting = VpnStateBus.isTestingConfigs.value)
         }
@@ -453,8 +455,8 @@ class ProtonEngine : VpnMethodEngine {
                 val list = ProtonStore.getServers()
                 val filterKey = protocolFilter.lowercase().trim().ifBlank { "all" }
                 val targetCount = if (filterKey == "all") list.size else list.count { it.protocol.key == filterKey }
-                AppLog.info(LogCategory.PROTON, "Testing $targetCount Proton configs [$filterKey] (TLS+SNI RTT)…")
-                ProtonApiClient.probeServersLatency(list, filterKey) { updated ->
+                AppLog.info(LogCategory.PROTON, "Testing $targetCount Proton configs [$filterKey] (multi-layer TLS+frag RTT)…")
+                ProtonApiClient.probeServersLatency(list, filterKey, context = appContext) { updated ->
                     val selected = ProtonStore.getSelectedTag()
                     val ps = liveProtonSettings()
                     val anyV6 = updated.any { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
@@ -480,7 +482,7 @@ class ProtonEngine : VpnMethodEngine {
             val target = ProtonStore.getServers().firstOrNull { it.tag == tag } ?: return@withContext
             VpnStateBus.setSingleServerTesting(tag, true)
             try {
-                val (measured, reason) = ProtonApiClient.probeSingleServerLatency(target)
+                val (measured, reason) = ProtonApiClient.probeSingleServerLatency(target, context = appContext)
                 ProtonStore.updateSingleServer(measured)
                 AppLog.info(
                     LogCategory.PROTON,
@@ -553,10 +555,12 @@ class ProtonEngine : VpnMethodEngine {
         return wgUsable.firstOrNull { it.isCustomImported }
             ?: wgUsable.sortedWith(
                 compareBy<ProtonServer>(
+                    // Unified Auto Mode ranking: healthy pinged servers FIRST (lowest RTT -> highest),
+                    // then untested, then failed — matching the exact sorted list shown to the user.
+                    { if (it.consecutiveFailures > 0) 2 else if (it.delayMs > 0) 0 else 1 },
+                    { if (it.delayMs > 0 && it.consecutiveFailures == 0) it.delayMs else Int.MAX_VALUE },
                     { if (lastWorkingTag.isNotBlank() && it.tag == lastWorkingTag) 0 else 1 },
                     { if (it.entryIpv6.isNotBlank()) 0 else 1 },
-                    { if (it.delayMs > 0 && it.consecutiveFailures == 0) 0 else 1 },
-                    { if (it.delayMs > 0 && it.consecutiveFailures == 0) it.delayMs else Int.MAX_VALUE },
                     { val idx = preferredCountries.indexOf(it.countryCode.uppercase()); if (idx >= 0) idx else 99 },
                     { it.loadPercent },
                 )

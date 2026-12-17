@@ -31,7 +31,7 @@ interface VpnMethodEngine {
     suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean = false) {}
 
     /** Server/config listing & manual refresh/update + live latency probing. */
-    suspend fun refreshServerConfigs(fetchRemote: Boolean = false): List<ServerConfigItem> = emptyList()
+    suspend fun refreshServerConfigs(fetchRemote: Boolean = false, protocolFilter: String = "all"): List<ServerConfigItem> = emptyList()
     suspend fun testServerConfigs(protocolFilter: String = "all") {}
     suspend fun testSingleServerConfig(tag: String) {}
     suspend fun selectServerConfig(tag: String) {}

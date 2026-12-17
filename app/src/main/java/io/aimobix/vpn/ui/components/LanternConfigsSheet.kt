@@ -99,7 +99,7 @@ fun LanternConfigsSheet(
     copy: AimobixCopy,
     isProtonMode: Boolean = false,
     onSelectConfig: (String) -> Unit,
-    onManualUpdate: () -> Unit,
+    onManualUpdate: (String) -> Unit,
     onTestAll: ((String) -> Unit)? = null,
     onTestSingle: ((String) -> Unit)? = null,
     onExportOvpn: ((String) -> Unit)? = null,
@@ -329,7 +329,7 @@ fun LanternConfigsSheet(
                                 )
                                 .clickable(enabled = !isTesting) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onManualUpdate()
+                                    onManualUpdate(if (isProtonMode) protoFilter else "all")
                                 }
                                 .padding(horizontal = 9.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -531,10 +531,26 @@ fun LanternConfigsSheet(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 val isAutoSelected = selectedTag.isBlank() || selectedTag == LanternServers.AUTO_TAG
+                val fastestProton = remember(protonFiltered, isProtonMode) {
+                    if (!isProtonMode) null
+                    else protonFiltered
+                        .filter { it.delayMs > 0 && it.status != ServerProbeStatus.FAILED }
+                        .minByOrNull { it.delayMs }
+                }
                 ServerConfigRow(
                     flag = "✨",
                     title = copy.configsAutoTitle,
-                    subtitle = if (isProtonMode) "Best WireGuard server" else copy.configsAutoDesc,
+                    subtitle = if (isProtonMode) {
+                        val isFaCopy = copy.protonFilterAll == "همه"
+                        when {
+                            fastestProton != null ->
+                                if (isFaCopy) "سریع‌ترین تست‌شده: ${fastestProton.country} (${fastestProton.delayMs}ms) — به ترتیب پینگ وصل می‌شود"
+                                else "Fastest: ${fastestProton.country} (${fastestProton.delayMs}ms) — connects top-down"
+                            else ->
+                                if (isFaCopy) "پینگ‌دارهای سالم اول نمایش داده و تست می‌شوند"
+                                else "Working pinged servers appear & connect first"
+                        }
+                    } else copy.configsAutoDesc,
                     protocolBadge = if (isProtonMode) "WireGuard" else "",
                     protocolKind = if (isProtonMode) ProtonProtocol.WIREGUARD.key else "",
                     status = if (isTesting) ServerProbeStatus.TESTING else ServerProbeStatus.ONLINE_FAST,
@@ -569,8 +585,8 @@ fun LanternConfigsSheet(
                             )
                         }
                     } else {
-                        // Categorize strictly by Country -> Protocol (WireGuard / OpenVPN UDP / OpenVPN TCP).
-                        // Zero numbers beside any country or config row.
+                        // Classify & sort strictly: working pinged servers FIRST (lowest RTT -> highest),
+                        // then untested, then failed — matching Auto Mode's exact connection order.
                         val countryGroups = remember(protonFiltered) {
                             protonFiltered
                                 .groupBy { item ->
@@ -580,12 +596,40 @@ fun LanternConfigsSheet(
                                         .ifBlank { item.countryCode.ifBlank { "Proton" } }
                                 }
                                 .entries
-                                .sortedBy { it.key }
                                 .map { (countryName, list) ->
-                                    val cc = list.firstOrNull { it.countryCode.isNotBlank() }?.countryCode.orEmpty()
-                                    val hasSelected = !isAutoSelected && list.any { it.tag == selectedTag }
-                                    Triple(countryName, cc, list) to hasSelected
+                                    val sortedNodes = list.sortedWith(
+                                        compareBy<ServerConfigItem>(
+                                            {
+                                                when {
+                                                    it.status == ServerProbeStatus.FAILED -> 2
+                                                    it.delayMs > 0 -> 0
+                                                    else -> 1
+                                                }
+                                            },
+                                            { if (it.delayMs > 0 && it.status != ServerProbeStatus.FAILED) it.delayMs else Int.MAX_VALUE },
+                                            { it.tag },
+                                        )
+                                    )
+                                    val bestPing = sortedNodes
+                                        .firstOrNull { it.delayMs > 0 && it.status != ServerProbeStatus.FAILED }
+                                        ?.delayMs ?: Int.MAX_VALUE
+                                    val bucket = when {
+                                        bestPing < Int.MAX_VALUE -> 0
+                                        sortedNodes.all { it.status == ServerProbeStatus.FAILED } -> 2
+                                        else -> 1
+                                    }
+                                    val cc = sortedNodes.firstOrNull { it.countryCode.isNotBlank() }?.countryCode.orEmpty()
+                                    val hasSelected = !isAutoSelected && sortedNodes.any { it.tag == selectedTag }
+                                    Triple(bucket, bestPing, countryName) to (Triple(countryName, cc, sortedNodes) to hasSelected)
                                 }
+                                .sortedWith(
+                                    compareBy(
+                                        { it.first.first },
+                                        { it.first.second },
+                                        { it.first.third },
+                                    )
+                                )
+                                .map { it.second }
                         }
 
                         LazyColumn(

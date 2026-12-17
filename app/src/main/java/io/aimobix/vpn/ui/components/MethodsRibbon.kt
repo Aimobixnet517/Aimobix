@@ -248,7 +248,10 @@ fun MethodsRibbon(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                LanternGlassBadge(size = 40.dp)
+                                when (method.id) {
+            "proton" -> ProtonGlassBadge(size = 40.dp)
+            else -> LanternGlassBadge(size = 40.dp)
+        }
                                 // STRICT single-language method name ONLY (zero subtitles/tags/badges)
                                 Text(
                                     text = method.localizedName(language),

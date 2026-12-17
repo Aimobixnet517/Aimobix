@@ -263,10 +263,11 @@ object ProtonConfigBuilder {
             else -> PROTON_DEFAULT_WG_PORT
         }
         val endpoint = endpointOverride?.takeIf { it.isNotBlank() } ?: "${server.entryIp.trim()}:$wgPort"
+        // Always capture public IPv6 so traffic never leaks around the tunnel on dual-stack cellular lines.
         val allowedIps = if (policy.protonSettings.allowLan) {
-            NON_LAN_ALLOWED_IPS_V4
+            "$NON_LAN_ALLOWED_IPS_V4, 2000::/3"
         } else {
-            "0.0.0.0/0"
+            "0.0.0.0/0, ::/0"
         }
         return buildString {
             appendLine("[Interface]")

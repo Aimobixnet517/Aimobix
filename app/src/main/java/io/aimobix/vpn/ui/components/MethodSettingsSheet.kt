@@ -328,7 +328,7 @@ fun MethodSettingsSheet(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 listOf(
-                                    "auto" to (if (isFa) "هوشمند" else "Auto Race"),
+                                    "auto" to (if (isFa) "خودکار" else "Auto Race"),
                                     "stealth" to "Stealth 443",
                                     "udp" to "WG UDP",
                                 ).forEach { (mode, label) ->
@@ -426,6 +426,14 @@ fun MethodSettingsSheet(
                                 color = AimobixColors.TextSecondary,
                             )
                         }
+
+                        MethodToggleCard(
+                            title = if (isFa) "شتاب‌دهنده VPN (SplitTCP)" else "VPN Accelerator (SplitTCP)",
+                            subtitle = if (isFa) "در Features گواهی WireGuard ارسال می‌شود (پس از تغییر «تمدید گواهی» بزنید)"
+                            else "Sent in WireGuard certificate Features (tap Renew Cert to apply)",
+                            checked = protonSettings.vpnAccelerator,
+                            onCheckedChange = { onUpdateProtonSettings(protonSettings.copy(vpnAccelerator = it)) },
+                        )
 
                         MethodToggleCard(
                             title = copy.protonModerateNat,

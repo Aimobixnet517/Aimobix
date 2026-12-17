@@ -1,5 +1,7 @@
 package io.aimobix.vpn.engine.proton
 
+import android.content.Context
+import android.net.Network
 import android.os.SystemClock
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.model.ProtonSettings
@@ -138,12 +140,13 @@ object ProtonApiClient {
             .put("DeviceName", deviceName.ifBlank { "Aimobix-Android" })
             .put("Mode", "session")
         if (protonSettings != null) {
-            // Proton's WireGuard certificate endpoint accepts NetShield & Moderate NAT in `Features`
+            // Proton's WireGuard certificate endpoint accepts NetShield, Moderate NAT, and VPN Accelerator (SplitTCP) in `Features`
             root.put(
                 "Features",
                 JSONObject()
                     .put("netshield-level", protonSettings.netShieldLevel.coerceIn(0, 2))
                     .put("randomized-nat", protonSettings.moderateNat)
+                    .put("SplitTCP", protonSettings.vpnAccelerator)
             )
         } else {
             root.put("Features", JSONObject())
@@ -601,9 +604,19 @@ object ProtonApiClient {
     }
 
     /** Real protocol-aware single-config reachability & RTT test (tries IPv6 Stealth TCP:443 FIRST when available!). */
-    suspend fun probeSingleServerLatency(server: ProtonServer): Pair<ProtonServer, String> =
+    suspend fun probeSingleServerLatency(
+        server: ProtonServer,
+        context: Context? = null,
+    ): Pair<ProtonServer, String> =
         withContext(Dispatchers.IO) {
-            val (rtt, reason) = probeHostForProtocol(server.entryIp, server.entryIpv6, server.domain, server.protocol)
+            val physicalNet: Network? = context?.let { runCatching { ProtonStealthRelay.findPhysicalNetwork(it) }.getOrNull() }
+            val (rtt, reason) = probeHostForProtocol(
+                hostV4 = server.entryIp,
+                hostV6 = server.entryIpv6,
+                domain = server.domain,
+                protocol = server.protocol,
+                physicalNet = physicalNet,
+            )
             val updated = if (rtt > 0) server.copy(delayMs = rtt, consecutiveFailures = 0)
             else server.copy(delayMs = 0, consecutiveFailures = server.consecutiveFailures + 1)
             updated to reason
@@ -612,10 +625,18 @@ object ProtonApiClient {
     /**
      * Tests either ALL configs (`protocolFilter == "all"`) OR ONLY the active protocol tab
      * (`"wireguard"`, `"openvpn_udp"`, `"openvpn_tcp"`), saving partial batch progress cleanly.
+     *
+     * Multi-layer probe (matching `ProtonStealthRelay` lanes):
+     *  - Uses the real physical non-VPN [Network] when available so measurements stay accurate
+     *    even if another VPN (e.g. Lantern) is connected.
+     *  - Uses a clean randomized SNI (avoiding DPI keyword resets on `*.protonvpn.net`).
+     *  - Races RFC 8446 2-record TLS ClientHello fragmentation (PoriyaVali/mirage: 3/3 MCI+Irancell)
+     *    plus direct TLS on IPv6:443, IPv4:443, and alt port 8443/7770 with cellular-safe timeouts.
      */
     suspend fun probeServersLatency(
         allServers: List<ProtonServer>,
         protocolFilter: String = "all",
+        context: Context? = null,
         onBatchUpdated: (List<ProtonServer>) -> Unit,
     ): List<ProtonServer> = withContext(Dispatchers.IO) {
         if (allServers.isEmpty()) return@withContext emptyList()
@@ -627,14 +648,15 @@ object ProtonApiClient {
         }
         if (targets.isEmpty()) return@withContext allServers
 
-        val semaphore = Semaphore(24)
+        val physicalNet: Network? = context?.let { runCatching { ProtonStealthRelay.findPhysicalNetwork(it) }.getOrNull() }
+        val semaphore = Semaphore(20)
         val uniqueTargets = targets
-            .map { Triple(it.entryIp to it.entryIpv6, it.domain, it.protocol) }
-            .distinctBy { it.first.first to it.third }
+            .map { Triple(it.entryIp.trim() to it.entryIpv6.trim(), it.domain, it.protocol) }
+            .distinctBy { "${it.first.first}|${it.first.second}" to it.third }
             .filter { it.first.first.isNotBlank() || it.first.second.isNotBlank() }
 
         val rttMap = java.util.concurrent.ConcurrentHashMap<Pair<String, ProtonProtocol>, Int>()
-        val chunks = uniqueTargets.chunked(24)
+        val chunks = uniqueTargets.chunked(20)
         var current = allServers
         var okCount = 0
         var failCount = 0
@@ -644,14 +666,20 @@ object ProtonApiClient {
                 chunk.map { (ips, domain, proto) ->
                     async {
                         semaphore.withPermit {
-                            val (rtt, _) = probeHostForProtocol(ips.first, ips.second, domain, proto)
-                            rttMap[ips.first to proto] = rtt
+                            val (rtt, _) = probeHostForProtocol(
+                                hostV4 = ips.first,
+                                hostV6 = ips.second,
+                                domain = domain,
+                                protocol = proto,
+                                physicalNet = physicalNet,
+                            )
+                            rttMap["${ips.first}|${ips.second}" to proto] = rtt
                         }
                     }
                 }.awaitAll()
             }
             current = current.map { srv ->
-                val measured = rttMap[srv.entryIp to srv.protocol] ?: return@map srv
+                val measured = rttMap["${srv.entryIp.trim()}|${srv.entryIpv6.trim()}" to srv.protocol] ?: return@map srv
                 if (measured > 0) srv.copy(delayMs = measured, consecutiveFailures = 0)
                 else srv.copy(delayMs = 0, consecutiveFailures = srv.consecutiveFailures + 1)
             }
@@ -659,7 +687,7 @@ object ProtonApiClient {
             onBatchUpdated(current)
         }
         uniqueTargets.forEach { (ips, _, proto) ->
-            if ((rttMap[ips.first to proto] ?: -1) > 0) okCount++ else failCount++
+            if ((rttMap["${ips.first}|${ips.second}" to proto] ?: -1) > 0) okCount++ else failCount++
         }
         val sorted = current.sortedWith(
             compareBy<ProtonServer>(
@@ -673,58 +701,98 @@ object ProtonApiClient {
         )
         ProtonStore.saveServers(sorted)
         onBatchUpdated(sorted)
-        AppLog.info(LogCategory.PROTON, "Tab test [$filterKey] finished: $okCount reachable, $failCount failed")
+        AppLog.info(LogCategory.PROTON, "Tab test [$filterKey] finished: $okCount reachable, $failCount failed (physNet=${physicalNet != null})")
         if (okCount == 0 && failCount > 0 && filterKey != "all") {
             AppLog.warn(
                 LogCategory.PROTON,
-                "All [$filterKey] tests timed out on current network — ISP may drop TCP 443/8443 directly; use Lantern helper or WireGuard Auto."
+                "All [$filterKey] tests timed out on current network — ISP may drop TCP 443/8443 directly; Auto Mode will still race Stealth/frag/UDP on Connect."
             )
         }
         sorted
     }
 
+    private data class ProbeAttempt(val host: String, val port: Int, val fragmentTls: Boolean)
+
     /**
-     * Sends a browser-compatible TLS 1.2/1.3 `ClientHello` **with SNI** (`server_name`) and verifies
-     * a real TLS record (`0x16 0x03` ServerHello or `0x15 0x03` TLS Alert) returns.
-     * Falls back cleanly to diagnosing exact failure reason (`timeout`, `reset`, `no-tls`, `refused`).
+     * Sends a browser-compatible TLS 1.2 `ClientHello` **with a neutral randomized SNI** (avoiding
+     * DPI keyword resets on `*.protonvpn.*`) and tries 2-record TLS fragmentation (RFC 8446 §5.1,
+     * MCI+Irancell 3/3 Sep 2026) before plain TLS fallback across official Proton ports.
      */
-    private fun probeHostForProtocol(hostV4: String, hostV6: String, domain: String, protocol: ProtonProtocol): Pair<Int, String> {
-        val targets = buildList {
-            if (hostV6.isNotBlank()) add(hostV6 to 443)
+    private fun probeHostForProtocol(
+        hostV4: String,
+        hostV6: String,
+        domain: String,
+        protocol: ProtonProtocol,
+        physicalNet: Network? = null,
+    ): Pair<Int, String> {
+        val attempts = buildList {
+            if (hostV6.isNotBlank()) {
+                add(ProbeAttempt(hostV6, 443, fragmentTls = true))
+                add(ProbeAttempt(hostV6, 443, fragmentTls = false))
+            }
             when (protocol) {
                 ProtonProtocol.OPENVPN_TCP -> {
-                    if (hostV4.isNotBlank()) { add(hostV4 to 443); add(hostV4 to 8443); add(hostV4 to 7770) }
+                    if (hostV4.isNotBlank()) {
+                        add(ProbeAttempt(hostV4, 443, fragmentTls = true))
+                        add(ProbeAttempt(hostV4, 8443, fragmentTls = true))
+                        add(ProbeAttempt(hostV4, 7770, fragmentTls = false))
+                    }
                 }
                 ProtonProtocol.OPENVPN_UDP -> {
-                    if (hostV4.isNotBlank()) { add(hostV4 to 443); add(hostV4 to 8443) }
+                    if (hostV4.isNotBlank()) {
+                        add(ProbeAttempt(hostV4, 443, fragmentTls = true))
+                        add(ProbeAttempt(hostV4, 8443, fragmentTls = false))
+                    }
                 }
                 ProtonProtocol.WIREGUARD -> {
-                    if (hostV4.isNotBlank()) { add(hostV4 to 443); add(hostV4 to 8443) }
+                    if (hostV4.isNotBlank()) {
+                        add(ProbeAttempt(hostV4, 443, fragmentTls = true))
+                        add(ProbeAttempt(hostV4, 443, fragmentTls = false))
+                        add(ProbeAttempt(hostV4, 8443, fragmentTls = true))
+                    }
                 }
             }
         }
-        if (targets.isEmpty()) return -1 to "empty-host"
-        val sni = domain.takeIf { it.isNotBlank() && it.contains('.') } ?: "protonvpn.com"
-        val clientHello = buildTlsClientHelloWithSni(sni)
+        if (attempts.isEmpty()) return -1 to "empty-host"
+        // Use neutral random SNI for Stealth/WireGuard so DPI never resets on "protonvpn"; fall back to server domain on second try if needed.
+        val randomSni = "${randomLabel(5 + rng.nextInt(5))}.${PROBE_TLDS[rng.nextInt(PROBE_TLDS.size)]}"
+        val fallbackSni = domain.takeIf { it.isNotBlank() && it.contains('.') && !it.contains("proton", ignoreCase = true) } ?: randomSni
         var lastReason = "unreachable"
-        for ((host, port) in targets) {
-            val isV6 = host.contains(':')
+        for (attempt in attempts) {
+            val isV6 = attempt.host.contains(':')
+            val sni = if (attempt.fragmentTls) randomSni else fallbackSni
+            val clientHello = buildTlsClientHelloWithSni(sni)
             val t0 = SystemClock.elapsedRealtime()
             try {
-                Socket().use { s ->
-                    s.soTimeout = 950
+                val sock = physicalNet?.socketFactory?.createSocket() ?: Socket()
+                sock.use { s ->
+                    s.soTimeout = PROBE_READ_TIMEOUT_MS
                     s.tcpNoDelay = true
-                    s.connect(InetSocketAddress(host, port), 900)
+                    s.connect(InetSocketAddress(attempt.host, attempt.port), PROBE_CONNECT_TIMEOUT_MS)
                     val out = s.getOutputStream()
-                    out.write(clientHello)
-                    out.flush()
+                    if (attempt.fragmentTls) {
+                        val split = ProtonStealthRelay.fragmentClientHelloToTwoRecords(clientHello, splitOffset = 2)
+                        if (split != null) {
+                            out.write(split.first)
+                            out.flush()
+                            runCatching { Thread.sleep(15L) }
+                            out.write(split.second)
+                            out.flush()
+                        } else {
+                            out.write(clientHello)
+                            out.flush()
+                        }
+                    } else {
+                        out.write(clientHello)
+                        out.flush()
+                    }
                     val inp = s.getInputStream()
                     val head = ByteArray(3)
                     var read = 0
                     while (read < 3) {
                         val r = inp.read(head, read, 3 - read)
                         if (r <= 0) {
-                            lastReason = "closed:${if (isV6) "v6:" else ""}$port"
+                            lastReason = "closed:${if (isV6) "v6:" else ""}${attempt.port}"
                             return@use
                         }
                         read += r
@@ -733,16 +801,25 @@ object ProtonApiClient {
                     val tlsMajor = head[1].toInt() and 0xFF
                     if ((contentType == 0x16 || contentType == 0x15) && tlsMajor == 0x03) {
                         val rtt = (SystemClock.elapsedRealtime() - t0).toInt().coerceAtLeast(1)
-                        return rtt to "tls:${if (isV6) "v6:" else ""}$port=${rtt}ms"
+                        val modeTag = if (attempt.fragmentTls) "frag" else "tls"
+                        return rtt to "$modeTag:${if (isV6) "v6:" else ""}${attempt.port}=${rtt}ms"
                     }
-                    lastReason = "non-tls:${if (isV6) "v6:" else ""}$port(0x${contentType.toString(16)})"
+                    lastReason = "non-tls:${if (isV6) "v6:" else ""}${attempt.port}(0x${contentType.toString(16)})"
                 }
             } catch (t: Throwable) {
-                lastReason = "${t.javaClass.simpleName}:${if (isV6) "v6:" else ""}$port"
+                lastReason = "${t.javaClass.simpleName}:${if (isV6) "v6:" else ""}${attempt.port}"
             }
         }
         return -1 to lastReason
     }
+
+    private fun randomLabel(len: Int): String = buildString(len) {
+        repeat(len) { append(('a' + rng.nextInt(26))) }
+    }
+
+    private const val PROBE_CONNECT_TIMEOUT_MS = 2_400
+    private const val PROBE_READ_TIMEOUT_MS = 2_800
+    private val PROBE_TLDS = listOf("com", "net", "org", "io", "de", "nl", "info", "xyz")
 
     /** RFC 5246/6066 TLS 1.2 ClientHello with SNI, ec_point_formats, supported_groups, and signature_algorithms. */
     private fun buildTlsClientHelloWithSni(sniHost: String): ByteArray {

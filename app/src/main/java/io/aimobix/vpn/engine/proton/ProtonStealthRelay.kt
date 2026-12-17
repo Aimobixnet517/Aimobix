@@ -16,6 +16,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet6Address
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketAddress
 import java.security.SecureRandom
@@ -60,10 +61,19 @@ class ProtonStealthRelay(
     private val onLog: (String, Boolean) -> Unit = { _, _ -> },
 ) : Closeable {
 
-    enum class Lane(val id: String, val isStealth: Boolean, val isIpv6: Boolean) {
-        V6("v6-stealth", true, true),
+    enum class Lane(
+        val id: String,
+        val isStealth: Boolean,
+        val isIpv6: Boolean,
+        val fragmentTls: Boolean = false,
+        val tlsPort: Int = STEALTH_TLS_PORT,
+    ) {
+        V6("v6-stealth", true, true, fragmentTls = false, tlsPort = STEALTH_TLS_PORT),
+        V6_FRAG("v6-frag", true, true, fragmentTls = true, tlsPort = STEALTH_TLS_PORT),
         U6("u6-udp", false, true),
-        V4("v4-stealth", true, false),
+        V4_FRAG("v4-frag", true, false, fragmentTls = true, tlsPort = STEALTH_TLS_PORT),
+        V4("v4-stealth", true, false, fragmentTls = false, tlsPort = STEALTH_TLS_PORT),
+        V4_ALT("v4-8443", true, false, fragmentTls = true, tlsPort = ALT_STEALTH_TLS_PORT),
         U4("u4-udp", false, false),
     }
 
@@ -108,6 +118,7 @@ class ProtonStealthRelay(
         lane: Lane,
         setupMs: Long,
         private val socket: Socket,
+        private val extraClose: Closeable? = null,
         private val input: InputStream,
         output: OutputStream,
     ) : Path(lane, setupMs) {
@@ -147,6 +158,7 @@ class ProtonStealthRelay(
 
         override fun close() {
             runCatching { socket.close() }
+            runCatching { extraClose?.close() }
             writer?.interrupt()
         }
     }
@@ -234,9 +246,18 @@ class ProtonStealthRelay(
         val allowUdp = transportMode != "stealth"
 
         val base = buildList {
-            if (allowV6 && allowStealth) add(Lane.V6)
+            // Multi-layer race: IPv6 Stealth (direct + RFC 8446 2-record fragment), IPv6 UDP,
+            // IPv4 Stealth (2-record fragment + direct + alt port 8443), and IPv4 UDP.
+            if (allowV6 && allowStealth) {
+                add(Lane.V6_FRAG)
+                add(Lane.V6)
+            }
             if (allowV6 && allowUdp) add(Lane.U6)
-            if (allowV4 && allowStealth) add(Lane.V4)
+            if (allowV4 && allowStealth) {
+                add(Lane.V4_FRAG)
+                add(Lane.V4)
+                add(Lane.V4_ALT)
+            }
             if (allowV4 && allowUdp) add(Lane.U4)
         }
         if (base.isEmpty()) return base
@@ -304,6 +325,8 @@ class ProtonStealthRelay(
                     // handshake-blackhole does not consume WireGuard's first Noise_IK initiation.
                     if (lane.id in avoided) {
                         Thread.sleep(AVOID_LATE_MS)
+                    } else if (lane == Lane.V4_ALT) {
+                        Thread.sleep(ALT_PORT_DELAY_MS)
                     } else if (!lane.isStealth && hasStealth && lane.id != wave.first().id) {
                         Thread.sleep(UDP_DELAY_MS)
                     }
@@ -370,6 +393,7 @@ class ProtonStealthRelay(
         repeat(2) { attempt ->
             if (closed.get() || winner != null) return null
             var raw: Socket? = null
+            var bridgeClose: Closeable? = null
             try {
                 val t0 = SystemClock.elapsedRealtime()
                 val sock = physicalNet?.socketFactory?.createSocket() ?: Socket()
@@ -381,21 +405,37 @@ class ProtonStealthRelay(
                 }
                 sock.tcpNoDelay = true
                 val connectMs = if (lane.isIpv6) CONNECT_V6_MS else CONNECT_V4_MS
-                sock.connect(InetSocketAddress(host, STEALTH_TLS_PORT), connectMs)
+                sock.connect(InetSocketAddress(host, lane.tlsPort), connectMs)
                 sock.soTimeout = TLS_HANDSHAKE_MS
                 val sni = randomServerName()
-                val ssl = TRUST_ALL_SSL.socketFactory.createSocket(sock, sni, STEALTH_TLS_PORT, true) as SSLSocket
-                ssl.sslParameters = ssl.sslParameters.apply {
-                    serverNames = listOf(SNIHostName(sni))
+                val ssl: SSLSocket = if (lane.fragmentTls) {
+                    val (fragSsl, closable) = wrapWithFragmentedTls(
+                        remote = sock,
+                        sni = sni,
+                        port = lane.tlsPort,
+                        splitOffset = FRAG_SPLIT_OFFSET,
+                        gapMs = FRAG_GAP_MS,
+                    )
+                    bridgeClose = closable
+                    fragSsl
+                } else {
+                    (TRUST_ALL_SSL.socketFactory.createSocket(sock, sni, lane.tlsPort, true) as SSLSocket).also {
+                        it.sslParameters = it.sslParameters.apply {
+                            serverNames = listOf(SNIHostName(sni))
+                        }
+                    }
                 }
+                ssl.soTimeout = TLS_HANDSHAKE_MS
                 ssl.startHandshake()
                 ssl.soTimeout = 0
+                sock.soTimeout = 0
                 // Match Proton's official Stealth client settle delay so server does not drop initial WG frame.
                 Thread.sleep(100L)
                 val ms = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
                 onLog("Relay ${lane.id} TLS up in ${ms}ms", false)
-                return TlsStealthPath(lane, ms, ssl, ssl.inputStream, ssl.outputStream)
+                return TlsStealthPath(lane, ms, ssl, bridgeClose ?: raw, ssl.inputStream, ssl.outputStream)
             } catch (e: Throwable) {
+                runCatching { bridgeClose?.close() }
                 runCatching { raw?.close() }
                 if (attempt == 1 || closed.get()) {
                     val msg = e.message?.replace(IP_SCRUB, "…")?.take(72).orEmpty()
@@ -624,6 +664,9 @@ class ProtonStealthRelay(
     companion object {
         const val PREFS_ROUTES = "proton_routes"
         private const val STEALTH_TLS_PORT = 443
+        private const val ALT_STEALTH_TLS_PORT = 8443
+        private const val FRAG_SPLIT_OFFSET = 2
+        private const val FRAG_GAP_MS = 15L
         private const val TYPE_NORMAL = 0
         private const val TYPE_DATA = 2
         private const val WG_DATA_HEADER = 16
@@ -632,10 +675,11 @@ class ProtonStealthRelay(
         private const val SEND_QUEUE = 128
         private const val RECENT_MAX = 24
         private const val RECENT_MAX_AGE_MS = 8_000L
-        private const val CONNECT_V6_MS = 3_500
-        private const val CONNECT_V4_MS = 3_000
-        private const val TLS_HANDSHAKE_MS = 3_500
+        private const val CONNECT_V6_MS = 3_800
+        private const val CONNECT_V4_MS = 3_500
+        private const val TLS_HANDSHAKE_MS = 4_200
         private const val UDP_DELAY_MS = 550L
+        private const val ALT_PORT_DELAY_MS = 850L
         private const val AVOID_LATE_MS = 1_600L
         private const val AVOID_TTL_MS = 90_000L
         private const val RACE_GAP_MS = 1_500L
@@ -643,6 +687,144 @@ class ProtonStealthRelay(
         private const val TURN_MS = 3_200L
         private const val STALE_MS = 8_000L
         private const val STALL_MS = 9_000L
+
+        /**
+         * Splits a single TLS 1.2/1.3 ClientHello record into two RFC 8446 §5.1 compliant
+         * TLS handshake records (`splitOffset` bytes in record 1, remainder in record 2).
+         * Field-measured on MCI & Irancell (Sep 2026, PoriyaVali/mirage): emitting these
+         * two records in two separate TCP writes defeats SNI-matching DPI without root.
+         */
+        fun fragmentClientHelloToTwoRecords(raw: ByteArray, splitOffset: Int = FRAG_SPLIT_OFFSET): Pair<ByteArray, ByteArray>? {
+            if (raw.size <= 5) return null
+            val type = raw[0].toInt() and 0xFF
+            val major = raw[1].toInt() and 0xFF
+            if (type != 0x16 || major != 0x03) return null
+            val minor = raw[2].toInt() and 0xFF
+            val payloadLen = ((raw[3].toInt() and 0xFF) shl 8) or (raw[4].toInt() and 0xFF)
+            if (payloadLen <= splitOffset || splitOffset <= 0 || raw.size < 5 + payloadLen) return null
+            val restLen = payloadLen - splitOffset
+
+            val rec1 = ByteArray(5 + splitOffset)
+            rec1[0] = 0x16
+            rec1[1] = 0x03
+            rec1[2] = minor.toByte()
+            rec1[3] = ((splitOffset ushr 8) and 0xFF).toByte()
+            rec1[4] = (splitOffset and 0xFF).toByte()
+            System.arraycopy(raw, 5, rec1, 5, splitOffset)
+
+            val rec2 = ByteArray(5 + restLen)
+            rec2[0] = 0x16
+            rec2[1] = 0x03
+            rec2[2] = minor.toByte()
+            rec2[3] = ((restLen ushr 8) and 0xFF).toByte()
+            rec2[4] = (restLen and 0xFF).toByte()
+            System.arraycopy(raw, 5 + splitOffset, rec2, 5, restLen)
+            return rec1 to rec2
+        }
+
+        /**
+         * Wraps an already-connected [remote] TCP socket in a loopback-only relay that splits
+         * the very first TLS ClientHello record into two separate TCP writes before streaming
+         * all subsequent bytes bidirectionally at full speed.
+         */
+        fun wrapWithFragmentedTls(
+            remote: Socket,
+            sni: String,
+            port: Int,
+            splitOffset: Int = FRAG_SPLIT_OFFSET,
+            gapMs: Long = FRAG_GAP_MS,
+        ): Pair<SSLSocket, Closeable> {
+            val server = ServerSocket(0, 1, InetAddressHolder.LOOPBACK)
+            server.soTimeout = TLS_HANDSHAKE_MS
+            val client = Socket()
+            client.tcpNoDelay = true
+            client.connect(InetSocketAddress(InetAddressHolder.LOOPBACK, server.localPort), 1_500)
+            val accepted = server.accept()
+            accepted.tcpNoDelay = true
+            runCatching { server.close() }
+
+            val remoteIn = remote.inputStream
+            val remoteOut = remote.outputStream
+            val acceptedIn = accepted.inputStream
+            val acceptedOut = accepted.outputStream
+
+            val tx = thread(name = "prt-frag-tx", isDaemon = true) {
+                try {
+                    val hdr = ByteArray(5)
+                    var hdrRead = 0
+                    while (hdrRead < 5) {
+                        val n = acceptedIn.read(hdr, hdrRead, 5 - hdrRead)
+                        if (n <= 0) return@thread
+                        hdrRead += n
+                    }
+                    val recLen = ((hdr[3].toInt() and 0xFF) shl 8) or (hdr[4].toInt() and 0xFF)
+                    val firstBuf = if (hdr[0] == 0x16.toByte() && hdr[1] == 0x03.toByte() && recLen in 1..16384) {
+                        val full = ByteArray(5 + recLen)
+                        System.arraycopy(hdr, 0, full, 0, 5)
+                        var off = 5
+                        while (off < full.size) {
+                            val n = acceptedIn.read(full, off, full.size - off)
+                            if (n <= 0) break
+                            off += n
+                        }
+                        if (off == full.size) full else full.copyOf(off)
+                    } else {
+                        hdr
+                    }
+
+                    val split = fragmentClientHelloToTwoRecords(firstBuf, splitOffset)
+                    if (split != null) {
+                        remoteOut.write(split.first)
+                        remoteOut.flush()
+                        if (gapMs > 0L) runCatching { Thread.sleep(gapMs) }
+                        remoteOut.write(split.second)
+                        remoteOut.flush()
+                    } else {
+                        remoteOut.write(firstBuf)
+                        remoteOut.flush()
+                    }
+
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = acceptedIn.read(buf)
+                        if (n <= 0) break
+                        remoteOut.write(buf, 0, n)
+                        remoteOut.flush()
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    runCatching { remote.shutdownOutput() }
+                }
+            }
+            val rx = thread(name = "prt-frag-rx", isDaemon = true) {
+                try {
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = remoteIn.read(buf)
+                        if (n <= 0) break
+                        acceptedOut.write(buf, 0, n)
+                        acceptedOut.flush()
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    runCatching { accepted.close() }
+                }
+            }
+
+            val ssl = TRUST_ALL_SSL.socketFactory.createSocket(client, sni, port, true) as SSLSocket
+            ssl.sslParameters = ssl.sslParameters.apply {
+                serverNames = listOf(SNIHostName(sni))
+            }
+            val closer = Closeable {
+                runCatching { ssl.close() }
+                runCatching { client.close() }
+                runCatching { accepted.close() }
+                runCatching { remote.close() }
+                runCatching { tx.interrupt() }
+                runCatching { rx.interrupt() }
+            }
+            return ssl to closer
+        }
 
         private val IP_SCRUB = Regex("/?\\[?[0-9a-fA-F]*[:.][0-9a-fA-F:.]{5,}\\]?(\\s*\\(port \\d+\\))?")
         private val RNG = SecureRandom()

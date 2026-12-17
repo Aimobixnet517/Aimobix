@@ -577,8 +577,13 @@ fun AimobixRoot(
                         refreshIpNow(settleDelayMs = 850L)
                     }
                 },
-                onManualUpdate = {
-                    AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = true)
+                onManualUpdate = { protocolFilter ->
+                    AimobixVpnService.refreshServers(
+                        context = context,
+                        methodId = settings.selectedMethodId,
+                        fetchRemote = true,
+                        protocolFilter = protocolFilter,
+                    )
                 },
                 onTestAll = if (isProtonSelected) {
                     { protocolFilter -> AimobixVpnService.testServers(context, ProtonEngine.ID, protocolFilter) }
@@ -733,7 +738,18 @@ fun AimobixRoot(
                 onDismiss = {
                     methodSettingsOpen = false
                     if (pendingSettingsRestart && isConnected) {
-                        showReconnectNotice = true
+                        if (isProtonSelected) {
+                            // Apply Proton tunnel settings live in :proton immediately (not decorative).
+                            AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
+                            val appliedMsg = if (settings.language == AppLanguage.FA) {
+                                "تنظیمات پروتون به‌صورت زنده روی تانل اعمال شد"
+                            } else {
+                                "Proton settings applied live to the active tunnel"
+                            }
+                            Toast.makeText(context, appliedMsg, Toast.LENGTH_SHORT).show()
+                        } else {
+                            showReconnectNotice = true
+                        }
                         pendingSettingsRestart = false
                     }
                 },
