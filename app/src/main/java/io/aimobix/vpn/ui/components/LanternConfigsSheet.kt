@@ -505,8 +505,8 @@ fun LanternConfigsSheet(
                     val isOvpnTab = protoFilter == ProtonProtocol.OPENVPN_UDP.key || protoFilter == ProtonProtocol.OPENVPN_TCP.key
                     val bannerText = when {
                         tabFailedAll ->
-                            if (copy.protonFilterAll == "همه") "شبکهٔ فعلی دسترسی مستقیم به این سرورها را می‌بندد — از Auto استفاده کن یا اول Lantern را روشن کن."
-                            else "Current network blocked direct probes (0/${protonFiltered.size}) — try Auto or enable Lantern helper first."
+                            if (copy.protonFilterAll == "همه") "تست مستقیم TCP مسدود است (0/${protonFiltered.size}) — روی Auto و دکمهٔ اتصال بزن تا با WireGuard واقعی تست و وصل شود، یا اول Lantern را روشن کن."
+                            else "Direct TCP test blocked (0/${protonFiltered.size}) — tap Auto & Connect to test real WireGuard directly, or enable Lantern first."
                         isOvpnTab ->
                             if (copy.protonFilterAll == "همه") "این تب مخصوص خروجی .ovpn (نگه‌داشتن طولانی) است؛ اتصال مستقیم درون برنامه از WireGuard استفاده می‌کند."
                             else "OpenVPN rows are for .ovpn export (long-press). In-app connections run WireGuard."

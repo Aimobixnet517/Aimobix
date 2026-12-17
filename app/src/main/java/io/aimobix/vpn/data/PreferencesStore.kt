@@ -139,6 +139,9 @@ class PreferencesStore(context: Context) {
         AppLog.info(LogCategory.APP, "Selected method -> $methodId")
     }
 
+    /** Re-reads SharedPreferences into [_settings] so background services never observe stale state. */
+    fun reloadFromDisk(): AppSettings = readSettings().also { _settings.value = it }
+
     fun setTheme(
         themeId: String,
         customMono: Boolean = _settings.value.customThemeMono,

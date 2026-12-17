@@ -55,10 +55,10 @@ object GlobalDnsResolver {
 
     fun updateConfig(config: DnsConfig) {
         val prev = DnsConfigHelper.summaryLabel(activeConfig)
-        activeConfig = config
         val next = DnsConfigHelper.summaryLabel(config)
-        clearCache()
+        activeConfig = config
         if (prev != next) {
+            clearCache()
             AppLog.info(LogCategory.DNS, "Global DNS changed: $prev -> $next")
         }
     }

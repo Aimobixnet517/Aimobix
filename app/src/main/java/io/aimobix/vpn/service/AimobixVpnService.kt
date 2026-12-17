@@ -62,9 +62,9 @@ class AimobixVpnService : VpnService() {
         super.onCreate()
         val dataRoot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) dataDir else filesDir
         ConnectTrace.attachStorage(filesDir, dataRoot)
-        preferencesStore = PreferencesStore(this)
+        preferencesStore = (application as? io.aimobix.vpn.AimobixApp)?.preferencesStore ?: PreferencesStore(this)
         ProtonStore.init(this)
-        val settings = preferencesStore.settings.value
+        val settings = preferencesStore.reloadFromDisk()
         AdBlockRepository.init(this, settings.blockAds)
         GlobalDnsResolver.updateConfig(settings.dnsConfig)
         ensureNotificationChannel(this)
@@ -80,8 +80,9 @@ class AimobixVpnService : VpnService() {
         else getString(R.string.vpn_notification_connected)
 
     private fun currentPolicy(): GlobalVpnPolicy {
-        val settings = preferencesStore.settings.value
+        val settings = preferencesStore.reloadFromDisk()
         AdBlockRepository.setEnabled(settings.blockAds)
+        GlobalDnsResolver.updateConfig(settings.dnsConfig)
         return settings.toPolicy()
     }
 
