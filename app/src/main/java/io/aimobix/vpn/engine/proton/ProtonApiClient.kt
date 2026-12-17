@@ -134,24 +134,27 @@ object ProtonApiClient {
         deviceName: String,
         protonSettings: ProtonSettings? = null,
     ): String {
-        val root = JSONObject()
-            .put("ClientPublicKey", ed25519PublicPem)
-            .put("ClientPublicKeyMode", "EC")
-            .put("DeviceName", deviceName.ifBlank { "Aimobix-Android" })
-            .put("Mode", "session")
-        if (protonSettings != null) {
-            // Proton's WireGuard certificate endpoint accepts NetShield, Moderate NAT, and VPN Accelerator (SplitTCP) in `Features`
-            root.put(
-                "Features",
-                JSONObject()
-                    .put("netshield-level", protonSettings.netShieldLevel.coerceIn(0, 2))
-                    .put("randomized-nat", protonSettings.moderateNat)
-                    .put("SplitTCP", protonSettings.vpnAccelerator)
-            )
+        val safeName = deviceName.ifBlank { "Aimobix-Android" }
+        val featuresJson = if (protonSettings != null) {
+            // Proton's WireGuard certificate endpoint accepts NetShield, Moderate NAT, and VPN Accelerator (SplitTCP) in `Features`.
+            """{"netshield-level":${protonSettings.netShieldLevel.coerceIn(0, 2)},"randomized-nat":${protonSettings.moderateNat},"SplitTCP":${protonSettings.vpnAccelerator}}"""
         } else {
-            root.put("Features", JSONObject())
+            "{}"
         }
-        return root.toString()
+        return """{"ClientPublicKey":"${jsonEscape(ed25519PublicPem)}","ClientPublicKeyMode":"EC","DeviceName":"${jsonEscape(safeName)}","Mode":"session","Features":$featuresJson}"""
+    }
+
+    private fun jsonEscape(value: String): String = buildString(value.length + 8) {
+        for (ch in value) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(ch)
+            }
+        }
     }
 
     /**
