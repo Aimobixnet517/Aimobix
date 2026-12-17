@@ -150,9 +150,39 @@ class PreferencesStore(context: Context) {
             .putBoolean(KEY_THEME_CUSTOM_MONO, customMono)
             .putInt(KEY_THEME_CUSTOM_PRIMARY, customPrimaryArgb)
             .putInt(KEY_THEME_CUSTOM_SECONDARY, customSecondaryArgb)
+            .remove(KEY_PENDING_THEME_ID)
+            .remove(KEY_PENDING_THEME_MONO)
+            .remove(KEY_PENDING_THEME_PRIMARY)
+            .remove(KEY_PENDING_THEME_SECONDARY)
             .apply()
         _settings.value = readSettings()
-        AppLog.info(LogCategory.APP, "Theme changed -> $themeId (mono=$customMono)")
+        AppLog.info(LogCategory.APP, "Theme applied -> $themeId (mono=$customMono)")
+    }
+
+    /** Queues a theme choice to take effect ONLY on the next full cold app restart ("بعداً"). */
+    fun setPendingTheme(
+        themeId: String,
+        customMono: Boolean = _settings.value.customThemeMono,
+        customPrimaryArgb: Int = _settings.value.customThemePrimaryArgb,
+        customSecondaryArgb: Int = _settings.value.customThemeSecondaryArgb,
+    ) {
+        prefs.edit()
+            .putString(KEY_PENDING_THEME_ID, themeId)
+            .putBoolean(KEY_PENDING_THEME_MONO, customMono)
+            .putInt(KEY_PENDING_THEME_PRIMARY, customPrimaryArgb)
+            .putInt(KEY_PENDING_THEME_SECONDARY, customSecondaryArgb)
+            .apply()
+        AppLog.info(LogCategory.APP, "Theme queued for next full restart -> $themeId (mono=$customMono)")
+    }
+
+    /** Promotes any pending theme on cold start; returns true if a queued theme was just activated. */
+    fun consumePendingThemeIfAny(): Boolean {
+        val pendingId = prefs.getString(KEY_PENDING_THEME_ID, null)?.takeIf { it.isNotBlank() } ?: return false
+        val pMono = prefs.getBoolean(KEY_PENDING_THEME_MONO, _settings.value.customThemeMono)
+        val p1 = prefs.getInt(KEY_PENDING_THEME_PRIMARY, _settings.value.customThemePrimaryArgb)
+        val p2 = prefs.getInt(KEY_PENDING_THEME_SECONDARY, _settings.value.customThemeSecondaryArgb)
+        setTheme(pendingId, pMono, p1, p2)
+        return true
     }
 
     fun saveCachedManifest(json: String, lastCheckedMs: Long, hasNewer: Boolean, verified: Boolean) {
@@ -213,6 +243,10 @@ class PreferencesStore(context: Context) {
         private const val KEY_THEME_CUSTOM_MONO = "theme_custom_mono"
         private const val KEY_THEME_CUSTOM_PRIMARY = "theme_custom_primary"
         private const val KEY_THEME_CUSTOM_SECONDARY = "theme_custom_secondary"
+        private const val KEY_PENDING_THEME_ID = "pending_theme_id"
+        private const val KEY_PENDING_THEME_MONO = "pending_theme_mono"
+        private const val KEY_PENDING_THEME_PRIMARY = "pending_theme_primary"
+        private const val KEY_PENDING_THEME_SECONDARY = "pending_theme_secondary"
         private const val KEY_MANIFEST_JSON = "engine_manifest_json"
         private const val KEY_MANIFEST_CHECKED_MS = "engine_manifest_checked_ms"
         private const val KEY_MANIFEST_HAS_NEWER = "engine_manifest_has_newer"

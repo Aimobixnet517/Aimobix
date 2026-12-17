@@ -285,17 +285,18 @@ class ProtonEngine : VpnMethodEngine {
             out.add(ProtonTunnelService.Candidate(primaryLabel, primaryLoc, port, conf))
         }
 
-        // On Auto mode, also queue up to 2 distinct backup WireGuard servers (lowest ping first)
+        // On Auto mode, also queue up to 4 distinct backup WireGuard servers (never exclude all when direct ping fails!)
         if (isAuto) {
-            val backups = allServers
+            val pool = allServers
                 .filter {
                     it.protocol == ProtonProtocol.WIREGUARD &&
                         !it.isCustomImported &&
                         it.entryIp != primary.entryIp &&
-                        it.publicKey.isNotBlank() &&
-                        it.consecutiveFailures == 0
+                        it.publicKey.isNotBlank()
                 }
-                .distinctBy { it.entryIp }
+            val healthy = pool.filter { it.consecutiveFailures == 0 }.ifEmpty { pool }
+            val backups = healthy
+                .distinctBy { it.countryCode.ifBlank { it.entryIp } }
                 .sortedWith(
                     compareBy<ProtonServer>(
                         { if (it.delayMs > 0) 0 else 1 },
@@ -303,7 +304,7 @@ class ProtonEngine : VpnMethodEngine {
                         { it.loadPercent },
                     )
                 )
-                .take(2)
+                .take(4)
             for (srv in backups) {
                 val lbl = srv.country.ifBlank { srv.countryCode.ifBlank { srv.name } }
                 val loc = "${LanternServers.countryFlag(srv.countryCode)} $lbl".trim()

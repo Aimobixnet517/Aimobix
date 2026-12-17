@@ -180,9 +180,8 @@ object ProtonConfigBuilder {
         if ((mode == DnsMode.IPV4 || mode == DnsMode.IPV6) && endpoints.isNotEmpty()) {
             return endpoints
         }
-        if (policy.blockAds) {
-            return SpeedConfigProfile.ADGUARD_DNS_IPV4
-        }
+        // Always prefer Proton's own encrypted in-tunnel DNS (10.2.0.1 + NetShield) for AUTO/DoH/DoT:
+        // external DNS servers can stall or be blocked inside WireGuard on censored mobile networks.
         return listOf(PROTON_DEFAULT_DNS)
     }
 

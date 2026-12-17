@@ -59,6 +59,13 @@ class AimobixApp : Application() {
         SecureVault.encrypt("init")
 
         preferencesStore = PreferencesStore(this)
+        // Promote any theme queued via "بعداً" on the previous run BEFORE any UI or splash draws!
+        val activatedPending = preferencesStore.consumePendingThemeIfAny()
+        val initialPalette = io.aimobix.vpn.ui.theme.AimobixThemePalettes.resolve(preferencesStore.settings.value)
+        io.aimobix.vpn.ui.theme.AimobixColors.applyPalette(initialPalette)
+        if (activatedPending) {
+            io.aimobix.vpn.ui.theme.AppIconSwitcher.applyIconForPalette(this, initialPalette)
+        }
         publicIpService = PublicIpService()
         engineUpdateRepository = EngineUpdateRepository(this, preferencesStore)
 

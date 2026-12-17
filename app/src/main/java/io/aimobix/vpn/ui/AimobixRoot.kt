@@ -726,18 +726,17 @@ fun AimobixRoot(
                 },
                 onLater = {
                     val chosen = themeToConfirm ?: return@ThemeRestartConfirmOverlay
+                    // Queue theme ONLY — do NOT alter live colors or launcher icon until user fully closes & reopens!
                     if (chosen.id == "custom") {
-                        preferencesStore.setTheme(
+                        preferencesStore.setPendingTheme(
                             themeId = "custom",
                             customMono = pendingCustomMono,
                             customPrimaryArgb = pendingCustomPrimaryArgb,
                             customSecondaryArgb = pendingCustomSecondaryArgb,
                         )
                     } else {
-                        preferencesStore.setTheme(themeId = chosen.id)
+                        preferencesStore.setPendingTheme(themeId = chosen.id)
                     }
-                    AimobixColors.applyPalette(chosen)
-                    AppIconSwitcher.applyIconForPalette(context, chosen)
                     pendingThemePalette = null
                 },
             )

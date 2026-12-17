@@ -134,24 +134,22 @@ object AimobixThemePalettes {
     val Presets: List<AimobixThemePalette> = listOf(Amber, Emerald, Ocean, Violet, Rose, Sunset, Mono)
 
     fun buildCustom(isMono: Boolean, primaryColor: Color, secondaryColor: Color): AimobixThemePalette {
+        // Exact user-selected colors — zero unwanted shifting, tinting, or washing out!
         val c1 = primaryColor
-        val c2 = if (isMono) darken(primaryColor, 0.56f) else secondaryColor
-        val bright = lighten(c1, 0.34f)
-        val mid = lerpColor(c1, c2, 0.32f)
-        val deep = darken(c2, 0.80f)
-        val ambient = darken(c1, 0.14f)
-        val highlight = lighten(c1, 0.65f)
+        val c2 = if (isMono) primaryColor else secondaryColor
+        val mid = if (isMono) c1 else lerpColor(c1, c2, 0.50f)
+        val ambient = darken(mid, 0.16f)
         val iconKey = nearestIconKey(c1, isMono)
         return AimobixThemePalette(
             id = "custom",
             nameFa = "سفارشی",
             nameEn = "Custom",
-            bright = bright,
+            bright = c1,
             mid = mid,
             primary = c1,
-            deep = deep,
+            deep = c2,
             ambientGlow = ambient,
-            wordmarkHighlight = highlight,
+            wordmarkHighlight = c1,
             iconKey = iconKey,
             isMono = isMono,
         )
@@ -245,6 +243,8 @@ object AimobixColors {
         private set
     var BorderGlow by mutableStateOf(AimobixThemePalettes.Amber.primary.copy(alpha = 0.34f))
         private set
+    var OnPrimary by mutableStateOf(Color(0xFF07080C))
+        private set
     var ActivePalette by mutableStateOf(AimobixThemePalettes.Amber)
         private set
 
@@ -264,7 +264,11 @@ object AimobixColors {
         AmbientGlow = palette.ambientGlow
         WordmarkHighlight = palette.wordmarkHighlight
         BorderGlow = palette.primary.copy(alpha = 0.34f)
+        OnPrimary = contrastOn(palette.primary)
     }
+
+    fun contrastOn(background: Color): Color =
+        if (background.luminance() > 0.45f) Color(0xFF07080C) else Color.White
 }
 
 private val AimobixTypography = Typography(

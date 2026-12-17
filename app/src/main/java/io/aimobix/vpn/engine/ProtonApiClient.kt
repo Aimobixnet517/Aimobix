@@ -560,6 +560,12 @@ object ProtonApiClient {
         ProtonStore.saveServers(sorted)
         onBatchUpdated(sorted)
         AppLog.info(LogCategory.PROTON, "Tab test [$filterKey] finished: $okCount reachable, $failCount failed")
+        if (okCount == 0 && failCount > 0 && filterKey != "all") {
+            AppLog.warn(
+                LogCategory.PROTON,
+                "All [$filterKey] tests timed out on current network — ISP may drop TCP 443/8443 directly; use Lantern helper or WireGuard Auto."
+            )
+        }
         sorted
     }
 
@@ -582,9 +588,9 @@ object ProtonApiClient {
             val t0 = SystemClock.elapsedRealtime()
             try {
                 Socket().use { s ->
-                    s.soTimeout = 1_600
+                    s.soTimeout = 1_100
                     s.tcpNoDelay = true
-                    s.connect(InetSocketAddress(host, port), 1_400)
+                    s.connect(InetSocketAddress(host, port), 1_000)
                     val out = s.getOutputStream()
                     out.write(clientHello)
                     out.flush()

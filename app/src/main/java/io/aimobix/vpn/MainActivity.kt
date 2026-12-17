@@ -55,8 +55,17 @@ class MainActivity : ComponentActivity() {
         ConnectTrace.attachStorage(filesDir, dataRoot)
 
         val app = application as AimobixApp
-        // Apply saved dynamic theme BEFORE first Compose frame so SplashOverlay matches immediately!
-        AimobixColors.applyPalette(AimobixThemePalettes.resolve(app.preferencesStore.settings.value))
+        // Also promote any queued "بعداً" theme on a fresh Activity launch (e.g. Back-exit + reopen without OS kill)
+        if (savedInstanceState == null) {
+            val promoted = app.preferencesStore.consumePendingThemeIfAny()
+            val resolved = AimobixThemePalettes.resolve(app.preferencesStore.settings.value)
+            AimobixColors.applyPalette(resolved)
+            if (promoted) {
+                io.aimobix.vpn.ui.theme.AppIconSwitcher.applyIconForPalette(this, resolved)
+            }
+        } else {
+            AimobixColors.applyPalette(AimobixThemePalettes.resolve(app.preferencesStore.settings.value))
+        }
 
         setContent {
             val appSettings by app.preferencesStore.settings.collectAsState()

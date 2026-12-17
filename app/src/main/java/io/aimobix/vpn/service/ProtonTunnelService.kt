@@ -58,8 +58,10 @@ class ProtonTunnelService : VpnService() {
 
     private val probeClient = OkHttpClient.Builder()
         .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
-        .connectTimeout(3_800, TimeUnit.MILLISECONDS)
-        .readTimeout(3_800, TimeUnit.MILLISECONDS)
+        .connectTimeout(2_500, TimeUnit.MILLISECONDS)
+        .readTimeout(2_500, TimeUnit.MILLISECONDS)
+        .writeTimeout(2_500, TimeUnit.MILLISECONDS)
+        .callTimeout(3_500, TimeUnit.MILLISECONDS)
         .followRedirects(false)
         .retryOnConnectionFailure(false)
         .build()
@@ -265,10 +267,15 @@ class ProtonTunnelService : VpnService() {
         isReload: Boolean,
         onRxSeen: () -> Unit,
     ): Triple<Boolean, Int, String> {
-        // Trigger immediate outbound packet so WG initiates handshake at t≈100ms
+        // Trigger immediate outbound packet using raw IP (zero DNS wait!) so WG initiates handshake at t≈100ms
         val kickJob = serviceScope.launch {
-            delay(120L)
-            runCatching { probeHttpsOnce() }
+            delay(100L)
+            runCatching {
+                java.net.Socket().use { s ->
+                    s.soTimeout = 1_200
+                    s.connect(java.net.InetSocketAddress("1.1.1.1", 443), 1_200)
+                }
+            }
         }
         val deadline = SystemClock.elapsedRealtime() + HANDSHAKE_WAIT_MS
         var rxConfirmed = false
@@ -279,7 +286,7 @@ class ProtonTunnelService : VpnService() {
                 onRxSeen()
                 break
             }
-            delay(280L)
+            delay(240L)
         }
         kickJob.cancel()
         if (cancelAttempt) return Triple(false, 0, "Cancelled")
@@ -294,39 +301,66 @@ class ProtonTunnelService : VpnService() {
         if (!isReload) {
             emitState(STATE_CONNECTING, cand.location, "Verifying real internet traffic…", "")
         }
-        // Now verify real HTTP/HTTPS traffic actually flows through the Proton tunnel!
         repeat(2) { attempt ->
             if (cancelAttempt) return Triple(false, 0, "Cancelled")
             val rtt = probeHttpsOnce()
             if (rtt > 0) {
+                emitLog("Tunnel verified OK on port=${cand.port} (${rtt}ms)")
                 return Triple(true, rtt, "")
             }
-            if (attempt == 0) delay(350L)
+            if (attempt == 0) delay(300L)
         }
+        emitLog("WG rx>0 on port=${cand.port} but HTTPS probe failed", isWarn = true)
         return Triple(false, 0, "Server replied but HTTPS data probe failed")
     }
 
     /** Returns measured RTT in ms if a real HTTPS endpoint responds cleanly through the active tunnel, else -1. */
     private fun probeHttpsOnce(): Int {
+        // Check raw IP FIRST so slow/blocked DNS never hangs verification for 60s!
         val urls = listOf(
-            "https://www.gstatic.com/generate_204",
-            "https://cp.cloudflare.com/generate_204",
             "https://1.1.1.1/cdn-cgi/trace",
+            "https://cp.cloudflare.com/generate_204",
+            "https://www.gstatic.com/generate_204",
         )
         for (u in urls) {
+            if (cancelAttempt) return -1
             val t0 = SystemClock.elapsedRealtime()
-            val ok = runCatching {
+            val result = runCatching {
                 val req = Request.Builder()
                     .url(u)
                     .header("Cache-Control", "no-cache")
                     .get()
                     .build()
                 probeClient.newCall(req).execute().use { resp ->
-                    resp.code in listOf(200, 204, 301, 302)
+                    resp.code
                 }
+            }
+            val code = result.getOrNull()
+            val ms = (SystemClock.elapsedRealtime() - t0).toInt().coerceAtLeast(1)
+            if (code != null && code in listOf(200, 204, 301, 302)) {
+                emitLog("HTTPS OK $u ($code, ${ms}ms)")
+                return ms
+            } else {
+                val reason = result.exceptionOrNull()?.let { "${it::class.java.simpleName}: ${it.message.orEmpty().take(60)}" }
+                    ?: "HTTP $code"
+                emitLog("HTTPS fail $u -> $reason", isWarn = true)
+            }
+        }
+        // Final fast raw TCP 443 fallback directly to 1.1.1.1 & 8.8.8.8
+        for (ip in listOf("1.1.1.1", "8.8.8.8")) {
+            if (cancelAttempt) return -1
+            val t0 = SystemClock.elapsedRealtime()
+            val ok = runCatching {
+                java.net.Socket().use { s ->
+                    s.soTimeout = 2_000
+                    s.connect(java.net.InetSocketAddress(ip, 443), 2_000)
+                }
+                true
             }.getOrDefault(false)
             if (ok) {
-                return (SystemClock.elapsedRealtime() - t0).toInt().coerceAtLeast(1)
+                val ms = (SystemClock.elapsedRealtime() - t0).toInt().coerceAtLeast(1)
+                emitLog("TCP/443 fallback OK $ip (${ms}ms)")
+                return ms
             }
         }
         return -1
