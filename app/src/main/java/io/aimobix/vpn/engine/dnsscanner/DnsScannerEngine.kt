@@ -44,14 +44,12 @@ class DnsScannerEngine : VpnMethodEngine {
         id = ID,
         nameFa = "اسکنر دی‌ان‌اس",
         nameEn = "DNS Scanner",
-        shortTagFa = "ایکس‌باکس",
-        shortTagEn = "Xbox DNS",
-        subtitleFa = "تست زنده ضدتحریم و عادی برای کنسول ایکس‌باکس با به‌روزرسانی روزانه",
-        subtitleEn = "Daily-updated live anti-sanction & clean DNS scanner for Xbox console",
-        isAvailable = true,
-        isComingSoon = false,
+        engineTag = "Xbox DNS",
         supportsConfigs = false,
         supportsMethodSettings = false,
+        supportsAuthWebView = false,
+        isAvailable = true,
+        isComingSoon = false,
     )
 
     override val isCoreBundled: Boolean = true
