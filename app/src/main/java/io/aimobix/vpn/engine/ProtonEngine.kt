@@ -90,6 +90,10 @@ class ProtonEngine : VpnMethodEngine {
                     if (workingPort > 0) {
                         ProtonStore.setLastWorkingWgPort(workingPort)
                     }
+                    val workingTag = intent.getStringExtra(ProtonTunnelService.EXTRA_WORKING_TAG).orEmpty()
+                    if (workingTag.isNotBlank()) {
+                        ProtonStore.setLastWorkingWgTag(workingTag)
+                    }
                     if (location.isNotBlank()) {
                         activeLocation = location
                         VpnStateBus.updateLocation(location)
@@ -289,7 +293,15 @@ class ProtonEngine : VpnMethodEngine {
 
         val out = mutableListOf<ProtonTunnelService.Candidate>()
         val lastPort = ProtonStore.getLastWorkingWgPort().takeIf { it in ProtonSession.OFFICIAL_WG_PORTS } ?: 51820
+        val lastWorkingTag = ProtonStore.getLastWorkingWgTag()
         val pSettings = policy.protonSettings
+        val anyCachedV6 = allServers.any { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
+        val effectiveIpMode = if (pSettings.ipMode == "ipv6" && !anyCachedV6) {
+            AppLog.warn(LogCategory.PROTON, "ipMode=ipv6 set but 0 cached servers have EntryIPv6 yet — falling back to auto until Sync IPv6 completes")
+            "auto"
+        } else {
+            pSettings.ipMode
+        }
 
         fun makeCandidate(srv: ProtonServer): ProtonTunnelService.Candidate {
             val lbl = srv.country.ifBlank { srv.countryCode.ifBlank { srv.name } }
@@ -310,43 +322,43 @@ class ProtonEngine : VpnMethodEngine {
                 entryIp = srv.entryIp,
                 entryIpv6 = srv.entryIpv6,
                 transportMode = pSettings.transportMode,
-                ipMode = pSettings.ipMode,
+                ipMode = effectiveIpMode,
                 useRelay = true,
+                tag = srv.tag,
             )
         }
 
-        // One candidate per server because ProtonStealthRelay races V6/U6/V4/U4 simultaneously!
+        // Primary server goes #1 (even when user picks a specific node like NL-FREE#106),
+        // followed by up to 9 diverse backups so a single blocked free server NEVER kills Connect!
         out.add(makeCandidate(primary))
 
-        // On Auto mode, queue up to 6 distinct countries — IPv6-capable Stealth servers ALWAYS first!
-        if (isAuto) {
-            val preferredCountries = setOf("NL", "DE", "US", "CH", "SE", "NO", "PL", "RO", "JP")
-            val pool = allServers
-                .filter {
-                    it.protocol == ProtonProtocol.WIREGUARD &&
-                        !it.isCustomImported &&
-                        it.entryIp != primary.entryIp &&
-                        it.publicKey.isNotBlank() &&
-                        (!pSettings.freeOnly || it.tier == 0) &&
-                        (!pSettings.hideHighLoad || it.loadPercent <= 80) &&
-                        (!pSettings.ipv6Only || it.entryIpv6.isNotBlank())
-                }
-            val healthy = pool.filter { it.consecutiveFailures == 0 }.ifEmpty { pool }
-            val backups = healthy
-                .distinctBy { it.countryCode.ifBlank { it.entryIp } }
-                .sortedWith(
-                    compareBy<ProtonServer>(
-                        { if (it.entryIpv6.isNotBlank()) 0 else 1 },
-                        { if (it.delayMs > 0) 0 else 1 },
-                        { if (it.delayMs > 0) it.delayMs else Int.MAX_VALUE },
-                        { if (it.countryCode.uppercase() in preferredCountries) 0 else 1 },
-                        { it.loadPercent },
-                    )
-                )
-                .take(6)
-            for (srv in backups) {
-                out.add(makeCandidate(srv))
+        val preferredCountries = setOf("US", "DE", "CH", "SE", "NO", "PL", "RO", "NL", "JP")
+        val pool = allServers
+            .filter {
+                it.protocol == ProtonProtocol.WIREGUARD &&
+                    !it.isCustomImported &&
+                    it.entryIp != primary.entryIp &&
+                    it.publicKey.isNotBlank() &&
+                    (!pSettings.freeOnly || it.tier == 0) &&
+                    (!pSettings.hideHighLoad || it.loadPercent <= 80) &&
+                    (!pSettings.ipv6Only || !anyCachedV6 || it.entryIpv6.isNotBlank())
             }
+        val healthy = pool.filter { it.consecutiveFailures == 0 }.ifEmpty { pool }
+        val rankedBackups = healthy
+            .distinctBy { it.countryCode.ifBlank { it.entryIp } }
+            .sortedWith(
+                compareBy<ProtonServer>(
+                    { if (lastWorkingTag.isNotBlank() && it.tag == lastWorkingTag) 0 else 1 },
+                    { if (it.entryIpv6.isNotBlank()) 0 else 1 },
+                    { if (it.delayMs > 0) 0 else 1 },
+                    { if (it.delayMs > 0) it.delayMs else Int.MAX_VALUE },
+                    { if (it.countryCode.uppercase() in preferredCountries) 0 else 1 },
+                    { it.loadPercent },
+                )
+            )
+            .take(if (isAuto) 9 else 7)
+        for (srv in rankedBackups) {
+            out.add(makeCandidate(srv))
         }
         return out
     }
@@ -432,11 +444,12 @@ class ProtonEngine : VpnMethodEngine {
                 ProtonApiClient.probeServersLatency(list, filterKey) { updated ->
                     val selected = ProtonStore.getSelectedTag()
                     val ps = liveProtonSettings()
+                    val anyV6 = updated.any { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
                     val items = updated.filter { s ->
                         s.isCustomImported || (
                             (!ps.freeOnly || s.tier == 0) &&
                                 (!ps.hideHighLoad || s.loadPercent <= 80) &&
-                                (!ps.ipv6Only || s.entryIpv6.isNotBlank())
+                                (!ps.ipv6Only || !anyV6 || s.entryIpv6.isNotBlank())
                             )
                     }.map { it.toConfigItem(selected, isTesting = true) }
                     VpnStateBus.updateServerConfigs(items, selected)
@@ -512,19 +525,22 @@ class ProtonEngine : VpnMethodEngine {
                 }?.let { return it }
             }
         }
+        val lastWorkingTag = ProtonStore.getLastWorkingWgTag()
+        val anyCachedV6 = servers.any { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
         val wgUsable = servers.filter {
             it.protocol == ProtonProtocol.WIREGUARD &&
                 (it.publicKey.isNotBlank() || it.customWgConf.isNotBlank()) &&
                 (!pSettings.freeOnly || it.tier == 0 || it.isCustomImported) &&
                 (!pSettings.hideHighLoad || it.loadPercent <= 80 || it.isCustomImported) &&
-                (!pSettings.ipv6Only || it.entryIpv6.isNotBlank() || it.isCustomImported)
+                (!pSettings.ipv6Only || !anyCachedV6 || it.entryIpv6.isNotBlank() || it.isCustomImported)
         }.ifEmpty {
             servers.filter { it.protocol == ProtonProtocol.WIREGUARD && (it.publicKey.isNotBlank() || it.customWgConf.isNotBlank()) }
         }
-        val preferredCountries = listOf("NL", "DE", "US", "CH", "SE", "NO", "PL", "RO", "JP")
+        val preferredCountries = listOf("US", "DE", "CH", "SE", "NO", "PL", "RO", "NL", "JP")
         return wgUsable.firstOrNull { it.isCustomImported }
             ?: wgUsable.sortedWith(
                 compareBy<ProtonServer>(
+                    { if (lastWorkingTag.isNotBlank() && it.tag == lastWorkingTag) 0 else 1 },
                     { if (it.entryIpv6.isNotBlank()) 0 else 1 },
                     { if (it.delayMs > 0 && it.consecutiveFailures == 0) 0 else 1 },
                     { if (it.delayMs > 0 && it.consecutiveFailures == 0) it.delayMs else Int.MAX_VALUE },
@@ -538,11 +554,13 @@ class ProtonEngine : VpnMethodEngine {
         val selected = ProtonStore.getSelectedTag()
         val singleBusy = VpnStateBus.testingServerTags.value
         val ps = liveProtonSettings()
-        val filtered = ProtonStore.getServers().filter { s ->
+        val all = ProtonStore.getServers()
+        val anyV6 = all.any { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
+        val filtered = all.filter { s ->
             s.isCustomImported || (
                 (!ps.freeOnly || s.tier == 0) &&
                     (!ps.hideHighLoad || s.loadPercent <= 80) &&
-                    (!ps.ipv6Only || s.entryIpv6.isNotBlank())
+                    (!ps.ipv6Only || !anyV6 || s.entryIpv6.isNotBlank())
                 )
         }
         val items = filtered.map {

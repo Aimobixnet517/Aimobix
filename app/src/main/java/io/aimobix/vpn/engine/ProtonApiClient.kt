@@ -45,10 +45,12 @@ import kotlin.coroutines.resumeWithException
 object ProtonApiClient {
 
     private val API_BASE_URLS = listOf(
+        "https://account.protonvpn.com",
         "https://account.proton.me",
         "https://vpn-api.proton.me",
-        "https://account.protonvpn.com",
     )
+    private const val BACKFILL_RETRY_COOLDOWN_MS = 60_000L
+    @Volatile private var lastBackfillFailAtMs: Long = 0L
     private val JSON_MEDIA = "application/json".toMediaType()
     private val rng = SecureRandom()
 
@@ -65,6 +67,7 @@ object ProtonApiClient {
         val ok: Boolean,
         val serverCount: Int = 0,
         val wgCount: Int = 0,
+        val ipv6Count: Int = 0,
         val ovpnUdpCount: Int = 0,
         val ovpnTcpCount: Int = 0,
         val countryCount: Int = 0,
@@ -150,53 +153,77 @@ object ProtonApiClient {
 
     /**
      * Automatically backfills `EntryIPv6` addresses into existing cached servers when upgrading
-     * from a pre-Stealth build (`vc77` or earlier), using the saved session cookie — zero re-login needed.
+     * from a pre-Stealth build (`vc77` or earlier), using **`?WithIpV6=1`** (Proton omits `EntryIPv6`
+     * completely without it!). Logs exact per-host HTTP codes / exceptions instead of swallowing them.
      */
-    suspend fun ensureEntryIpv6Backfill(session: ProtonSession, protonSettings: ProtonSettings): Int =
+    suspend fun ensureEntryIpv6Backfill(session: ProtonSession, protonSettings: ProtonSettings, force: Boolean = false): Int =
         withContext(Dispatchers.IO) {
             val current = ProtonStore.getServers()
-            val hasAnyV6 = current.any { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
-            if (hasAnyV6 || !session.isLoggedIn || session.authToken == "cookie-session") {
-                return@withContext current.count { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
+            val existingV6 = current.count { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
+            if (existingV6 > 0 || !session.isLoggedIn || session.authToken == "cookie-session") {
+                return@withContext existingV6
             }
-            AppLog.info(LogCategory.PROTON, "Existing server cache has no EntryIPv6 — fetching Proton logicals for Stealth IPv6…")
+            val now = SystemClock.elapsedRealtime()
+            if (!force && lastBackfillFailAtMs > 0L && (now - lastBackfillFailAtMs) < BACKFILL_RETRY_COOLDOWN_MS) {
+                AppLog.info(LogCategory.PROTON, "Skipping direct EntryIPv6 backfill (recent fail cooldown) — use Sync IPv6 or wait")
+                return@withContext 0
+            }
+            AppLog.info(LogCategory.PROTON, "Existing server cache has no EntryIPv6 — fetching logicals?WithIpV6=1…")
             val cookieHeader = buildString {
                 append("AUTH-").append(session.uid).append('=').append(session.authToken)
                 if (session.sessionId.isNotBlank()) append("; Session-Id=").append(session.sessionId)
             }
             val webVer = session.appVersion.ifBlank { ProtonSession.DEFAULT_WEB_APP_VERSION }
             for (base in API_BASE_URLS) {
-                val req = Request.Builder()
-                    .url("$base/api/vpn/v1/logicals")
-                    .header("Accept", "application/vnd.protonmail.v1+json")
-                    .header("x-pm-appversion", webVer)
-                    .header("x-pm-uid", session.uid)
-                    .header("Cookie", cookieHeader)
-                    .get()
-                    .build()
-                val res = runCatching { executeCancellable(req) }.getOrNull() ?: continue
-                if (res.code == 200 && res.body.contains("LogicalServers")) {
-                    val freshBase = ProtonConfigBuilder.parseLogicalsJson(
-                        rawJson = res.body,
-                        freeOnly = protonSettings.freeOnly || session.maxTier == 0,
-                        hideHighLoad = protonSettings.hideHighLoad,
-                        maxTier = session.maxTier.coerceAtLeast(0),
-                        excludeSecureCore = true,
-                        excludeTor = true,
-                    )
-                    if (freshBase.isNotEmpty()) {
-                        val customExisting = current.filter { it.isCustomImported }
-                        val prevMap = current.associateBy { it.tag }
-                        val expanded = ProtonConfigBuilder.expandAllProtocols(freshBase, prevMap)
-                        val merged = customExisting + expanded
-                        ProtonStore.saveServers(merged)
-                        val v6Count = merged.count { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
-                        AppLog.info(LogCategory.PROTON, "Backfilled EntryIPv6 on $v6Count/${merged.count { it.protocol == ProtonProtocol.WIREGUARD }} WG servers via $base")
-                        return@withContext v6Count
+                val urls = listOf(
+                    "$base/api/vpn/v1/logicals?WithIpV6=1&SecureCoreFilter=0" to ProtonSession.FULL_LIST_APP_VERSION,
+                    "$base/api/vpn/v1/logicals?WithIpV6=1" to webVer,
+                )
+                for ((url, ver) in urls) {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Accept", "application/vnd.protonmail.v1+json")
+                        .header("x-pm-appversion", ver)
+                        .header("x-pm-uid", session.uid)
+                        .header("Cookie", cookieHeader)
+                        .get()
+                        .build()
+                    val res = try {
+                        executeCancellable(req)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        AppLog.warn(LogCategory.PROTON, "IPv6 backfill $base failed: ${t.javaClass.simpleName}: ${t.message?.take(70).orEmpty()}")
+                        break // Skip second URL on an unreachable host immediately!
+                    }
+                    if (res.code == 200 && res.body.contains("LogicalServers")) {
+                        val freshBase = ProtonConfigBuilder.parseLogicalsJson(
+                            rawJson = res.body,
+                            freeOnly = protonSettings.freeOnly || session.maxTier == 0,
+                            hideHighLoad = false, // Capture EntryIPv6 for every server; UI filter handles load!
+                            maxTier = session.maxTier.coerceAtLeast(0),
+                            excludeSecureCore = true,
+                            excludeTor = true,
+                        )
+                        if (freshBase.isNotEmpty()) {
+                            val customExisting = current.filter { it.isCustomImported }
+                            val prevMap = current.associateBy { it.tag }
+                            val expanded = ProtonConfigBuilder.expandAllProtocols(freshBase, prevMap)
+                            val merged = customExisting + expanded
+                            ProtonStore.saveServers(merged)
+                            lastBackfillFailAtMs = 0L
+                            val v6Count = merged.count { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
+                            AppLog.info(LogCategory.PROTON, "Backfilled EntryIPv6 on $v6Count/${merged.count { it.protocol == ProtonProtocol.WIREGUARD }} WG servers via $base")
+                            return@withContext v6Count
+                        }
+                    } else {
+                        AppLog.warn(LogCategory.PROTON, "IPv6 backfill $base HTTP ${res.code}: ${res.body.take(80)}")
+                        if (res.code == 401 || res.code == 403) break
                     }
                 }
             }
-            AppLog.warn(LogCategory.PROTON, "EntryIPv6 backfill failed (API unreachable directly) — will try IPv4 Stealth/UDP; use Sync if needed")
+            lastBackfillFailAtMs = now
+            AppLog.warn(LogCategory.PROTON, "EntryIPv6 backfill failed on all hosts — tap Sync IPv6 (can route via Lantern)")
             0
         }
 
@@ -377,6 +404,7 @@ object ProtonApiClient {
             activeSession = activeSession.copy(fetchedAtEpochMs = System.currentTimeMillis())
             ProtonStore.saveSession(activeSession)
             ProtonStore.saveServers(merged)
+            lastBackfillFailAtMs = 0L
 
             val wg = merged.count { it.protocol == ProtonProtocol.WIREGUARD }
             val v6 = merged.count { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
@@ -392,6 +420,7 @@ object ProtonApiClient {
                 ok = true,
                 serverCount = merged.size,
                 wgCount = wg,
+                ipv6Count = v6,
                 ovpnUdpCount = udp,
                 ovpnTcpCount = tcp,
                 countryCount = countries,
@@ -486,14 +515,16 @@ object ProtonApiClient {
                 }
             }
 
-            // 3. Fetch standard logical servers (`SecureCoreFilter=0` matches official app)
-            ProtonStore.updateSyncStatus(syncing = true, status = "Fetching Proton servers…")
+            // 3. Fetch standard logical servers WITH `WithIpV6=1` (Proton omits EntryIPv6 without it!)
+            lastBackfillFailAtMs = 0L
+            ProtonStore.updateSyncStatus(syncing = true, status = "Fetching Proton servers (with IPv6)…")
             var logicalsJson = ""
             var usedVer = webVer
             val candidates = listOf(
-                "$activeBase/api/vpn/v1/logicals?SecureCoreFilter=0" to ProtonSession.FULL_LIST_APP_VERSION,
-                "$activeBase/api/vpn/v1/logicals?SecureCoreFilter=0" to webVer,
-                "$activeBase/api/vpn/logicals" to webVer,
+                "$activeBase/api/vpn/v1/logicals?WithIpV6=1&SecureCoreFilter=0" to ProtonSession.FULL_LIST_APP_VERSION,
+                "$activeBase/api/vpn/v1/logicals?WithIpV6=1&SecureCoreFilter=0" to webVer,
+                "$activeBase/api/vpn/v1/logicals?WithIpV6=1" to webVer,
+                "$activeBase/api/vpn/logicals?WithIpV6=1" to webVer,
             )
             for ((url, ver) in candidates) {
                 val req = Request.Builder()

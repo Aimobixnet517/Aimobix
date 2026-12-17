@@ -352,9 +352,9 @@ fun ProtonAuthWebViewDialog(
                 let logicalsText = '';
                 let usedVer = webVer;
                 const attempts = [
-                  ['/api/vpn/v1/logicals?SecureCoreFilter=0', $fullVer],
-                  ['/api/vpn/v1/logicals?SecureCoreFilter=0', webVer],
-                  ['/api/vpn/logicals', webVer]
+                  ['/api/vpn/v1/logicals?WithIpV6=1&SecureCoreFilter=0', $fullVer],
+                  ['/api/vpn/v1/logicals?WithIpV6=1&SecureCoreFilter=0', webVer],
+                  ['/api/vpn/v1/logicals?WithIpV6=1', webVer]
                 ];
                 for (const [u, v] of attempts) {
                   try {

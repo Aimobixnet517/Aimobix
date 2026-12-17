@@ -60,10 +60,10 @@ class ProtonTunnelService : VpnService() {
 
     private val probeClient = OkHttpClient.Builder()
         .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
-        .connectTimeout(3_000, TimeUnit.MILLISECONDS)
-        .readTimeout(3_000, TimeUnit.MILLISECONDS)
-        .writeTimeout(3_000, TimeUnit.MILLISECONDS)
-        .callTimeout(4_000, TimeUnit.MILLISECONDS)
+        .connectTimeout(2_500, TimeUnit.MILLISECONDS)
+        .readTimeout(2_500, TimeUnit.MILLISECONDS)
+        .writeTimeout(2_500, TimeUnit.MILLISECONDS)
+        .callTimeout(3_500, TimeUnit.MILLISECONDS)
         .followRedirects(false)
         .retryOnConnectionFailure(false)
         .build()
@@ -273,7 +273,7 @@ class ProtonTunnelService : VpnService() {
                         activeLocation = cand.location
                         activeDetail = "${cand.label} • $laneTag (${verified.second}ms)"
                         promoteForeground(cand.location.ifBlank { "Proton VPN" })
-                        emitState(STATE_CONNECTED, cand.location, activeDetail, "", workingPort = cand.port)
+                        emitState(STATE_CONNECTED, cand.location, activeDetail, "", workingPort = cand.port, workingTag = cand.tag)
                         startStatsLoop(goBackend)
                         return@withLock
                     } else {
@@ -525,7 +525,7 @@ class ProtonTunnelService : VpnService() {
         sendBroadcast(intent)
     }
 
-    private fun emitState(state: String, location: String, detail: String, error: String, workingPort: Int = 0) {
+    private fun emitState(state: String, location: String, detail: String, error: String, workingPort: Int = 0, workingTag: String = "") {
         val intent = Intent(BROADCAST_STATE).apply {
             setPackage(packageName)
             putExtra(EXTRA_STATE, state)
@@ -533,6 +533,7 @@ class ProtonTunnelService : VpnService() {
             putExtra(EXTRA_DETAIL, detail)
             putExtra(EXTRA_ERROR, error)
             if (workingPort > 0) putExtra(EXTRA_WORKING_PORT, workingPort)
+            if (workingTag.isNotBlank()) putExtra(EXTRA_WORKING_TAG, workingTag)
         }
         sendBroadcast(intent)
     }
@@ -619,6 +620,7 @@ class ProtonTunnelService : VpnService() {
         val transportMode: String = "auto",
         val ipMode: String = "auto",
         val useRelay: Boolean = true,
+        val tag: String = "",
     )
 
     companion object {
@@ -632,6 +634,7 @@ class ProtonTunnelService : VpnService() {
         const val EXTRA_DETAIL = "detail"
         const val EXTRA_ERROR = "error"
         const val EXTRA_WORKING_PORT = "working_port"
+        const val EXTRA_WORKING_TAG = "working_tag"
         const val EXTRA_RX_BYTES = "rx_bytes"
         const val EXTRA_TX_BYTES = "tx_bytes"
 
@@ -645,8 +648,8 @@ class ProtonTunnelService : VpnService() {
         private const val NOTIFICATION_ID = 1002
         private const val ACTIVE_WG_FILE = ".active_wg.enc"
         private const val ERROR_FILE = "last_proton_error.txt"
-        private const val HANDSHAKE_WAIT_MS = 4_000L
-        private const val RELAY_DATA_WAIT_MS = 8_500L
+        private const val HANDSHAKE_WAIT_MS = 3_500L
+        private const val RELAY_DATA_WAIT_MS = 6_500L
 
         private fun activeConfigFile(context: Context): File =
             File(File(context.filesDir, "proton").apply { mkdirs() }, ACTIVE_WG_FILE)
@@ -665,6 +668,7 @@ class ProtonTunnelService : VpnService() {
                         .put("transportMode", c.transportMode)
                         .put("ipMode", c.ipMode)
                         .put("useRelay", c.useRelay)
+                        .put("tag", c.tag)
                 )
             }
             val f = activeConfigFile(context)
@@ -700,6 +704,7 @@ class ProtonTunnelService : VpnService() {
                                     transportMode = o.optString("transportMode", "auto"),
                                     ipMode = o.optString("ipMode", "auto"),
                                     useRelay = o.optBoolean("useRelay", false),
+                                    tag = o.optString("tag"),
                                 )
                             )
                         }

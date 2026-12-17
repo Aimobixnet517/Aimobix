@@ -503,7 +503,12 @@ fun MethodSettingsSheet(
                         // Real server list filters
                         MethodToggleCard(
                             title = if (isFa) "فقط سرورهای دارای IPv6 Stealth" else "IPv6 Stealth servers only",
-                            subtitle = if (isFa) "مخفی کردن سرورهایی که EntryIPv6 ندارند" else "Show only WireGuard nodes advertising EntryIPv6",
+                            subtitle = if (protonSettings.ipv6Only && v6Ready == 0) {
+                                if (isFa) "هنوز هیچ سرور IPv6 دریافت نشده — ابتدا دکمه «به‌روزرسانی IPv6» را بزنید"
+                                else "0 cached IPv6 nodes yet — tap Sync IPv6 below first"
+                            } else {
+                                if (isFa) "مخفی کردن سرورهایی که EntryIPv6 ندارند" else "Show only WireGuard nodes advertising EntryIPv6"
+                            },
                             checked = protonSettings.ipv6Only,
                             onCheckedChange = { onUpdateProtonSettings(protonSettings.copy(ipv6Only = it)) },
                         )

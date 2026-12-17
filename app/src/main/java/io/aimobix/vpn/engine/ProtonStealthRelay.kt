@@ -221,8 +221,11 @@ class ProtonStealthRelay(
             onLog("Relay: $lastNote", true)
             return
         }
+        val cm = appCtx.getSystemService(ConnectivityManager::class.java)
+        val physIf = physicalNet?.let { runCatching { cm?.getLinkProperties(it)?.interfaceName }.getOrNull() } ?: "none"
+        val activeIf = cm?.activeNetwork?.let { runCatching { cm.getLinkProperties(it)?.interfaceName }.getOrNull() } ?: "none"
         onLog(
-            "Relay listening 127.0.0.1:$localPort lanes=${enabledLanes.joinToString(",") { it.id }} physV6=$hasDeviceV6",
+            "Relay listening 127.0.0.1:$localPort lanes=${enabledLanes.joinToString(",") { it.id }} physIf=$physIf activeIf=$activeIf physV6=$hasDeviceV6",
             false,
         )
         thread(name = "prt-relay-up", isDaemon = true) { pumpUp() }
@@ -483,10 +486,10 @@ class ProtonStealthRelay(
         private const val SEND_QUEUE = 128
         private const val RECENT_MAX = 24
         private const val RECENT_MAX_AGE_MS = 8_000L
-        private const val CONNECT_V6_MS = 4_500
-        private const val CONNECT_V4_MS = 4_000
-        private const val TLS_HANDSHAKE_MS = 5_000
-        private const val UDP_DELAY_MS = 450L
+        private const val CONNECT_V6_MS = 3_500
+        private const val CONNECT_V4_MS = 3_000
+        private const val TLS_HANDSHAKE_MS = 3_500
+        private const val UDP_DELAY_MS = 550L
 
         private val IP_SCRUB = Regex("/?\\[?[0-9a-fA-F]*[:.][0-9a-fA-F:.]{5,}\\]?(\\s*\\(port \\d+\\))?")
         private val RNG = SecureRandom()
@@ -540,7 +543,7 @@ class ProtonStealthRelay(
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 3
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
                     else -> 1
-                } + (if (net == active) 2 else 0) + (if (hasUsableIpv6(context, net)) 1 else 0)
+                } + (if (net == active) 6 else 0) + (if (hasUsableIpv6(context, net)) 1 else 0)
                 net to score
             }
             return candidates.maxByOrNull { it.second }?.first

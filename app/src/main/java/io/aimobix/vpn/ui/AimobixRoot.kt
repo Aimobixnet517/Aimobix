@@ -664,13 +664,24 @@ fun AimobixRoot(
                         val s = ProtonStore.getSession()
                         val res = ProtonApiClient.syncAccountConfigs(s, settings.protonSettings)
                         AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
-                        val msg = if (res.ok) {
-                            if (settings.language == AppLanguage.FA) "سرورها و IPv6 به‌روزرسانی شد (${res.wgCount} WG)"
-                            else "Synced ${res.wgCount} WireGuard servers + IPv6"
+                        if (res.ok) {
+                            val msg = if (settings.language == AppLanguage.FA) {
+                                "دریافت موفق: ${res.wgCount} سرور WG (${res.ipv6Count} دارای IPv6 Stealth)"
+                            } else {
+                                "Synced ${res.wgCount} WG servers (${res.ipv6Count} with IPv6 Stealth)"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                         } else {
-                            res.error ?: "Sync failed"
+                            // Direct API unreachable (ISP block / expired cookie): bridge automatically to Lantern + WebView (?WithIpV6=1)!
+                            val msg = if (settings.language == AppLanguage.FA) {
+                                "API مستقیم پروتون پاسخ نداد — در حال باز کردن همگام‌سازی از طریق لنترن/وب…"
+                            } else {
+                                "Direct Proton API unreachable — opening Lantern/WebView sync…"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            methodSettingsOpen = false
+                            startProtonAccessFlow()
                         }
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     }
                 },
                 onRenewProtonCert = {
