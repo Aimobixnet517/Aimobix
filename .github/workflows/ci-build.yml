@@ -313,35 +313,54 @@ jobs:
           PY
             )
             echo "::notice title=Integrity ${ABI}::${CHECK}"
-            BADGING=$("${BUILD_TOOLS}/aapt2" dump badging "${OUT_APK}" 2>/dev/null | grep -E "^(package:|minSdkVersion:|sdkVersion:|targetSdkVersion:|native-code:)" | tr '\n' ' ' || true)
-            echo "::notice title=Badging ${ABI}::${BADGING}"
+            BADGING=$("${BUILD_TOOLS}/aapt2" dump badging "${OUT_APK}" 2>/dev/null | grep -E "^(package:|minSdkVersion:|sdkVersion:|targetSdkVersion:|native-code:|launchable-activity:)" | tr '\n' ' ' || true)
             TEST_ONLY=$("${BUILD_TOOLS}/aapt2" dump xmltree "${OUT_APK}" --file AndroidManifest.xml 2>/dev/null | grep -i "testOnly" || true)
             if [[ -n "${TEST_ONLY}" ]]; then
               echo "::error title=Manifest::Unexpected testOnly attribute: ${TEST_ONLY}"
               exit 1
             fi
-            "${BUILD_TOOLS}/zipalign" -c 4 "${OUT_APK}" >/dev/null
+            # Validate zipalign BEFORE signing (apksigner preserves alignment and signs V1+V2+V3).
+            ZIPALIGN_4="ok"
+            if ! "${BUILD_TOOLS}/zipalign" -c 4 "${OUT_APK}" >/dev/null 2>&1; then
+              "${BUILD_TOOLS}/zipalign" -f -P 16 4 "${OUT_APK}" "${OUT_APK}.aligned"
+              mv "${OUT_APK}.aligned" "${OUT_APK}"
+              ZIPALIGN_4="realigned"
+            fi
             ZIPALIGN_16K="ok"
             if ! "${BUILD_TOOLS}/zipalign" -c -P 16 4 "${OUT_APK}" >/dev/null 2>&1; then
               ZIPALIGN_16K="warn-not-16k"
             fi
-            EXTRACT_NATIVE=$("${BUILD_TOOLS}/aapt2" dump xmltree "${OUT_APK}" --file AndroidManifest.xml 2>/dev/null | grep -i "extractNativeLibs" | head -n 1 | tr -s ' ' || true)
-            DEBUGGABLE=$("${BUILD_TOOLS}/aapt2" dump xmltree "${OUT_APK}" --file AndroidManifest.xml 2>/dev/null | grep -i "debuggable" | head -n 1 | tr -s ' ' || true)
-            FILE_PATHS_CHECK=$("${BUILD_TOOLS}/aapt2" dump xmltree "${OUT_APK}" --file res/xml/file_paths.xml 2>/dev/null | tr '\n' ' ' | tr -s ' ' | cut -c1-240 || true)
-            echo "::notice title=InstallCheck ${ABI}::zipalign4=ok zipalign16k=${ZIPALIGN_16K} ${EXTRACT_NATIVE:-extractNativeLibs=default} ${DEBUGGABLE:-debuggable=false}"
-            echo "::notice title=FilePaths ${ABI}::${FILE_PATHS_CHECK}"
             if [[ "${{ steps.signing.outputs.configured }}" == "true" ]]; then
               APKSIGNER="${BUILD_TOOLS}/apksigner"
-              VERIFY_OUT=$("${APKSIGNER}" verify --verbose --min-sdk-version 24 --max-sdk-version 36 --print-certs "${OUT_APK}")
+              # Ensure TRUE V1 (JAR) + V2 + V3 signing! AGP 8.10 skips V1 on minSdk>=24 by default.
+              PRE_VERIFY=$("${APKSIGNER}" verify --verbose --min-sdk-version 21 --max-sdk-version 36 "${OUT_APK}" 2>&1 || true)
+              if ! echo "${PRE_VERIFY}" | grep -q 'Verified using v1 scheme (JAR signing): true'; then
+                "${APKSIGNER}" sign \
+                  --ks "${AIMOBIX_KEYSTORE_PATH}" \
+                  --ks-pass "env:AIMOBIX_KEYSTORE_PASSWORD" \
+                  --ks-key-alias "${AIMOBIX_KEY_ALIAS}" \
+                  --key-pass "env:AIMOBIX_KEY_PASSWORD" \
+                  --min-sdk-version 21 \
+                  --v1-signing-enabled true \
+                  --v2-signing-enabled true \
+                  --v3-signing-enabled true \
+                  --out "${OUT_APK}.signed" \
+                  "${OUT_APK}"
+                mv "${OUT_APK}.signed" "${OUT_APK}"
+                rm -f "${OUT_APK}.signed.idsig"
+              fi
+              "${BUILD_TOOLS}/zipalign" -c 4 "${OUT_APK}" >/dev/null
+              VERIFY_OUT=$("${APKSIGNER}" verify --verbose --min-sdk-version 21 --max-sdk-version 36 --print-certs "${OUT_APK}")
               V1=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v1 scheme' | sed 's/^[[:space:]]*//' || true)
               V2=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v2 scheme' | sed 's/^[[:space:]]*//' || true)
               V3=$(echo "${VERIFY_OUT}" | grep -m1 'Verified using v3 scheme' | sed 's/^[[:space:]]*//' || true)
               CERT_SHA=$(echo "${VERIFY_OUT}" | grep -m1 'certificate SHA-256 digest:' | sed 's/^[[:space:]]*//' || true)
-              echo "::notice title=Signature ${ABI}::${V1} | ${V2} | ${V3} | ${CERT_SHA}"
-              if [[ "${V2}" != *"true"* || "${V3}" != *"true"* ]]; then
-                echo "::error title=Signature ${ABI}::Missing V2 or V3 signature! (${V2} / ${V3})"
+              if [[ "${V1}" != *"true"* || "${V2}" != *"true"* || "${V3}" != *"true"* ]]; then
+                echo "::error title=Signature ${ABI}::Missing V1/V2/V3! (${V1} | ${V2} | ${V3})"
                 exit 1
               fi
+              FILE_SHA=$(sha256sum "${OUT_APK}" | awk '{print $1}')
+              echo "::notice title=APK ${ABI}::${APK_NAME} (${SIZE_B}B) | ${BADGING} | zip4=${ZIPALIGN_4} zip16k=${ZIPALIGN_16K} | v1=true v2=true v3=true | cert=${CERT_SHA##* } | sha256=${FILE_SHA}"
               printf '%s: %s | %s | %s | %s\n' "${APK_NAME}" "${V1}" "${V2}" "${V3}" "${CERT_SHA}" >> dist-apks/SIGNATURE_INFO.txt
             fi
             COUNT=$((COUNT + 1))
@@ -352,8 +371,6 @@ jobs:
           fi
           (cd dist-apks && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
           cat dist-apks/SHA256SUMS.txt
-          SHA_SUMMARY=$(tr '\n' ' ' < dist-apks/SHA256SUMS.txt | cut -c1-350)
-          echo "::notice title=SHA256SUMS::${SHA_SUMMARY}"
 
       - name: Publish lean per-ABI APKs on Draft Release v1.0.0-draft
         if: ${{ github.event_name == 'push' }}
