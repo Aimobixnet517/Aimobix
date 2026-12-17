@@ -79,7 +79,6 @@ import android.app.Activity
 import io.aimobix.vpn.ui.components.CustomThemePickerOverlay
 import io.aimobix.vpn.ui.components.ProtonAccountOverlay
 import io.aimobix.vpn.ui.components.ThemeRestartConfirmOverlay
-import io.aimobix.vpn.ui.theme.AimobixColors
 import io.aimobix.vpn.ui.theme.AimobixThemePalette
 import io.aimobix.vpn.ui.theme.AimobixThemePalettes
 import io.aimobix.vpn.ui.theme.AppIconSwitcher

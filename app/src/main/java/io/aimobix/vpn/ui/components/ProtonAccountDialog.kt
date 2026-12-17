@@ -131,7 +131,7 @@ fun ProtonAccountOverlay(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.ic_proton_vpn),
+                                    painter = painterResource(R.drawable.ic_vpn_notification),
                                     contentDescription = null,
                                     tint = AimobixColors.ConnectedGreen,
                                     modifier = Modifier.size(18.dp),
