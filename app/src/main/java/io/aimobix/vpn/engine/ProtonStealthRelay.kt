@@ -535,7 +535,7 @@ class ProtonStealthRelay(
             val candidates = cm.allNetworks.mapNotNull { net ->
                 val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull() ?: return@mapNotNull null
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
-                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_INTERNET)) return@mapNotNull null
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
                 val score = when {
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 3
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
