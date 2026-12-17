@@ -246,6 +246,7 @@ fun GlassToggleSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     activeAccent: Color = AimobixColors.AmberMid,
+    enabled: Boolean = true,
 ) {
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 22.dp else 2.dp,

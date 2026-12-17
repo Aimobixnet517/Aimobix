@@ -291,7 +291,7 @@ class ProtonEngine : VpnMethodEngine {
     ): List<ProtonTunnelService.Candidate> {
         if (primary.isCustomImported && primary.customWgConf.isNotBlank()) {
             val label = primary.city.ifBlank { primary.name }
-            val loc = "${LanternServers.countryFlag(primary.countryCode)} $label".trim()
+            val loc = "${SpeedConfigProfile.countryFlagEmoji(primary.countryCode)} $label".trim()
             val conf = ProtonConfigBuilder.buildWireGuardConf(primary, session, policy, mtu, selfPackage)
             return listOf(
                 ProtonTunnelService.Candidate(

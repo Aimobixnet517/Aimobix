@@ -67,10 +67,38 @@ class ProtonStealthRelay(
         U4("u4-udp", false, false),
     }
 
-    private abstract class Path(val lane: Lane) {
+    private abstract class Path(val lane: Lane, val setupMs: Long) {
         @Volatile var dropped = false
         @Volatile var dataPacketsDown = 0
         @Volatile var bytesDown = 0L
+        @Volatile var lastRxMs = SystemClock.elapsedRealtime()
+        @Volatile var lastInitSentMs = 0L
+        @Volatile var waitingSinceMs = 0L
+
+        fun markSent(packet: ByteArray, nowMs: Long) {
+            if (packet.isNotEmpty() && packet[0] == 1.toByte()) {
+                lastInitSentMs = nowMs
+            } else if (isPayload(packet) && waitingSinceMs == 0L) {
+                waitingSinceMs = nowMs
+            }
+        }
+
+        fun markReceived(packet: ByteArray, nowMs: Long) {
+            lastRxMs = nowMs
+            if (packet.isNotEmpty() && packet[0] == 2.toByte()) {
+                lastInitSentMs = 0L
+            }
+            if (isPayload(packet)) {
+                waitingSinceMs = 0L
+            }
+        }
+
+        fun isSilentSinceHandshake(nowMs: Long): Boolean =
+            lastInitSentMs > 0L && nowMs - lastInitSentMs >= STALE_MS
+
+        fun isStalled(nowMs: Long): Boolean =
+            waitingSinceMs > 0L && nowMs - waitingSinceMs >= STALL_MS
+
         abstract fun offer(packet: ByteArray): Boolean
         abstract fun start()
         abstract fun close()
@@ -78,10 +106,11 @@ class ProtonStealthRelay(
 
     private inner class TlsStealthPath(
         lane: Lane,
+        setupMs: Long,
         private val socket: Socket,
         private val input: InputStream,
         output: OutputStream,
-    ) : Path(lane) {
+    ) : Path(lane, setupMs) {
         private val out = BufferedOutputStream(output, 16 * 1024)
         private val queue = ArrayBlockingQueue<ByteArray>(SEND_QUEUE)
         @Volatile private var writer: Thread? = null
