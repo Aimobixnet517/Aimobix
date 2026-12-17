@@ -63,11 +63,13 @@ import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.ProtonApiClient
 import io.aimobix.vpn.engine.ProtonConfigBuilder
 import io.aimobix.vpn.engine.ProtonEngine
 import io.aimobix.vpn.engine.ProtonProtocol
 import io.aimobix.vpn.engine.ProtonReachabilityChecker
 import io.aimobix.vpn.engine.ProtonStore
+import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.AppScreen
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
@@ -656,6 +658,40 @@ fun AimobixRoot(
                 onLogoutProton = {
                     ProtonStore.clearSession()
                     AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                },
+                onSyncProtonIpv6 = {
+                    scope.launch {
+                        val s = ProtonStore.getSession()
+                        val res = ProtonApiClient.syncAccountConfigs(s, settings.protonSettings)
+                        AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                        val msg = if (res.ok) {
+                            if (settings.language == AppLanguage.FA) "سرورها و IPv6 به‌روزرسانی شد (${res.wgCount} WG)"
+                            else "Synced ${res.wgCount} WireGuard servers + IPv6"
+                        } else {
+                            res.error ?: "Sync failed"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
+                },
+                onRenewProtonCert = {
+                    scope.launch {
+                        val s = ProtonStore.getSession()
+                        val (updated, err) = ProtonApiClient.registerCertificate(s, settings.protonSettings)
+                        val msg = if (err == null && updated.hasValidCert) {
+                            if (settings.language == AppLanguage.FA) "گواهی WireGuard با تنظیمات جدید تمدید شد"
+                            else "WireGuard certificate renewed with current settings"
+                        } else {
+                            err ?: "Certificate renewal failed"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        if (err == null && isConnected && isProtonSelected) pendingSettingsRestart = true
+                    }
+                },
+                onResetProtonRoutes = {
+                    io.aimobix.vpn.engine.ProtonStealthRelay.clearRouteCache(context)
+                    val msg = if (settings.language == AppLanguage.FA) "کش مسیرهای Stealth / UDP پاک شد"
+                    else "Cleared Stealth / UDP route cache"
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 },
                 onDismiss = {
                     methodSettingsOpen = false

@@ -123,18 +123,88 @@ object ProtonApiClient {
         return updated
     }
 
-    /** Builds the exact JSON payload expected by Proton's `POST /api/vpn/v1/certificate`. */
-    fun buildCertificateRequestJson(ed25519PublicPem: String, deviceName: String): String =
-        JSONObject()
+    /** Builds the exact JSON payload expected by Proton's `POST /api/vpn/v1/certificate` with real NetShield & Moderate NAT. */
+    fun buildCertificateRequestJson(
+        ed25519PublicPem: String,
+        deviceName: String,
+        protonSettings: ProtonSettings? = null,
+    ): String {
+        val root = JSONObject()
             .put("ClientPublicKey", ed25519PublicPem)
             .put("ClientPublicKeyMode", "EC")
             .put("DeviceName", deviceName.ifBlank { "Aimobix-Android" })
             .put("Mode", "session")
-            .put("Features", JSONArray())
-            .toString()
+        if (protonSettings != null) {
+            // Proton's WireGuard certificate endpoint accepts NetShield & Moderate NAT in `Features`
+            root.put(
+                "Features",
+                JSONObject()
+                    .put("netshield-level", protonSettings.netShieldLevel.coerceIn(0, 2))
+                    .put("randomized-nat", protonSettings.moderateNat)
+            )
+        } else {
+            root.put("Features", JSONObject())
+        }
+        return root.toString()
+    }
+
+    /**
+     * Automatically backfills `EntryIPv6` addresses into existing cached servers when upgrading
+     * from a pre-Stealth build (`vc77` or earlier), using the saved session cookie — zero re-login needed.
+     */
+    suspend fun ensureEntryIpv6Backfill(session: ProtonSession, protonSettings: ProtonSettings): Int =
+        withContext(Dispatchers.IO) {
+            val current = ProtonStore.getServers()
+            val hasAnyV6 = current.any { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
+            if (hasAnyV6 || !session.isLoggedIn || session.authToken == "cookie-session") {
+                return@withContext current.count { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
+            }
+            AppLog.info(LogCategory.PROTON, "Existing server cache has no EntryIPv6 — fetching Proton logicals for Stealth IPv6…")
+            val cookieHeader = buildString {
+                append("AUTH-").append(session.uid).append('=').append(session.authToken)
+                if (session.sessionId.isNotBlank()) append("; Session-Id=").append(session.sessionId)
+            }
+            val webVer = session.appVersion.ifBlank { ProtonSession.DEFAULT_WEB_APP_VERSION }
+            for (base in API_BASE_URLS) {
+                val req = Request.Builder()
+                    .url("$base/api/vpn/v1/logicals")
+                    .header("Accept", "application/vnd.protonmail.v1+json")
+                    .header("x-pm-appversion", webVer)
+                    .header("x-pm-uid", session.uid)
+                    .header("Cookie", cookieHeader)
+                    .get()
+                    .build()
+                val res = runCatching { executeCancellable(req) }.getOrNull() ?: continue
+                if (res.code == 200 && res.body.contains("LogicalServers")) {
+                    val freshBase = ProtonConfigBuilder.parseLogicalsJson(
+                        rawJson = res.body,
+                        freeOnly = protonSettings.freeOnly || session.maxTier == 0,
+                        hideHighLoad = protonSettings.hideHighLoad,
+                        maxTier = session.maxTier.coerceAtLeast(0),
+                        excludeSecureCore = true,
+                        excludeTor = true,
+                    )
+                    if (freshBase.isNotEmpty()) {
+                        val customExisting = current.filter { it.isCustomImported }
+                        val prevMap = current.associateBy { it.tag }
+                        val expanded = ProtonConfigBuilder.expandAllProtocols(freshBase, prevMap)
+                        val merged = customExisting + expanded
+                        ProtonStore.saveServers(merged)
+                        val v6Count = merged.count { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
+                        AppLog.info(LogCategory.PROTON, "Backfilled EntryIPv6 on $v6Count/${merged.count { it.protocol == ProtonProtocol.WIREGUARD }} WG servers via $base")
+                        return@withContext v6Count
+                    }
+                }
+            }
+            AppLog.warn(LogCategory.PROTON, "EntryIPv6 backfill failed (API unreachable directly) — will try IPv4 Stealth/UDP; use Sync if needed")
+            0
+        }
 
     /** Attempts to register the session's Ed25519 public key across Iran-friendly Proton API hosts. */
-    suspend fun registerCertificate(session: ProtonSession): Pair<ProtonSession, String?> =
+    suspend fun registerCertificate(
+        session: ProtonSession,
+        protonSettings: ProtonSettings? = null,
+    ): Pair<ProtonSession, String?> =
         withContext(Dispatchers.IO) {
             var active = ensureKeyPair(session, persist = true)
             if (!active.isLoggedIn || active.authToken == "cookie-session") {
@@ -149,10 +219,12 @@ object ProtonApiClient {
                     append("; Session-Id=").append(active.sessionId)
                 }
             }
-            val body = buildCertificateRequestJson(active.ed25519PublicPem, active.deviceName)
+            val bodyWithFeatures = buildCertificateRequestJson(active.ed25519PublicPem, active.deviceName, protonSettings)
+            val bodyFallback = buildCertificateRequestJson(active.ed25519PublicPem, active.deviceName, null)
             var lastErr: String? = null
             for (base in API_BASE_URLS) {
                 for (ver in listOf(webVer, ProtonSession.FULL_LIST_APP_VERSION).distinct()) {
+                    val reqBody = if (protonSettings != null) bodyWithFeatures else bodyFallback
                     val req = Request.Builder()
                         .url("$base/api/vpn/v1/certificate")
                         .header("Accept", "application/vnd.protonmail.v1+json")
@@ -160,9 +232,9 @@ object ProtonApiClient {
                         .header("x-pm-appversion", ver)
                         .header("x-pm-uid", active.uid)
                         .header("Cookie", cookieHeader)
-                        .post(body.toRequestBody(JSON_MEDIA))
+                        .post(reqBody.toRequestBody(JSON_MEDIA))
                         .build()
-                    val res = try {
+                    var res = try {
                         executeCancellable(req)
                     } catch (ce: CancellationException) {
                         throw ce
@@ -170,7 +242,12 @@ object ProtonApiClient {
                         val errMsg = "$base unreachable: ${t.javaClass.simpleName}"
                         lastErr = errMsg
                         AppLog.warn(LogCategory.PROTON, errMsg)
-                        break // Skip second appVersion on an unreachable host immediately!
+                        break
+                    }
+                    // If the server rejects Features schema (400/422), automatically retry bare Features: {}
+                    if ((res.code == 400 || res.code == 422) && protonSettings != null) {
+                        val retryReq = req.newBuilder().post(bodyFallback.toRequestBody(JSON_MEDIA)).build()
+                        res = runCatching { executeCancellable(retryReq) }.getOrDefault(res)
                     }
                     if (res.code in 200..299 && res.body.isNotBlank()) {
                         val parsed = parseCertificateJson(res.body)
@@ -302,11 +379,12 @@ object ProtonApiClient {
             ProtonStore.saveServers(merged)
 
             val wg = merged.count { it.protocol == ProtonProtocol.WIREGUARD }
+            val v6 = merged.count { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
             val udp = merged.count { it.protocol == ProtonProtocol.OPENVPN_UDP }
             val tcp = merged.count { it.protocol == ProtonProtocol.OPENVPN_TCP }
             val countries = merged.mapNotNull { it.countryCode.takeIf { cc -> cc.isNotBlank() } }.toSet().size
 
-            val summary = "Synced ${merged.size} configs ($wg WG, $udp UDP, $tcp TCP) in $countries countries [tier≤$effectiveMaxTier cert=${activeSession.certRegistered}]"
+            val summary = "Synced ${merged.size} configs ($wg WG [$v6 IPv6], $udp UDP, $tcp TCP) in $countries countries [tier≤$effectiveMaxTier cert=${activeSession.certRegistered}]"
             ProtonStore.updateSyncStatus(syncing = false, status = summary, error = null)
             AppLog.info(LogCategory.PROTON, summary)
 
@@ -356,7 +434,8 @@ object ProtonApiClient {
             var activeBase = API_BASE_URLS.first()
             var certJson = ""
             var certStatus = 0
-            val certBody = buildCertificateRequestJson(activeSession.ed25519PublicPem, activeSession.deviceName)
+            val certBody = buildCertificateRequestJson(activeSession.ed25519PublicPem, activeSession.deviceName, protonSettings)
+            val certBodyFallback = buildCertificateRequestJson(activeSession.ed25519PublicPem, activeSession.deviceName, null)
             for (base in API_BASE_URLS) {
                 val req = Request.Builder()
                     .url("$base/api/vpn/v1/certificate")
@@ -367,12 +446,16 @@ object ProtonApiClient {
                     .header("Cookie", cookieHeader)
                     .post(certBody.toRequestBody(JSON_MEDIA))
                     .build()
-                val res = try {
+                var res = try {
                     executeCancellable(req)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
                     continue
+                }
+                if (res.code == 400 || res.code == 422) {
+                    val retryReq = req.newBuilder().post(certBodyFallback.toRequestBody(JSON_MEDIA)).build()
+                    res = runCatching { executeCancellable(retryReq) }.getOrDefault(res)
                 }
                 activeBase = base
                 certStatus = res.code
@@ -486,10 +569,10 @@ object ProtonApiClient {
         }
     }
 
-    /** Real protocol-aware single-config TLS+SNI reachability & RTT ping test with diagnostic detail. */
+    /** Real protocol-aware single-config reachability & RTT test (tries IPv6 Stealth TCP:443 FIRST when available!). */
     suspend fun probeSingleServerLatency(server: ProtonServer): Pair<ProtonServer, String> =
         withContext(Dispatchers.IO) {
-            val (rtt, reason) = probeHostForProtocol(server.entryIp, server.domain, server.protocol)
+            val (rtt, reason) = probeHostForProtocol(server.entryIp, server.entryIpv6, server.domain, server.protocol)
             val updated = if (rtt > 0) server.copy(delayMs = rtt, consecutiveFailures = 0)
             else server.copy(delayMs = 0, consecutiveFailures = server.consecutiveFailures + 1)
             updated to reason
@@ -515,9 +598,9 @@ object ProtonApiClient {
 
         val semaphore = Semaphore(24)
         val uniqueTargets = targets
-            .map { Triple(it.entryIp, it.domain, it.protocol) }
-            .distinctBy { it.first to it.third }
-            .filter { it.first.isNotBlank() }
+            .map { Triple(it.entryIp to it.entryIpv6, it.domain, it.protocol) }
+            .distinctBy { it.first.first to it.third }
+            .filter { it.first.first.isNotBlank() || it.first.second.isNotBlank() }
 
         val rttMap = java.util.concurrent.ConcurrentHashMap<Pair<String, ProtonProtocol>, Int>()
         val chunks = uniqueTargets.chunked(24)
@@ -527,11 +610,11 @@ object ProtonApiClient {
 
         for (chunk in chunks) {
             coroutineScope {
-                chunk.map { (ip, domain, proto) ->
+                chunk.map { (ips, domain, proto) ->
                     async {
                         semaphore.withPermit {
-                            val (rtt, _) = probeHostForProtocol(ip, domain, proto)
-                            rttMap[ip to proto] = rtt
+                            val (rtt, _) = probeHostForProtocol(ips.first, ips.second, domain, proto)
+                            rttMap[ips.first to proto] = rtt
                         }
                     }
                 }.awaitAll()
@@ -544,8 +627,8 @@ object ProtonApiClient {
             ProtonStore.saveServers(current)
             onBatchUpdated(current)
         }
-        uniqueTargets.forEach { (ip, _, proto) ->
-            if ((rttMap[ip to proto] ?: -1) > 0) okCount++ else failCount++
+        uniqueTargets.forEach { (ips, _, proto) ->
+            if ((rttMap[ips.first to proto] ?: -1) > 0) okCount++ else failCount++
         }
         val sorted = current.sortedWith(
             compareBy<ProtonServer>(
@@ -574,23 +657,33 @@ object ProtonApiClient {
      * a real TLS record (`0x16 0x03` ServerHello or `0x15 0x03` TLS Alert) returns.
      * Falls back cleanly to diagnosing exact failure reason (`timeout`, `reset`, `no-tls`, `refused`).
      */
-    private fun probeHostForProtocol(host: String, domain: String, protocol: ProtonProtocol): Pair<Int, String> {
-        if (host.isBlank()) return -1 to "empty-host"
-        val ports = when (protocol) {
-            ProtonProtocol.OPENVPN_TCP -> listOf(443, 8443, 7770)
-            ProtonProtocol.OPENVPN_UDP -> listOf(443, 8443)
-            ProtonProtocol.WIREGUARD -> listOf(443, 8443)
+    private fun probeHostForProtocol(hostV4: String, hostV6: String, domain: String, protocol: ProtonProtocol): Pair<Int, String> {
+        val targets = buildList {
+            if (hostV6.isNotBlank()) add(hostV6 to 443)
+            when (protocol) {
+                ProtonProtocol.OPENVPN_TCP -> {
+                    if (hostV4.isNotBlank()) { add(hostV4 to 443); add(hostV4 to 8443); add(hostV4 to 7770) }
+                }
+                ProtonProtocol.OPENVPN_UDP -> {
+                    if (hostV4.isNotBlank()) { add(hostV4 to 443); add(hostV4 to 8443) }
+                }
+                ProtonProtocol.WIREGUARD -> {
+                    if (hostV4.isNotBlank()) { add(hostV4 to 443); add(hostV4 to 8443) }
+                }
+            }
         }
+        if (targets.isEmpty()) return -1 to "empty-host"
         val sni = domain.takeIf { it.isNotBlank() && it.contains('.') } ?: "protonvpn.com"
         val clientHello = buildTlsClientHelloWithSni(sni)
         var lastReason = "unreachable"
-        for (port in ports) {
+        for ((host, port) in targets) {
+            val isV6 = host.contains(':')
             val t0 = SystemClock.elapsedRealtime()
             try {
                 Socket().use { s ->
-                    s.soTimeout = 900
+                    s.soTimeout = 950
                     s.tcpNoDelay = true
-                    s.connect(InetSocketAddress(host, port), 850)
+                    s.connect(InetSocketAddress(host, port), 900)
                     val out = s.getOutputStream()
                     out.write(clientHello)
                     out.flush()
@@ -600,7 +693,7 @@ object ProtonApiClient {
                     while (read < 3) {
                         val r = inp.read(head, read, 3 - read)
                         if (r <= 0) {
-                            lastReason = "closed:$port"
+                            lastReason = "closed:${if (isV6) "v6:" else ""}$port"
                             return@use
                         }
                         read += r
@@ -609,12 +702,12 @@ object ProtonApiClient {
                     val tlsMajor = head[1].toInt() and 0xFF
                     if ((contentType == 0x16 || contentType == 0x15) && tlsMajor == 0x03) {
                         val rtt = (SystemClock.elapsedRealtime() - t0).toInt().coerceAtLeast(1)
-                        return rtt to "tls:$port=${rtt}ms"
+                        return rtt to "tls:${if (isV6) "v6:" else ""}$port=${rtt}ms"
                     }
-                    lastReason = "non-tls:$port(0x${contentType.toString(16)})"
+                    lastReason = "non-tls:${if (isV6) "v6:" else ""}$port(0x${contentType.toString(16)})"
                 }
             } catch (t: Throwable) {
-                lastReason = "${t.javaClass.simpleName}:$port"
+                lastReason = "${t.javaClass.simpleName}:${if (isV6) "v6:" else ""}$port"
             }
         }
         return -1 to lastReason

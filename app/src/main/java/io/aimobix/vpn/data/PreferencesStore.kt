@@ -40,6 +40,11 @@ class PreferencesStore(context: Context) {
         )
         val proton = ProtonSettings(
             preferOpenVpnExport = prefs.getBoolean(KEY_PRT_PREFER_OVPN, false),
+            transportMode = prefs.getString(KEY_PRT_TRANSPORT, "auto") ?: "auto",
+            ipMode = prefs.getString(KEY_PRT_IP_MODE, "auto") ?: "auto",
+            mtuOverride = prefs.getInt(KEY_PRT_MTU, 0),
+            allowLan = prefs.getBoolean(KEY_PRT_ALLOW_LAN, false),
+            ipv6Only = prefs.getBoolean(KEY_PRT_IPV6_ONLY, false),
             netShieldLevel = prefs.getInt(KEY_PRT_NETSHIELD, 2).coerceIn(0, 2),
             moderateNat = prefs.getBoolean(KEY_PRT_MODERATE_NAT, true),
             vpnAccelerator = prefs.getBoolean(KEY_PRT_ACCEL, true),
@@ -112,6 +117,11 @@ class PreferencesStore(context: Context) {
     fun setProtonSettings(proton: ProtonSettings) {
         prefs.edit()
             .putBoolean(KEY_PRT_PREFER_OVPN, proton.preferOpenVpnExport)
+            .putString(KEY_PRT_TRANSPORT, proton.transportMode)
+            .putString(KEY_PRT_IP_MODE, proton.ipMode)
+            .putInt(KEY_PRT_MTU, proton.mtuOverride)
+            .putBoolean(KEY_PRT_ALLOW_LAN, proton.allowLan)
+            .putBoolean(KEY_PRT_IPV6_ONLY, proton.ipv6Only)
             .putInt(KEY_PRT_NETSHIELD, proton.netShieldLevel.coerceIn(0, 2))
             .putBoolean(KEY_PRT_MODERATE_NAT, proton.moderateNat)
             .putBoolean(KEY_PRT_ACCEL, proton.vpnAccelerator)
@@ -120,7 +130,10 @@ class PreferencesStore(context: Context) {
             .putBoolean(KEY_PRT_HIDE_HIGH_LOAD, proton.hideHighLoad)
             .apply()
         _settings.value = readSettings()
-        AppLog.info(LogCategory.PROTON, "Proton settings updated (netShield=${proton.netShieldLevel} modNat=${proton.moderateNat} keepalive=${proton.persistentKeepaliveSec}s)")
+        AppLog.info(
+            LogCategory.PROTON,
+            "Proton settings updated (transport=${proton.transportMode} ip=${proton.ipMode} mtu=${proton.mtuOverride} lan=${proton.allowLan} v6Only=${proton.ipv6Only} netShield=${proton.netShieldLevel} modNat=${proton.moderateNat} keepalive=${proton.persistentKeepaliveSec}s)"
+        )
     }
 
     fun setAutoRefreshIp(enabled: Boolean) {
@@ -233,6 +246,11 @@ class PreferencesStore(context: Context) {
         private const val KEY_DNS_CUSTOM_V6_1 = "dns_custom_v6_1"
         private const val KEY_DNS_CUSTOM_V6_2 = "dns_custom_v6_2"
         private const val KEY_PRT_PREFER_OVPN = "prt_prefer_ovpn"
+        private const val KEY_PRT_TRANSPORT = "prt_transport"
+        private const val KEY_PRT_IP_MODE = "prt_ip_mode"
+        private const val KEY_PRT_MTU = "prt_mtu_override"
+        private const val KEY_PRT_ALLOW_LAN = "prt_allow_lan"
+        private const val KEY_PRT_IPV6_ONLY = "prt_ipv6_only"
         private const val KEY_PRT_NETSHIELD = "prt_netshield"
         private const val KEY_PRT_MODERATE_NAT = "prt_moderate_nat"
         private const val KEY_PRT_ACCEL = "prt_accel"

@@ -70,6 +70,7 @@ data class ProtonServer(
     val country: String,
     val city: String,
     val entryIp: String,
+    val entryIpv6: String = "",
     val exitIp: String,
     val publicKey: String,
     val domain: String = "",
@@ -116,7 +117,7 @@ data class ProtonServer(
             isLantern = true,
             loadPercent = if (isCustomImported) -1 else loadPercent,
             tier = if (isCustomImported) -1 else tier,
-            protocolBadge = protocol.badge,
+            protocolBadge = if (protocol == ProtonProtocol.WIREGUARD && entryIpv6.isNotBlank()) "${protocol.badge} • IPv6" else protocol.badge,
             protocolKind = protocol.key,
             logicalId = logicalId,
             isConnectableInApp = protocol.isConnectableInApp,
@@ -131,6 +132,7 @@ data class ProtonUiState(
     val accountEmail: String = "",
     val serverCount: Int = 0,
     val wgReadyCount: Int = 0,
+    val ipv6ReadyCount: Int = 0,
     val ovpnUdpCount: Int = 0,
     val ovpnTcpCount: Int = 0,
     val ovpnReadyCount: Int = 0,
@@ -273,24 +275,25 @@ object ProtonConfigBuilder {
         mtu: Int,
         selfPackage: String = "",
         portOverride: Int? = null,
+        endpointOverride: String? = null,
     ): String {
         if (server.isCustomImported && server.customWgConf.isNotBlank()) {
             return injectPolicyIntoCustomWg(server.customWgConf, policy, mtu, selfPackage)
         }
         val dnsList = resolveDnsList(policy)
         val excluded = if (selfPackage.isNotBlank()) policy.effectiveExcludedPackages(selfPackage) else emptySet()
-        // Proton's official Android client always enables PersistentKeepalive so the WG handshake
-        // initiates immediately even before app traffic arrives.
-        val keepalive = if (policy.protonSettings.persistentKeepaliveSec in 10..120) {
-            policy.protonSettings.persistentKeepaliveSec
-        } else {
-            25
-        }
+        val keepalive = policy.protonSettings.persistentKeepaliveSec.coerceIn(0, 120)
         val wgPort = when {
             portOverride != null && portOverride > 0 -> portOverride
             server.protocol == ProtonProtocol.WIREGUARD ->
                 server.ports.firstOrNull { it in ProtonSession.OFFICIAL_WG_PORTS } ?: PROTON_DEFAULT_WG_PORT
             else -> PROTON_DEFAULT_WG_PORT
+        }
+        val endpoint = endpointOverride?.takeIf { it.isNotBlank() } ?: "${server.entryIp.trim()}:$wgPort"
+        val allowedIps = if (policy.protonSettings.allowLan) {
+            NON_LAN_ALLOWED_IPS_V4
+        } else {
+            "0.0.0.0/0"
         }
         return buildString {
             appendLine("[Interface]")
@@ -306,11 +309,21 @@ object ProtonConfigBuilder {
             appendLine("[Peer]")
             appendLine("# ${server.name} (${server.countryCode})")
             appendLine("PublicKey = ${server.publicKey.trim()}")
-            appendLine("AllowedIPs = 0.0.0.0/0")
-            appendLine("Endpoint = ${server.entryIp.trim()}:$wgPort")
-            appendLine("PersistentKeepalive = $keepalive")
+            appendLine("AllowedIPs = $allowedIps")
+            appendLine("Endpoint = $endpoint")
+            if (keepalive > 0) {
+                appendLine("PersistentKeepalive = $keepalive")
+            }
         }
     }
+
+    /** Public IPv4 space minus RFC1918 LANs (10/8, 172.16/12, 192.168/16), keeping Proton DNS 10.2.0.1/32 inside VPN. */
+    const val NON_LAN_ALLOWED_IPS_V4 =
+        "0.0.0.0/5, 8.0.0.0/7, 10.2.0.1/32, 11.0.0.0/8, 12.0.0.0/6, 16.0.0.0/4, 32.0.0.0/3, 64.0.0.0/2, " +
+            "128.0.0.0/3, 160.0.0.0/5, 168.0.0.0/6, 172.0.0.0/12, 172.32.0.0/11, 172.64.0.0/10, 172.128.0.0/9, " +
+            "173.0.0.0/8, 174.0.0.0/7, 176.0.0.0/4, 192.0.0.0/9, 192.128.0.0/11, 192.160.0.0/13, 192.169.0.0/16, " +
+            "192.170.0.0/15, 192.172.0.0/14, 192.176.0.0/12, 192.192.0.0/10, 193.0.0.0/8, 194.0.0.0/7, 196.0.0.0/6, " +
+            "200.0.0.0/5, 208.0.0.0/4"
 
     /** Patches DNS / MTU / ExcludedApplications cleanly into a user-imported `.conf`. */
     fun injectPolicyIntoCustomWg(
@@ -583,7 +596,13 @@ object ProtonConfigBuilder {
             val subStart = obj.indexOf('[', srvArrIdx)
             if (subStart < 0) continue
             val nodes = splitObjectsInArray(obj, subStart)
+            // Strictly prefer online physical machines that ALSO advertise EntryIPv6 (for Proton Stealth over IPv6!).
             val usableNode = nodes.firstOrNull {
+                extractInt(it, "Status", 1) != 0 &&
+                    !extractString(it, "EntryIP").isNullOrBlank() &&
+                    !extractString(it, "EntryIPv6").isNullOrBlank() &&
+                    !extractString(it, "X25519PublicKey").isNullOrBlank()
+            } ?: nodes.firstOrNull {
                 extractInt(it, "Status", 1) != 0 &&
                     !extractString(it, "EntryIP").isNullOrBlank() &&
                     !extractString(it, "X25519PublicKey").isNullOrBlank()
@@ -592,6 +611,7 @@ object ProtonConfigBuilder {
             } ?: continue
 
             val entryIp = extractString(usableNode, "EntryIP") ?: continue
+            val entryIpv6 = extractString(usableNode, "EntryIPv6").orEmpty()
             val exitIp = extractString(usableNode, "ExitIP") ?: entryIp
             val pubKey = extractString(usableNode, "X25519PublicKey").orEmpty()
 
@@ -603,6 +623,7 @@ object ProtonConfigBuilder {
                     country = countryNameFor(exitCountry),
                     city = city.ifBlank { name },
                     entryIp = entryIp,
+                    entryIpv6 = entryIpv6,
                     exitIp = exitIp,
                     publicKey = pubKey,
                     domain = domain,

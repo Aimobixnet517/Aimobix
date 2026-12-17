@@ -490,4 +490,62 @@ class AimobixUnitTest {
         assertEquals(1, otherGroups.size)
         assertEquals("custom-node", otherGroups.first().bestServer.tag)
     }
+
+    @Test
+    fun protonStealth_parsesEntryIpv6AndWiresRealSettings() {
+        val raw = """
+            {"LogicalServers":[
+              {
+                "ID":"srv-v6",
+                "Name":"NL-FREE#106",
+                "EntryCountry":"NL",
+                "ExitCountry":"NL",
+                "City":"Amsterdam",
+                "Domain":"node-nl.protonvpn.net",
+                "Tier":0,
+                "Features":0,
+                "Load":25,
+                "Score":1.2,
+                "Status":1,
+                "Servers":[
+                  {"Status":1,"EntryIP":"185.159.156.1","ExitIP":"185.159.156.2","X25519PublicKey":"v4OnlyKey="},
+                  {"Status":1,"EntryIP":"185.159.156.9","EntryIPv6":"2a07:b944::106","ExitIP":"185.159.156.10","X25519PublicKey":"v6ReadyKey="}
+                ]
+              }
+            ]}
+        """.trimIndent()
+        val parsed = ProtonConfigBuilder.parseLogicalsJson(raw, freeOnly = true, hideHighLoad = true)
+        assertEquals(1, parsed.size)
+        // Must prefer the online physical machine that advertises EntryIPv6!
+        assertEquals("2a07:b944::106", parsed[0].entryIpv6)
+        assertEquals("185.159.156.9", parsed[0].entryIp)
+        assertEquals("v6ReadyKey=", parsed[0].publicKey)
+        assertTrue(parsed[0].toConfigItem("", false).protocolBadge.contains("IPv6"))
+
+        val session = io.aimobix.vpn.engine.ProtonSession(
+            clientPrivateKey = "priv=",
+            clientAddress = "10.2.0.2/32",
+        )
+        val settings = ProtonSettings(
+            transportMode = "stealth",
+            ipMode = "ipv6",
+            allowLan = true,
+            persistentKeepaliveSec = 0,
+            netShieldLevel = 1,
+            moderateNat = false,
+            mtuOverride = 1280,
+        )
+        val policy = GlobalVpnPolicy(protonSettings = settings)
+        val wg = ProtonConfigBuilder.buildWireGuardConf(
+            server = parsed[0],
+            session = session,
+            policy = policy,
+            mtu = 1280,
+            endpointOverride = "127.0.0.1:43210",
+        )
+        assertTrue(wg.contains("Endpoint = 127.0.0.1:43210"))
+        assertTrue(wg.contains("10.2.0.1/32"))
+        assertFalse(wg.contains("0.0.0.0/0"))
+        assertFalse(wg.contains("PersistentKeepalive"))
+    }
 }

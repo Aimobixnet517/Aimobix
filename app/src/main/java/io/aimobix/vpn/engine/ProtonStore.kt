@@ -258,6 +258,7 @@ object ProtonStore {
 
     private fun publishUiState(status: String = _uiState.value.lastStatus, error: String? = _uiState.value.lastError) {
         val wgCount = serversCache.count { it.protocol == ProtonProtocol.WIREGUARD }
+        val v6Count = serversCache.count { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
         val udpCount = serversCache.count { it.protocol == ProtonProtocol.OPENVPN_UDP }
         val tcpCount = serversCache.count { it.protocol == ProtonProtocol.OPENVPN_TCP }
         val countries = serversCache.mapNotNull { it.countryCode.takeIf { cc -> cc.isNotBlank() } }.toSet().size
@@ -270,6 +271,7 @@ object ProtonStore {
             accountEmail = sessionCache.accountEmail,
             serverCount = serversCache.size,
             wgReadyCount = wgCount,
+            ipv6ReadyCount = v6Count,
             ovpnUdpCount = udpCount,
             ovpnTcpCount = tcpCount,
             ovpnReadyCount = udpCount + tcpCount,
@@ -319,6 +321,7 @@ object ProtonStore {
                         .put("country", s.country)
                         .put("city", s.city)
                         .put("entryIp", s.entryIp)
+                        .put("entryIpv6", s.entryIpv6)
                         .put("exitIp", s.exitIp)
                         .put("pubKey", s.publicKey)
                         .put("domain", s.domain)
@@ -373,6 +376,7 @@ object ProtonStore {
                         country = o.optString("country"),
                         city = o.optString("city"),
                         entryIp = o.optString("entryIp"),
+                        entryIpv6 = o.optString("entryIpv6"),
                         exitIp = o.optString("exitIp"),
                         publicKey = o.optString("pubKey"),
                         domain = o.optString("domain"),

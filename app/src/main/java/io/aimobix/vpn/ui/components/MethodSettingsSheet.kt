@@ -78,8 +78,10 @@ import kotlinx.coroutines.launch
  * so every method shares one unified Split Tunnel policy automatically.
  *
  *  - Lantern: Smart Routing (`.ir` domain bypass)
- *  - Proton VPN: NetShield level, Moderate NAT, VPN Accelerator, Persistent Keepalive,
- *    Free-only / Hide high-load filters, Re-login, Import `.conf`, Sign out
+ *  - Proton VPN: Transport Mode (Auto Race / Stealth TLS 443 / UDP), IP Priority (Auto IPv6-first / IPv6 / IPv4),
+ *    NetShield level, Moderate NAT, Allow LAN, MTU override, Persistent Keepalive,
+ *    Free-only / Hide high-load / IPv6-only filters, Sync IPv6, Renew WG cert, Reset route cache,
+ *    Re-login, Import `.conf`, Sign out (zero cosmetic toggles!)
  */
 @Composable
 fun MethodSettingsSheet(
@@ -96,6 +98,9 @@ fun MethodSettingsSheet(
     onOpenProtonAuth: () -> Unit,
     onImportProtonConfig: () -> Unit,
     onLogoutProton: () -> Unit,
+    onSyncProtonIpv6: () -> Unit = {},
+    onRenewProtonCert: () -> Unit = {},
+    onResetProtonRoutes: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -265,7 +270,120 @@ fun MethodSettingsSheet(
                                 .padding(12.dp),
                         )
                     } else {
-                        // Proton-specific Method Settings
+                        // Proton-specific Method Settings (100% genuinely wired — zero cosmetic toggles)
+                        val isFa = language == AppLanguage.FA
+                        val ctx = LocalContext.current
+
+                        // Live IPv6 Stealth readiness badge
+                        val v6Ready = protonState.ipv6ReadyCount
+                        val wgTotal = protonState.wgReadyCount
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (v6Ready > 0) AimobixColors.ConnectedGreen.copy(alpha = 0.14f)
+                                    else AimobixColors.AmberGold.copy(alpha = 0.14f)
+                                )
+                                .border(
+                                    0.8.dp,
+                                    if (v6Ready > 0) AimobixColors.ConnectedGreen.copy(alpha = 0.4f)
+                                    else AimobixColors.AmberGold.copy(alpha = 0.4f),
+                                    RoundedCornerShape(14.dp),
+                                )
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = when {
+                                    v6Ready > 0 && isFa -> "IPv6 Stealth آماده: $v6Ready از $wgTotal سرور WireGuard"
+                                    v6Ready > 0 -> "IPv6 Stealth ready: $v6Ready / $wgTotal WireGuard servers"
+                                    isFa -> "سرورهای فعلی هنوز آدرس IPv6 ندارند — برای دریافت روی «به‌روزرسانی IPv6» بزنید"
+                                    else -> "No EntryIPv6 cached yet — tap Sync IPv6 below to enable Stealth over IPv6"
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (v6Ready > 0) AimobixColors.ConnectedGreen else AimobixColors.AmberGold,
+                            )
+                        }
+
+                        // Transport Mode (actually drives ProtonStealthRelay lanes)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF141826).copy(alpha = 0.90f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                                .padding(13.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (isFa) "حالت پروتکل / انتقال" else "Protocol / Transport",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.AmberGold,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    "auto" to (if (isFa) "هوشمند" else "Auto Race"),
+                                    "stealth" to "Stealth 443",
+                                    "udp" to "WG UDP",
+                                ).forEach { (mode, label) ->
+                                    MethodChip(
+                                        label = label,
+                                        selected = protonSettings.transportMode == mode,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onUpdateProtonSettings(protonSettings.copy(transportMode = mode)) },
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isFa) "Stealth ترافیک WireGuard را درون TLS پورت ۴۴۳ پنهان می‌کند تا بلاک‌هول UDP ایران دور زده شود."
+                                else "Stealth wraps WireGuard inside TLS on TCP 443 to bypass UDP filtering & blackholes.",
+                                fontSize = 10.5.sp,
+                                color = AimobixColors.TextSecondary,
+                            )
+                        }
+
+                        // IP Version Priority (actually drives ProtonStealthRelay IPv6 vs IPv4 lanes)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF141826).copy(alpha = 0.90f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                                .padding(13.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (isFa) "اولویت نسخه IP" else "IP Version Priority",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.TextPrimary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    "auto" to (if (isFa) "IPv6 اول" else "IPv6 first"),
+                                    "ipv6" to (if (isFa) "فقط IPv6" else "IPv6 only"),
+                                    "ipv4" to (if (isFa) "فقط IPv4" else "IPv4 only"),
+                                ).forEach { (mode, label) ->
+                                    MethodChip(
+                                        label = label,
+                                        selected = protonSettings.ipMode == mode,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onUpdateProtonSettings(protonSettings.copy(ipMode = mode)) },
+                                    )
+                                }
+                            }
+                        }
+
+                        // NetShield (sent in WG cert Features & OpenVPN profile)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -286,9 +404,9 @@ fun MethodSettingsSheet(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 listOf(
-                                    0 to (if (language == AppLanguage.FA) "خاموش" else "Off"),
-                                    1 to (if (language == AppLanguage.FA) "بدافزار" else "Malware"),
-                                    2 to (if (language == AppLanguage.FA) "تبلیغ+بدافزار" else "Ads+Malware"),
+                                    0 to (if (isFa) "خاموش" else "Off"),
+                                    1 to (if (isFa) "بدافزار" else "Malware"),
+                                    2 to (if (isFa) "تبلیغ+بدافزار" else "Ads+Malware"),
                                 ).forEach { (lvl, label) ->
                                     MethodChip(
                                         label = label,
@@ -298,6 +416,12 @@ fun MethodSettingsSheet(
                                     )
                                 }
                             }
+                            Text(
+                                text = if (isFa) "پس از تغییر، برای اعمال آنی روی WireGuard دکمه «تمدید گواهی» را بزنید."
+                                else "Sent in WG certificate Features & .ovpn; tap Renew Cert to apply immediately.",
+                                fontSize = 10.sp,
+                                color = AimobixColors.TextSecondary,
+                            )
                         }
 
                         MethodToggleCard(
@@ -308,12 +432,47 @@ fun MethodSettingsSheet(
                         )
 
                         MethodToggleCard(
-                            title = copy.protonAccelerator,
-                            subtitle = copy.protonAcceleratorDesc,
-                            checked = protonSettings.vpnAccelerator,
-                            onCheckedChange = { onUpdateProtonSettings(protonSettings.copy(vpnAccelerator = it)) },
+                            title = if (isFa) "دسترسی به شبکه محلی (Allow LAN)" else "Allow LAN traffic",
+                            subtitle = if (isFa) "عبور مستقیم رنج‌های شبکه داخلی (10/8، 172.16/12، 192.168/16)"
+                            else "Bypass RFC1918 LAN ranges while keeping Proton DNS 10.2.0.1 routed",
+                            checked = protonSettings.allowLan,
+                            onCheckedChange = { onUpdateProtonSettings(protonSettings.copy(allowLan = it)) },
                         )
 
+                        // MTU Override (really applied in WireGuard [Interface] MTU)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF141826).copy(alpha = 0.90f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                                .padding(13.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "MTU",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.TextPrimary,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    0 to (if (isFa) "خودکار" else "Auto"),
+                                    1280 to "1280",
+                                    1340 to "1340",
+                                    1420 to "1420",
+                                ).forEach { (mtuVal, label) ->
+                                    MethodChip(
+                                        label = label,
+                                        selected = protonSettings.mtuOverride == mtuVal,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onUpdateProtonSettings(protonSettings.copy(mtuOverride = mtuVal)) },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Persistent Keepalive (really applied in WireGuard [Peer] PersistentKeepalive)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -329,8 +488,8 @@ fun MethodSettingsSheet(
                                 fontWeight = FontWeight.SemiBold,
                                 color = AimobixColors.TextPrimary,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(0 to "Off", 15 to "15s", 25 to "25s").forEach { (sec, label) ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(0 to (if (isFa) "خاموش" else "Off"), 15 to "15s", 25 to "25s", 30 to "30s").forEach { (sec, label) ->
                                     MethodChip(
                                         label = label,
                                         selected = protonSettings.persistentKeepaliveSec == sec,
@@ -340,6 +499,14 @@ fun MethodSettingsSheet(
                                 }
                             }
                         }
+
+                        // Real server list filters
+                        MethodToggleCard(
+                            title = if (isFa) "فقط سرورهای دارای IPv6 Stealth" else "IPv6 Stealth servers only",
+                            subtitle = if (isFa) "مخفی کردن سرورهایی که EntryIPv6 ندارند" else "Show only WireGuard nodes advertising EntryIPv6",
+                            checked = protonSettings.ipv6Only,
+                            onCheckedChange = { onUpdateProtonSettings(protonSettings.copy(ipv6Only = it)) },
+                        )
 
                         MethodToggleCard(
                             title = copy.protonFreeOnly,
@@ -355,8 +522,34 @@ fun MethodSettingsSheet(
                             onCheckedChange = { onUpdateProtonSettings(protonSettings.copy(hideHighLoad = it)) },
                         )
 
+                        // Real Proton maintenance actions (Sync IPv6 / Renew WG Cert / Reset Route Cache)
+                        if (protonState.isLoggedIn) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ActionPill(
+                                    label = if (isFa) "به‌روزرسانی IPv6" else "Sync IPv6",
+                                    color = AimobixColors.ConnectedGreen,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onSyncProtonIpv6,
+                                )
+                                ActionPill(
+                                    label = if (isFa) "تمدید گواهی WG" else "Renew Cert",
+                                    color = AimobixColors.AmberGold,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onRenewProtonCert,
+                                )
+                            }
+                            ActionPill(
+                                label = if (isFa) "پاک کردن کش مسیرهای Stealth / UDP" else "Reset Stealth / UDP Route Cache",
+                                color = Color(0xFF60A5FA),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = onResetProtonRoutes,
+                            )
+                        }
+
                         // OpenVPN UDP/TCP credentials card (sensitive clipboard + connect-first guard)
-                        val ctx = LocalContext.current
                         val hasAccountInfo = protonState.accountHint.isNotBlank() ||
                             protonState.openVpnUsername.isNotBlank() ||
                             protonState.openVpnPassword.isNotBlank()

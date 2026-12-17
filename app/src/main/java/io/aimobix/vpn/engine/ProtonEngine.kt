@@ -10,6 +10,7 @@ import android.net.VpnService
 import androidx.core.content.ContextCompat
 import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.service.AppLog
@@ -165,10 +166,20 @@ class ProtonEngine : VpnMethodEngine {
             ProtonStore.init(ctx)
 
             var session = ProtonStore.getSession()
-            val servers = ProtonStore.getServers()
+            var servers = ProtonStore.getServers()
             val selectedTag = ProtonStore.getSelectedTag()
 
-            val target = resolveTargetServer(servers, selectedTag)
+            // Upgrade path for pre-Stealth caches (`vc77` or earlier): auto-fetch `EntryIPv6` seamlessly!
+            if (servers.isNotEmpty() && servers.none { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() } && session.isLoggedIn) {
+                VpnStateBus.updateDetail("Fetching IPv6 Stealth endpoints…")
+                val backfilled = runCatching { ProtonApiClient.ensureEntryIpv6Backfill(session, policy.protonSettings) }.getOrDefault(0)
+                if (backfilled > 0) {
+                    servers = ProtonStore.getServers()
+                    pushServersToBus(isTesting = false)
+                }
+            }
+
+            val target = resolveTargetServer(servers, selectedTag, policy.protonSettings)
                 ?: throw IllegalStateException(
                     "No Proton config available — tap Sign In / Up on Home or import a .conf file"
                 )
@@ -178,7 +189,7 @@ class ProtonEngine : VpnMethodEngine {
                 session = ProtonApiClient.ensureKeyPair(session, persist = true)
                 if (!session.hasValidCert) {
                     VpnStateBus.updateDetail("Registering Proton WireGuard certificate…")
-                    val (updated, err) = ProtonApiClient.registerCertificate(session)
+                    val (updated, err) = ProtonApiClient.registerCertificate(session, policy.protonSettings)
                     session = updated
                     if (!session.hasValidCert) {
                         throw IllegalStateException(
@@ -188,12 +199,12 @@ class ProtonEngine : VpnMethodEngine {
                 }
             }
 
-            val mtu = computeMtu(ctx)
+            val mtu = computeMtu(ctx, policy.protonSettings)
             val (dnsMode, _) = DnsConfigHelper.activeEndpoints(policy.dnsConfig)
             val resolvedDns = ProtonConfigBuilder.resolveDnsList(policy)
             AppLog.info(
                 LogCategory.PROTON,
-                "Proton DNS configured: mode=${dnsMode.name} wgDns=${resolvedDns.joinToString(",")} (${DnsConfigHelper.summaryLabel(policy.dnsConfig)})"
+                "Proton cfg: transport=${policy.protonSettings.transportMode} ip=${policy.protonSettings.ipMode} lan=${policy.protonSettings.allowLan} keepalive=${policy.protonSettings.persistentKeepaliveSec}s netShield=${policy.protonSettings.netShieldLevel} modNat=${policy.protonSettings.moderateNat} dns=${dnsMode.name}(${resolvedDns.joinToString(",")})"
             )
             VpnStateBus.updateAutoMtu(mtu)
 
@@ -265,68 +276,76 @@ class ProtonEngine : VpnMethodEngine {
             val label = primary.city.ifBlank { primary.name }
             val loc = "${LanternServers.countryFlag(primary.countryCode)} $label".trim()
             val conf = ProtonConfigBuilder.buildWireGuardConf(primary, session, policy, mtu, selfPackage)
-            return listOf(ProtonTunnelService.Candidate(label, loc, primary.ports.firstOrNull() ?: 51820, conf))
+            return listOf(
+                ProtonTunnelService.Candidate(
+                    label = label,
+                    location = loc,
+                    port = primary.ports.firstOrNull() ?: 51820,
+                    wgConf = conf,
+                    useRelay = false,
+                )
+            )
         }
 
         val out = mutableListOf<ProtonTunnelService.Candidate>()
-        // Prioritize last verified working port first for ~1s reconnects matching Lantern!
-        val lastPort = ProtonStore.getLastWorkingWgPort()
-        val defaultPorts = listOf(51820, 443, 4500, 1224, 500, 88)
-        val primaryPorts = if (lastPort in defaultPorts) {
-            listOf(lastPort) + defaultPorts.filter { it != lastPort }
-        } else {
-            defaultPorts
-        }
-        val primaryLabel = primary.country.ifBlank { primary.countryCode.ifBlank { primary.name } }
-        val primaryLoc = "${LanternServers.countryFlag(primary.countryCode)} $primaryLabel".trim()
-        for (port in primaryPorts) {
+        val lastPort = ProtonStore.getLastWorkingWgPort().takeIf { it in ProtonSession.OFFICIAL_WG_PORTS } ?: 51820
+        val pSettings = policy.protonSettings
+
+        fun makeCandidate(srv: ProtonServer): ProtonTunnelService.Candidate {
+            val lbl = srv.country.ifBlank { srv.countryCode.ifBlank { srv.name } }
+            val loc = "${LanternServers.countryFlag(srv.countryCode)} $lbl".trim()
             val conf = ProtonConfigBuilder.buildWireGuardConf(
-                server = primary,
+                server = srv,
                 session = session,
                 policy = policy,
                 mtu = mtu,
                 selfPackage = selfPackage,
-                portOverride = port,
+                portOverride = lastPort,
             )
-            out.add(ProtonTunnelService.Candidate(primaryLabel, primaryLoc, port, conf))
+            return ProtonTunnelService.Candidate(
+                label = lbl,
+                location = loc,
+                port = lastPort,
+                wgConf = conf,
+                entryIp = srv.entryIp,
+                entryIpv6 = srv.entryIpv6,
+                transportMode = pSettings.transportMode,
+                ipMode = pSettings.ipMode,
+                useRelay = true,
+            )
         }
 
-        // On Auto mode, also queue up to 4 distinct backup WireGuard servers prioritizing countries with strong WG reachability
+        // One candidate per server because ProtonStealthRelay races V6/U6/V4/U4 simultaneously!
+        out.add(makeCandidate(primary))
+
+        // On Auto mode, queue up to 6 distinct countries — IPv6-capable Stealth servers ALWAYS first!
         if (isAuto) {
-            val preferredCountries = setOf("NL", "US", "DE", "PL", "CH", "RO", "SE", "NO", "JP")
+            val preferredCountries = setOf("NL", "DE", "US", "CH", "SE", "NO", "PL", "RO", "JP")
             val pool = allServers
                 .filter {
                     it.protocol == ProtonProtocol.WIREGUARD &&
                         !it.isCustomImported &&
                         it.entryIp != primary.entryIp &&
-                        it.publicKey.isNotBlank()
+                        it.publicKey.isNotBlank() &&
+                        (!pSettings.freeOnly || it.tier == 0) &&
+                        (!pSettings.hideHighLoad || it.loadPercent <= 80) &&
+                        (!pSettings.ipv6Only || it.entryIpv6.isNotBlank())
                 }
             val healthy = pool.filter { it.consecutiveFailures == 0 }.ifEmpty { pool }
             val backups = healthy
                 .distinctBy { it.countryCode.ifBlank { it.entryIp } }
                 .sortedWith(
                     compareBy<ProtonServer>(
+                        { if (it.entryIpv6.isNotBlank()) 0 else 1 },
                         { if (it.delayMs > 0) 0 else 1 },
                         { if (it.delayMs > 0) it.delayMs else Int.MAX_VALUE },
                         { if (it.countryCode.uppercase() in preferredCountries) 0 else 1 },
                         { it.loadPercent },
                     )
                 )
-                .take(4)
+                .take(6)
             for (srv in backups) {
-                val lbl = srv.country.ifBlank { srv.countryCode.ifBlank { srv.name } }
-                val loc = "${LanternServers.countryFlag(srv.countryCode)} $lbl".trim()
-                for (port in listOf(51820, 443)) {
-                    val conf = ProtonConfigBuilder.buildWireGuardConf(
-                        server = srv,
-                        session = session,
-                        policy = policy,
-                        mtu = mtu,
-                        selfPackage = selfPackage,
-                        portOverride = port,
-                    )
-                    out.add(ProtonTunnelService.Candidate(lbl, loc, port, conf))
-                }
+                out.add(makeCandidate(srv))
             }
         }
         return out
@@ -365,7 +384,7 @@ class ProtonEngine : VpnMethodEngine {
             val srv = activeServer ?: return@withContext
             if (!tunnelUp || !restartIfNeeded) return@withContext
             runCatching {
-                val mtu = computeMtu(ctx)
+                val mtu = computeMtu(ctx, policy.protonSettings)
                 VpnStateBus.updateAutoMtu(mtu)
                 val cands = buildCandidates(srv, ProtonStore.getServers(), false, ProtonStore.getSession(), policy, mtu, ctx.packageName)
                 ProtonTunnelService.startWithCandidates(ctx, cands, cands.first().location, "Reloading Proton…", reload = true)
@@ -376,14 +395,23 @@ class ProtonEngine : VpnMethodEngine {
         }
     }
 
+    private fun liveProtonSettings(): ProtonSettings {
+        val fromApp = (appContext as? io.aimobix.vpn.AimobixApp)?.let { app ->
+            runCatching { app.preferencesStore.settings.value.protonSettings }.getOrNull()
+        }
+        return fromApp ?: currentPolicy.protonSettings
+    }
+
     override suspend fun refreshServerConfigs(fetchRemote: Boolean): List<ServerConfigItem> =
         withContext(Dispatchers.IO) {
             appContext?.let { ProtonStore.init(it) }
+            val live = liveProtonSettings()
+            currentPolicy = currentPolicy.copy(protonSettings = live)
             if (fetchRemote) {
                 VpnStateBus.setTestingConfigs(true)
                 val session = ProtonStore.getSession()
                 if (session.isLoggedIn) {
-                    ProtonApiClient.syncAccountConfigs(session, currentPolicy.protonSettings)
+                    ProtonApiClient.syncAccountConfigs(session, live)
                 } else {
                     AppLog.warn(LogCategory.PROTON, "Cannot sync Proton servers before signing in via WebView")
                 }
@@ -403,7 +431,14 @@ class ProtonEngine : VpnMethodEngine {
                 AppLog.info(LogCategory.PROTON, "Testing $targetCount Proton configs [$filterKey] (TLS+SNI RTT)…")
                 ProtonApiClient.probeServersLatency(list, filterKey) { updated ->
                     val selected = ProtonStore.getSelectedTag()
-                    val items = updated.map { it.toConfigItem(selected, isTesting = true) }
+                    val ps = liveProtonSettings()
+                    val items = updated.filter { s ->
+                        s.isCustomImported || (
+                            (!ps.freeOnly || s.tier == 0) &&
+                                (!ps.hideHighLoad || s.loadPercent <= 80) &&
+                                (!ps.ipv6Only || s.entryIpv6.isNotBlank())
+                            )
+                    }.map { it.toConfigItem(selected, isTesting = true) }
                     VpnStateBus.updateServerConfigs(items, selected)
                 }
             } finally {
@@ -444,9 +479,9 @@ class ProtonEngine : VpnMethodEngine {
             )
             val ctx = appContext
             if (tunnelUp && ctx != null) {
-                val target = resolveTargetServer(ProtonStore.getServers(), clean)
+                val target = resolveTargetServer(ProtonStore.getServers(), clean, currentPolicy.protonSettings)
                 if (target != null) {
-                    val mtu = computeMtu(ctx)
+                    val mtu = computeMtu(ctx, currentPolicy.protonSettings)
                     val cands = buildCandidates(target, ProtonStore.getServers(), false, ProtonStore.getSession(), currentPolicy, mtu, ctx.packageName)
                     ProtonTunnelService.startWithCandidates(ctx, cands, cands.first().location, "Switching to ${cands.first().label}…", reload = true)
                     activeServer = target
@@ -464,7 +499,7 @@ class ProtonEngine : VpnMethodEngine {
 
     override fun currentLocation(): String = activeLocation
 
-    private fun resolveTargetServer(servers: List<ProtonServer>, selectedTag: String): ProtonServer? {
+    private fun resolveTargetServer(servers: List<ProtonServer>, selectedTag: String, pSettings: ProtonSettings): ProtonServer? {
         if (servers.isEmpty()) return null
         if (selectedTag.isNotBlank() && selectedTag != ProtonConfigBuilder.AUTO_TAG) {
             val exact = servers.firstOrNull { it.tag == selectedTag }
@@ -478,13 +513,21 @@ class ProtonEngine : VpnMethodEngine {
             }
         }
         val wgUsable = servers.filter {
-            it.protocol == ProtonProtocol.WIREGUARD && (it.publicKey.isNotBlank() || it.customWgConf.isNotBlank())
+            it.protocol == ProtonProtocol.WIREGUARD &&
+                (it.publicKey.isNotBlank() || it.customWgConf.isNotBlank()) &&
+                (!pSettings.freeOnly || it.tier == 0 || it.isCustomImported) &&
+                (!pSettings.hideHighLoad || it.loadPercent <= 80 || it.isCustomImported) &&
+                (!pSettings.ipv6Only || it.entryIpv6.isNotBlank() || it.isCustomImported)
+        }.ifEmpty {
+            servers.filter { it.protocol == ProtonProtocol.WIREGUARD && (it.publicKey.isNotBlank() || it.customWgConf.isNotBlank()) }
         }
-        val preferredCountries = listOf("NL", "US", "DE", "PL", "CH", "RO", "SE", "NO", "JP")
+        val preferredCountries = listOf("NL", "DE", "US", "CH", "SE", "NO", "PL", "RO", "JP")
         return wgUsable.firstOrNull { it.isCustomImported }
-            ?: wgUsable.filter { it.delayMs > 0 && it.consecutiveFailures == 0 }.minByOrNull { it.delayMs }
             ?: wgUsable.sortedWith(
                 compareBy<ProtonServer>(
+                    { if (it.entryIpv6.isNotBlank()) 0 else 1 },
+                    { if (it.delayMs > 0 && it.consecutiveFailures == 0) 0 else 1 },
+                    { if (it.delayMs > 0 && it.consecutiveFailures == 0) it.delayMs else Int.MAX_VALUE },
                     { val idx = preferredCountries.indexOf(it.countryCode.uppercase()); if (idx >= 0) idx else 99 },
                     { it.loadPercent },
                 )
@@ -494,14 +537,26 @@ class ProtonEngine : VpnMethodEngine {
     private fun pushServersToBus(isTesting: Boolean): List<ServerConfigItem> {
         val selected = ProtonStore.getSelectedTag()
         val singleBusy = VpnStateBus.testingServerTags.value
-        val items = ProtonStore.getServers().map {
+        val ps = liveProtonSettings()
+        val filtered = ProtonStore.getServers().filter { s ->
+            s.isCustomImported || (
+                (!ps.freeOnly || s.tier == 0) &&
+                    (!ps.hideHighLoad || s.loadPercent <= 80) &&
+                    (!ps.ipv6Only || s.entryIpv6.isNotBlank())
+                )
+        }
+        val items = filtered.map {
             it.toConfigItem(selected, isTesting || it.tag in singleBusy)
         }
         VpnStateBus.updateServerConfigs(items, selected)
         return items
     }
 
-    private fun computeMtu(context: Context): Int {
+    private fun computeMtu(context: Context, pSettings: ProtonSettings): Int {
+        if (pSettings.mtuOverride in SpeedConfigProfile.MIN_VALID_MTU..SpeedConfigProfile.MAX_VALID_MTU) {
+            AppLog.info(LogCategory.PROTON, "Proton Manual MTU=${pSettings.mtuOverride}")
+            return pSettings.mtuOverride
+        }
         val cm = context.getSystemService(ConnectivityManager::class.java)
         val activeNet = cm?.activeNetwork
         val caps = activeNet?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }

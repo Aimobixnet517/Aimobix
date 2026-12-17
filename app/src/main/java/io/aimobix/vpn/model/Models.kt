@@ -221,13 +221,18 @@ data class AdBlockStatus(
     val isBaselineOnly: Boolean = true,
 )
 
-/** Method-specific settings for Proton VPN (WireGuard / OpenVPN configs). */
+/** Method-specific settings for Proton VPN (WireGuard + Stealth TLS/TCP 443 + OpenVPN export). */
 data class ProtonSettings(
     val preferOpenVpnExport: Boolean = false,
-    val netShieldLevel: Int = 2, // 0=off, 1=malware, 2=ads+trackers+malware
-    val moderateNat: Boolean = true,
-    val vpnAccelerator: Boolean = true,
-    val persistentKeepaliveSec: Int = 25, // 0=off, 15, 25
+    val transportMode: String = "auto", // "auto" | "stealth" | "udp"
+    val ipMode: String = "auto",        // "auto" (IPv6 first) | "ipv6" | "ipv4"
+    val mtuOverride: Int = 0,           // 0 = Auto (LinkProperties / 464XLAT), else 1280/1340/1420
+    val allowLan: Boolean = false,      // Exclude RFC1918 LAN ranges while keeping 10.2.0.1/32
+    val ipv6Only: Boolean = false,      // Filter server list to nodes that advertise EntryIPv6
+    val netShieldLevel: Int = 2,        // 0=off, 1=malware, 2=ads+trackers+malware (sent in WG cert Features & .ovpn)
+    val moderateNat: Boolean = true,    // Sent in WG cert Features (randomized-nat) & .ovpn (+nr)
+    val vpnAccelerator: Boolean = true, // Kept for compatibility; hidden from UI unless server-side toggled
+    val persistentKeepaliveSec: Int = 25, // 0=off, 15, 25, 30
     val freeOnly: Boolean = false,
     val hideHighLoad: Boolean = false,
 )
