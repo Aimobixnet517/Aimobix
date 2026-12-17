@@ -47,6 +47,7 @@ object ProtonStore {
     private const val KEY_SELECTED_TAG = "selected_tag"
     private const val KEY_LAST_WG_PORT = "last_wg_port"
     private const val KEY_LAST_WG_TAG = "last_wg_tag"
+    private const val KEY_NEEDS_WEB_WIPE = "needs_web_wipe"
     private const val DIR_NAME = "proton"
     private const val SERVERS_FILE = "servers.json"
     private const val MAX_EXPORT_AGE_MS = 24L * 60L * 60L * 1000L
@@ -142,11 +143,14 @@ object ProtonStore {
             ?.apply()
     }
 
-    fun clearSession() {
+    fun clearSession(markWebWipeNeeded: Boolean = true) {
         synchronized(lock) {
             sessionCache = ProtonSession()
             serversCache = serversCache.filter { it.isCustomImported }
-            prefs?.edit()?.clear()?.apply()
+            prefs?.edit()
+                ?.clear()
+                ?.putBoolean(KEY_NEEDS_WEB_WIPE, markWebWipeNeeded)
+                ?.commit()
             saveServersLocked(serversCache)
             rootDir?.let { dir ->
                 dir.listFiles()?.forEach { f ->
@@ -157,7 +161,17 @@ object ProtonStore {
             }
             publishUiState(status = "Signed out")
         }
-        AppLog.info(LogCategory.PROTON, "Proton session & exported key files wiped securely")
+        AppLog.info(LogCategory.PROTON, "Proton session, keys & exported files wiped securely (webWipe=$markWebWipeNeeded)")
+    }
+
+    fun needsWebCookieWipe(): Boolean = synchronized(lock) {
+        prefs?.getBoolean(KEY_NEEDS_WEB_WIPE, false) ?: false
+    }
+
+    fun clearWebCookieWipeFlag() {
+        synchronized(lock) {
+            prefs?.edit()?.putBoolean(KEY_NEEDS_WEB_WIPE, false)?.commit()
+        }
     }
 
     fun getServers(): List<ProtonServer> = synchronized(lock) { serversCache }

@@ -554,6 +554,9 @@ fun ProtonAuthWebViewDialog(
                         val cm = CookieManager.getInstance()
                         cm.setAcceptCookie(true)
                         cm.setAcceptThirdPartyCookies(this, true)
+                        settings.saveFormData = false
+                        @Suppress("DEPRECATION")
+                        settings.savePassword = false
 
                         val isTrustedOrigin: () -> Boolean = {
                             val host = runCatching { Uri.parse(currentUrl).host?.lowercase().orEmpty() }.getOrDefault("")
@@ -809,7 +812,28 @@ fun ProtonAuthWebViewDialog(
                             }
                         }
 
-                        loadUrl(initialUrl.ifBlank { loginUrl })
+                        val startUrl = initialUrl.ifBlank { loginUrl }
+                        val mustWipeWeb = !ProtonStore.getSession().isLoggedIn || ProtonStore.needsWebCookieWipe()
+                        if (mustWipeWeb) {
+                            clearCache(true)
+                            clearHistory()
+                            clearFormData()
+                            runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+                            runCatching {
+                                val db = android.webkit.WebViewDatabase.getInstance(context)
+                                db.clearFormData()
+                                db.clearHttpAuthUsernamePassword()
+                            }
+                            cm.removeSessionCookies {
+                                cm.removeAllCookies {
+                                    cm.flush()
+                                    ProtonStore.clearWebCookieWipeFlag()
+                                    loadUrl(startUrl)
+                                }
+                            }
+                        } else {
+                            loadUrl(startUrl)
+                        }
                     }
                 },
             )

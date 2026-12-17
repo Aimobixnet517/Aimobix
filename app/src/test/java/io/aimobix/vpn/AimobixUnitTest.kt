@@ -9,6 +9,10 @@ import io.aimobix.vpn.engine.core.IranianAppsDetector
 import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.lantern.LanternServers
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.dnsscanner.DnsPacketCodec
+import io.aimobix.vpn.engine.dnsscanner.DnsSafetyChecker
+import io.aimobix.vpn.engine.dnsscanner.DnsScannerEngine
+import io.aimobix.vpn.engine.dnsscanner.XboxDomains
 import io.aimobix.vpn.engine.proton.ProtonApiClient
 import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
 import io.aimobix.vpn.engine.proton.ProtonEngine
@@ -694,5 +698,71 @@ class AimobixUnitTest {
         assertTrue(json.contains("\"netshield-level\":2"))
         assertTrue(json.contains("\"randomized-nat\":true"))
         assertTrue(json.contains("\"SplitTCP\":false"))
+    }
+
+    @Test
+    fun dnsPacketCodecRoundTripsAQueryAndParsesCompressedReply() {
+        val q = DnsPacketCodec.buildQueryA("xsts.auth.xboxlive.com", 0x4242)
+        assertEquals(0x42, q[0].toInt() and 0xFF)
+        assertEquals(0x42, q[1].toInt() and 0xFF)
+        // Build a synthetic RFC 1035 response echoing question + compressed pointer answer 20.119.0.10
+        val answer = byteArrayOf(
+            0xC0.toByte(), 0x0C, // pointer to question name
+            0x00, 0x01, // TYPE A
+            0x00, 0x01, // CLASS IN
+            0x00, 0x00, 0x00, 0x3C, // TTL 60s
+            0x00, 0x04, // RDLENGTH 4
+            20, 119, 0, 10,
+        )
+        val resp = q.copyOf()
+        resp[2] = 0x81.toByte() // QR=1, RD=1
+        resp[3] = 0x80.toByte() // RA=1, RCODE=0
+        resp[6] = 0x00; resp[7] = 0x01 // ANCOUNT=1
+        val full = resp + answer
+
+        val parsed = DnsPacketCodec.parseReply(full)
+        assertNotNull(parsed)
+        assertEquals(0x4242, parsed!!.transactionId)
+        assertEquals(DnsPacketCodec.RCODE_NOERROR, parsed.rcode)
+        assertEquals(listOf("20.119.0.10"), parsed.ipv4Answers)
+    }
+
+    @Test
+    fun dnsSafetyCheckerRejectsHijacksAndAllowsCuratedAntiSanctionResolvers() {
+        // ISP hijack sinkholes & bogons must NEVER pass as clean answers
+        assertFalse(DnsSafetyChecker.isCleanAnswerIp("10.10.34.36"))
+        assertFalse(DnsSafetyChecker.isCleanAnswerIp("10.10.34.34"))
+        assertFalse(DnsSafetyChecker.isCleanAnswerIp("127.0.0.1"))
+        assertFalse(DnsSafetyChecker.isCleanAnswerIp("0.0.0.0"))
+        assertFalse(DnsSafetyChecker.isCleanAnswerIp("224.0.0.1"))
+        assertTrue(DnsSafetyChecker.isCleanAnswerIp("20.119.0.10"))
+
+        // Curated legitimate private-range Iranian anti-sanction resolvers ARE allowed to be queried
+        assertTrue(DnsSafetyChecker.isValidResolverIp("10.202.10.10"))
+        assertTrue(DnsSafetyChecker.isValidResolverIp("10.202.10.202"))
+        assertTrue(DnsSafetyChecker.isValidResolverIp("178.22.122.100"))
+        // Unknown private LAN / hijack resolver IPs MUST be rejected
+        assertFalse(DnsSafetyChecker.isValidResolverIp("192.168.1.1"))
+        assertFalse(DnsSafetyChecker.isValidResolverIp("10.10.34.36"))
+        assertFalse(DnsSafetyChecker.isValidResolverIp("127.0.0.1"))
+
+        // NXDOMAIN hijack detection
+        val hijacked = DnsPacketCodec.DnsReply(1, DnsPacketCodec.RCODE_NOERROR, listOf("1.2.3.4"), true, false)
+        val cleanNx = DnsPacketCodec.DnsReply(1, DnsPacketCodec.RCODE_NXDOMAIN, emptyList(), false, false)
+        assertTrue(DnsSafetyChecker.isNxDomainHijacked(hijacked))
+        assertFalse(DnsSafetyChecker.isNxDomainHijacked(cleanNx))
+    }
+
+    @Test
+    fun dnsScannerUsesRealXboxConsoleEndpointsAndIsCompletelyIsolated() {
+        assertTrue(XboxDomains.CORE_CONSOLE_ENDPOINTS.contains("user.auth.xboxlive.com"))
+        assertTrue(XboxDomains.CORE_CONSOLE_ENDPOINTS.contains("xsts.auth.xboxlive.com"))
+        assertTrue(XboxDomains.CORE_CONSOLE_ENDPOINTS.contains("licensing.mp.microsoft.com"))
+        assertFalse("Must test real console endpoints, not just xbox.com", XboxDomains.CORE_CONSOLE_ENDPOINTS.contains("xbox.com"))
+
+        val dnsEngine = MethodRegistry.engineFor(DnsScannerEngine.ID)
+        assertFalse("DNS Scanner must NEVER behave as a VPN tunnel", dnsEngine.capabilities.isVpnTunnel)
+        assertTrue(MethodRegistry.engineFor(LanternEngine.ID).capabilities.isVpnTunnel)
+        assertTrue(MethodRegistry.engineFor(ProtonEngine.ID).capabilities.isVpnTunnel)
     }
 }

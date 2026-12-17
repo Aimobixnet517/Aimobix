@@ -54,9 +54,10 @@ object LiveTelemetryTracker {
 
     private const val MAX_SAMPLES = 36
     private const val SAMPLE_INTERVAL_MS = 1_000L
-    // Gentle 6s ping with pooled keep-alive socket so live voice/video calls never see jitter spikes
-    private const val PING_EVERY_TICKS = 6
+    // Gentle 12s ping with pooled keep-alive socket; NEVER trigger stall failover while real bytes are moving!
+    private const val PING_EVERY_TICKS = 12
     private const val STALL_THRESHOLD_FAILS = 5
+    private const val ACTIVE_FLOW_BYTES_PER_SEC = 2_048L
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val probeClient = OkHttpClient.Builder()
@@ -106,6 +107,11 @@ object LiveTelemetryTracker {
                 if (txBps > peakTx) peakTx = txBps
 
                 tick++
+                val activeFlow = rxBps >= ACTIVE_FLOW_BYTES_PER_SEC || txBps >= ACTIVE_FLOW_BYTES_PER_SEC
+                if (activeFlow && pingFails > 0) {
+                    pingFails = 0
+                    stallNotified = false
+                }
                 if (tick == 1 || tick % PING_EVERY_TICKS == 0) {
                     val measured = measureRealPingMs()
                     lastPingMs = measured
@@ -113,7 +119,7 @@ object LiveTelemetryTracker {
                         pingFails = 0
                         stallNotified = false
                         VpnStateBus.updatePingMs(measured)
-                    } else {
+                    } else if (!activeFlow) {
                         pingFails++
                         if (pingFails >= STALL_THRESHOLD_FAILS && !stallNotified) {
                             stallNotified = true

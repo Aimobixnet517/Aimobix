@@ -24,15 +24,15 @@ object SpeedConfigProfile {
     const val PREFS_NAME = "aimobix_engine_runtime"
     const val KEY_LAST_RESET_UPDATE_TIME = "last_reset_apk_update_time"
 
-    // Calmer watchdog thresholds so Iranian mobile spikes NEVER trigger false resetNetwork storms!
-    const val HEALTH_CHECK_INTERVAL_MS = 20_000L
-    const val HEALTH_PROBE_TIMEOUT_MS = 7_000
-    const val HEALTH_FAILURE_THRESHOLD = 3
-    const val DNS_FAILOVER_COOLDOWN_MS = 60_000L
-    const val NETWORK_RESET_COOLDOWN_MS = 12_000L
-    const val TUNNEL_RESTART_COOLDOWN_MS = 20_000L
-    const val CONFIG_REFRESH_COOLDOWN_MS = 60_000L
-    const val DNS_QUERY_TIMEOUT_MS = 3_500L
+    // Calmer watchdog thresholds + real TrafficStats activity guard so mobile spikes NEVER trigger false resetNetwork storms!
+    const val HEALTH_CHECK_INTERVAL_MS = 25_000L
+    const val HEALTH_PROBE_TIMEOUT_MS = 6_500
+    const val HEALTH_FAILURE_THRESHOLD = 4
+    const val DNS_FAILOVER_COOLDOWN_MS = 90_000L
+    const val NETWORK_RESET_COOLDOWN_MS = 18_000L
+    const val TUNNEL_RESTART_COOLDOWN_MS = 30_000L
+    const val CONFIG_REFRESH_COOLDOWN_MS = 90_000L
+    const val DNS_QUERY_TIMEOUT_MS = 2_500L
     const val FAST_STARTUP_RTT_THRESHOLD_MS = 850L
     const val RELATIVE_SWITCH_MIN_GAIN_MS = 250L
     const val PROTON_MOBILE_SAFE_MTU = 1280

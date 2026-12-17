@@ -76,6 +76,7 @@ class ProtonTunnelService : VpnService() {
     @Volatile private var cancelAttempt: Boolean = false
     @Volatile private var activeLocation: String = ""
     @Volatile private var activeDetail: String = ""
+    private val powerLock = TunnelPowerLock("proton_wakelock")
 
     private val wgTunnel = object : Tunnel {
         override fun getName(): String = "aimobix_proton"
@@ -123,6 +124,7 @@ class ProtonTunnelService : VpnService() {
         statsJob?.cancel()
         statsJob = null
         closeActiveRelay()
+        powerLock.release()
         runCatching {
             if (tunnelUp) backend?.setState(wgTunnel, Tunnel.State.DOWN, null)
         }
@@ -269,6 +271,7 @@ class ProtonTunnelService : VpnService() {
 
                     if (verified.first) {
                         tunnelUp = true
+                        powerLock.acquire(this)
                         val laneTag = relay?.winningLaneId?.takeIf { it.isNotBlank() } ?: "direct:${cand.port}"
                         activeLocation = cand.location
                         activeDetail = "${cand.label} • $laneTag (${verified.second}ms)"
@@ -483,6 +486,7 @@ class ProtonTunnelService : VpnService() {
             statsJob?.cancel()
             statsJob = null
             abortInFlightNow()
+            powerLock.release()
             runCatching {
                 backend?.setState(wgTunnel, Tunnel.State.DOWN, null)
             }

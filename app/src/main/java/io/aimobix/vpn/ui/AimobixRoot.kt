@@ -63,6 +63,7 @@ import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.dnsscanner.DnsScannerEngine
 import io.aimobix.vpn.engine.proton.ProtonApiClient
 import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
 import io.aimobix.vpn.engine.proton.ProtonEngine
@@ -96,6 +97,7 @@ import io.aimobix.vpn.ui.components.ProtonAccessStep
 import io.aimobix.vpn.ui.components.ProtonAuthWebViewDialog
 import io.aimobix.vpn.ui.components.SplashOverlay
 import io.aimobix.vpn.ui.components.YouTubeChooserDialog
+import io.aimobix.vpn.ui.screens.DnsScannerScreen
 import io.aimobix.vpn.ui.screens.HomeScreen
 import io.aimobix.vpn.ui.screens.SettingsScreen
 import io.aimobix.vpn.ui.strings.AimobixLinks
@@ -350,7 +352,11 @@ fun AimobixRoot(
     }
 
     LaunchedEffect(settings.selectedMethodId) {
-        AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = false)
+        if (MethodRegistry.engineFor(settings.selectedMethodId).capabilities.isVpnTunnel) {
+            AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = false)
+        } else {
+            DnsScannerEngine.ensureInitialized(context)
+        }
     }
 
     LaunchedEffect(ipSignal) {
@@ -412,7 +418,9 @@ fun AimobixRoot(
                     label = "screenSwitch",
                 ) { screen ->
                     when (screen) {
-                        AppScreen.HOME -> HomeScreen(
+                        AppScreen.HOME -> if (activeMethod.id == DnsScannerEngine.ID) {
+                            DnsScannerScreen(language = settings.language)
+                        } else HomeScreen(
                             vpnState = vpnState,
                             ipInfo = ipInfo,
                             activeMethod = activeMethod,
@@ -687,8 +695,17 @@ fun AimobixRoot(
                     runCatching { importConfigLauncher.launch(arrayOf("*/*")) }
                 },
                 onLogoutProton = {
-                    ProtonStore.clearSession()
-                    AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                    scope.launch {
+                        if (isConnected && isProtonSelected) onRequestDisconnect()
+                        ProtonApiClient.fullLogout(context)
+                        AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                        val msg = if (settings.language == AppLanguage.FA) {
+                            "خروج کامل انجام شد — نشست سرور، کلیدها و کوکی‌ها پاک شدند"
+                        } else {
+                            "Signed out completely — server session, keys & cookies wiped"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
                 },
                 onSyncProtonIpv6 = {
                     scope.launch {
@@ -762,8 +779,17 @@ fun AimobixRoot(
                 language = settings.language,
                 onLogout = {
                     protonAccountOpen = false
-                    ProtonStore.clearSession()
-                    AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                    scope.launch {
+                        if (isConnected && isProtonSelected) onRequestDisconnect()
+                        ProtonApiClient.fullLogout(context)
+                        AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                        val msg = if (settings.language == AppLanguage.FA) {
+                            "خروج کامل انجام شد — نشست سرور، کلیدها و کوکی‌ها پاک شدند"
+                        } else {
+                            "Signed out completely — server session, keys & cookies wiped"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
                 },
                 onDismiss = { protonAccountOpen = false },
             )

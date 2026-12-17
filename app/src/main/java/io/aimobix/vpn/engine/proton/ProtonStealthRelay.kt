@@ -78,14 +78,18 @@ class ProtonStealthRelay(
     }
 
     private abstract class Path(val lane: Lane, val setupMs: Long) {
+        val openedAtMs: Long = SystemClock.elapsedRealtime()
         @Volatile var dropped = false
+        @Volatile var retired = false
         @Volatile var dataPacketsDown = 0
         @Volatile var bytesDown = 0L
+        @Volatile var bytesTotal = 0L
         @Volatile var lastRxMs = SystemClock.elapsedRealtime()
         @Volatile var lastInitSentMs = 0L
         @Volatile var waitingSinceMs = 0L
 
         fun markSent(packet: ByteArray, nowMs: Long) {
+            bytesTotal += packet.size
             if (packet.isNotEmpty() && packet[0] == 1.toByte()) {
                 lastInitSentMs = nowMs
             } else if (isPayload(packet) && waitingSinceMs == 0L) {
@@ -95,6 +99,7 @@ class ProtonStealthRelay(
 
         fun markReceived(packet: ByteArray, nowMs: Long) {
             lastRxMs = nowMs
+            bytesTotal += packet.size
             if (packet.isNotEmpty() && packet[0] == 2.toByte()) {
                 lastInitSentMs = 0L
             }
@@ -108,6 +113,9 @@ class ProtonStealthRelay(
 
         fun isStalled(nowMs: Long): Boolean =
             waitingSinceMs > 0L && nowMs - waitingSinceMs >= STALL_MS
+
+        fun needsRotation(nowMs: Long): Boolean =
+            lane.isStealth && (bytesTotal >= ROTATE_BYTES || nowMs - openedAtMs >= ROTATE_AGE_MS)
 
         abstract fun offer(packet: ByteArray): Boolean
         abstract fun start()
@@ -223,6 +231,9 @@ class ProtonStealthRelay(
 
     @Volatile private var wgPeer: SocketAddress? = null
     @Volatile private var winner: Path? = null
+    @Volatile private var spare: Path? = null
+    @Volatile private var spareDialing: Boolean = false
+    @Volatile private var lastSpareCheckMs: Long = 0L
     @Volatile var winningLaneId: String = ""
         private set
     @Volatile var handshakeSeen: Boolean = false
@@ -404,6 +415,10 @@ class ProtonStealthRelay(
                     return null
                 }
                 sock.tcpNoDelay = true
+                sock.keepAlive = true
+                runCatching { sock.receiveBufferSize = HIGH_SPEED_SOCK_BUF }
+                runCatching { sock.sendBufferSize = HIGH_SPEED_SOCK_BUF }
+                runCatching { sock.trafficClass = 0xB8 } // DSCP EF low-latency hint
                 val connectMs = if (lane.isIpv6) CONNECT_V6_MS else CONNECT_V4_MS
                 sock.connect(InetSocketAddress(host, lane.tlsPort), connectMs)
                 sock.soTimeout = TLS_HANDSHAKE_MS
@@ -466,11 +481,14 @@ class ProtonStealthRelay(
             totalUpPackets++
             val isInit = pkt[0] == 1.toByte()
 
-            // Active stall & handshake-silence watchdog on the winning lane: auto-re-race on DPI freeze!
+            // Active stall, handshake-silence, and proactive warm-spare rotation watchdog:
+            // rotates Stealth TCP streams seamlessly BEFORE WireGuard's 120s rekey or NAT/DPI throttling!
             winner?.let { w ->
                 when {
                     isInit && w.isSilentSinceHandshake(now) -> dropPath(w, "silent-after-handshake", stalled = true)
                     w.isStalled(now) -> dropPath(w, "data-stall", stalled = true)
+                    w.needsRotation(now) -> rotateToSpare(w)
+                    else -> maintainSpare(w, now)
                 }
             }
 
@@ -617,26 +635,110 @@ class ProtonStealthRelay(
         val stamp = "${path.lane.id}|${System.currentTimeMillis()}"
         writeRouteCacheEntries(appCtx, serverRouteKey() to stamp, netRouteKey() to stamp)
         onLog("Relay WINNER -> ${path.lane.id} (real data rx=${path.bytesDown}B)", false)
+        if (path.lane.isStealth) ensureSpare(path.lane)
+    }
+
+    private fun ensureSpare(lane: Lane) {
+        if (closed.get() || !lane.isStealth || spare != null || spareDialing) return
+        spareDialing = true
+        thread(name = "prt-spare-${lane.id}", isDaemon = true) {
+            try {
+                val next = dialStealth(lane) ?: return@thread
+                val keep = synchronized(lock) {
+                    val cur = winner
+                    if (!closed.get() && cur != null && cur.lane == lane && spare == null) {
+                        spare = next
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (keep) next.start() else next.close()
+            } finally {
+                spareDialing = false
+            }
+        }
+    }
+
+    private fun maintainSpare(currentWinner: Path, nowMs: Long) {
+        if (!currentWinner.lane.isStealth || nowMs - lastSpareCheckMs < 2_500L) return
+        lastSpareCheckMs = nowMs
+        val expired = synchronized(lock) {
+            spare?.takeIf { nowMs - it.openedAtMs > SPARE_MAX_AGE_MS }?.also {
+                spare = null
+                it.retired = true
+            }
+        }
+        expired?.close()
+        ensureSpare(currentWinner.lane)
+    }
+
+    private fun rotateToSpare(oldWinner: Path) {
+        val next = synchronized(lock) {
+            val s = spare ?: run {
+                ensureSpare(oldWinner.lane)
+                return
+            }
+            if (s.dropped || s.lane != oldWinner.lane) {
+                spare = null
+                s.close()
+                return
+            }
+            spare = null
+            winner = s
+            oldWinner.retired = true
+            s
+        }
+        onLog("Relay rotated ${oldWinner.lane.id} seamlessly (bytes=${oldWinner.bytesTotal / 1024}KB)", false)
+        thread(name = "prt-retire-${oldWinner.lane.id}", isDaemon = true) {
+            try { Thread.sleep(RETIRE_GRACE_MS) } catch (_: InterruptedException) {}
+            oldWinner.dropped = true
+            oldWinner.close()
+        }
+        ensureSpare(next.lane)
     }
 
     private fun dropPath(path: Path, reason: String, stalled: Boolean = false) {
+        if (path.retired) {
+            path.dropped = true
+            path.close()
+            return
+        }
         if (path.dropped) return
         path.dropped = true
         val wasWinner: Boolean
+        val spareTakeover: Path?
         synchronized(lock) {
             wasWinner = (winner === path)
-            if (wasWinner) winner = null
+            if (wasWinner) {
+                val s = spare?.takeIf { !it.dropped && it.lane == path.lane }
+                spareTakeover = s
+                if (s != null) {
+                    spare = null
+                    winner = s
+                } else {
+                    winner = null
+                }
+            } else {
+                spareTakeover = null
+            }
+            if (spare === path) spare = null
             activeRacers.remove(path)
             leftOut.remove(path)
-            if (stalled) {
+            if (stalled && spareTakeover == null) {
                 avoidUntil[path.lane.id] = SystemClock.elapsedRealtime() + AVOID_TTL_MS
             }
         }
         path.close()
         if (!closed.get()) {
-            onLog("Relay ${path.lane.id} dropped ($reason)", wasWinner)
-            if (wasWinner && stalled) {
-                startDialWave()
+            if (spareTakeover != null) {
+                onLog("Relay ${path.lane.id} dropped ($reason) -> instant warm spare takeover!", false)
+                ensureSpare(spareTakeover.lane)
+            } else {
+                onLog("Relay ${path.lane.id} dropped ($reason)", wasWinner)
+                if (wasWinner && stalled) {
+                    startDialWave()
+                }
             }
         }
     }
@@ -645,10 +747,15 @@ class ProtonStealthRelay(
         if (!closed.compareAndSet(false, true)) return
         val toClose: List<Path>
         synchronized(lock) {
-            toClose = activeRacers.toList()
+            toClose = buildList {
+                addAll(activeRacers)
+                spare?.let { add(it) }
+                winner?.let { add(it) }
+            }.distinct()
             activeRacers.clear()
             leftOut.clear()
             winner = null
+            spare = null
             recentUp.clear()
         }
         toClose.forEach { it.dropped = true; it.close() }
@@ -681,12 +788,18 @@ class ProtonStealthRelay(
         private const val UDP_DELAY_MS = 550L
         private const val ALT_PORT_DELAY_MS = 850L
         private const val AVOID_LATE_MS = 1_600L
-        private const val AVOID_TTL_MS = 90_000L
-        private const val RACE_GAP_MS = 1_500L
-        private const val STUCK_MS = 2_800L
-        private const val TURN_MS = 3_200L
-        private const val STALE_MS = 8_000L
-        private const val STALL_MS = 9_000L
+        private const val AVOID_TTL_MS = 60_000L
+        private const val RACE_GAP_MS = 1_200L
+        private const val STUCK_MS = 2_400L
+        private const val TURN_MS = 2_800L
+        // Tightened per mlmvpn field measurements so frozen streams recover 2x faster with zero dips.
+        private const val STALE_MS = 4_000L
+        private const val STALL_MS = 5_000L
+        private const val ROTATE_BYTES = 4_000_000L
+        private const val ROTATE_AGE_MS = 105_000L // Rotate proactively before WireGuard's 120s rekey!
+        private const val SPARE_MAX_AGE_MS = 14_000L
+        private const val RETIRE_GRACE_MS = 8_000L
+        private const val HIGH_SPEED_SOCK_BUF = 256 * 1024
 
         /**
          * Splits a single TLS 1.2/1.3 ClientHello record into two RFC 8446 §5.1 compliant

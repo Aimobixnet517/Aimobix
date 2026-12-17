@@ -2,7 +2,13 @@ package io.aimobix.vpn.engine.proton
 
 import android.content.Context
 import android.net.Network
+import android.os.Build
 import android.os.SystemClock
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebViewDatabase
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.service.AppLog
@@ -83,6 +89,107 @@ object ProtonApiClient {
     /** Cancels every active Proton API call immediately (called on Disconnect / method switch). */
     fun cancelInFlightCalls() {
         runCatching { client.dispatcher.cancelAll() }
+    }
+
+    /**
+     * Full, atomic, account-safe Proton logout:
+     *  1. Best-effort revokes the active WireGuard certificate (`DELETE /api/vpn/v1/certificate`)
+     *     and terminates the server-side auth session (`DELETE /api/auth/v4`).
+     *  2. Cancels in-flight API calls & stops `:proton` tunnel immediately.
+     *  3. Wipes encrypted local session/keys/servers/exports and marks `needsWebCookieWipe = true`.
+     *  4. Completely destroys ALL WebView cookies, session storage, form data, HTTP auth, and
+     *     on-disk `app_webview` cookie/storage files so the next sign-in can NEVER auto-login.
+     */
+    suspend fun fullLogout(context: Context) {
+        val appCtx = context.applicationContext
+        ProtonStore.init(appCtx)
+        val snapshot = ProtonStore.getSession()
+
+        // 1. Server-side revocation (short timeout so offline logout completes cleanly).
+        withContext(Dispatchers.IO) {
+            if (snapshot.isLoggedIn) {
+                withTimeoutOrNull(4_000L) {
+                    revokeRemoteSession(snapshot)
+                }
+            }
+            cancelInFlightCalls()
+            runCatching { io.aimobix.vpn.service.ProtonTunnelService.stop(appCtx) }
+            runCatching { ProtonStealthRelay.clearRouteCache(appCtx) }
+            ProtonStore.clearSession(markWebWipeNeeded = true)
+            wipeWebViewDiskStorage(appCtx)
+        }
+
+        // 2. Android WebView runtime cookie + storage + form-data wipe.
+        withContext(Dispatchers.Main.immediate) {
+            runCatching {
+                val cm = CookieManager.getInstance()
+                cm.removeSessionCookies(null)
+                cm.removeAllCookies(null)
+                cm.flush()
+            }
+            runCatching { WebStorage.getInstance().deleteAllData() }
+            runCatching {
+                val db = WebViewDatabase.getInstance(appCtx)
+                db.clearFormData()
+                db.clearHttpAuthUsernamePassword()
+            }
+        }
+        AppLog.info(LogCategory.PROTON, "Proton full logout finished (server revoked, cookies & WebStorage wiped)")
+    }
+
+    private suspend fun revokeRemoteSession(session: ProtonSession) {
+        if (session.uid.isBlank() || session.authToken.isBlank()) return
+        for (base in API_BASE_URLS) {
+            val revoked = runCatching {
+                if (session.certificateId.isNotBlank()) {
+                    val delCert = Request.Builder()
+                        .url("$base/api/vpn/v1/certificate")
+                        .delete()
+                        .header("x-pm-uid", session.uid)
+                        .header("x-pm-appversion", session.appVersion.ifBlank { ProtonSession.DEFAULT_WEB_APP_VERSION })
+                        .header("Authorization", "Bearer ${session.authToken}")
+                        .header("Cookie", "AUTH-${session.uid}=${session.authToken}")
+                        .build()
+                    executeCancellable(delCert)
+                }
+                val delAuth = Request.Builder()
+                    .url("$base/api/auth/v4")
+                    .delete()
+                    .header("x-pm-uid", session.uid)
+                    .header("x-pm-appversion", session.appVersion.ifBlank { ProtonSession.DEFAULT_WEB_APP_VERSION })
+                    .header("Authorization", "Bearer ${session.authToken}")
+                    .header("Cookie", "AUTH-${session.uid}=${session.authToken}")
+                    .build()
+                val res = executeCancellable(delAuth)
+                res.code in 200..299 || res.code == 401
+            }.getOrDefault(false)
+            if (revoked) {
+                AppLog.info(LogCategory.PROTON, "Remote Proton session revoked on $base")
+                return
+            }
+        }
+    }
+
+    private fun wipeWebViewDiskStorage(context: Context) {
+        val dataRoot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) context.dataDir else context.filesDir.parentFile ?: return
+        val targets = listOf(
+            "app_webview/Default/Cookies",
+            "app_webview/Default/Cookies-journal",
+            "app_webview/Default/Local Storage",
+            "app_webview/Default/Session Storage",
+            "app_webview/Default/IndexedDB",
+            "app_webview/Default/Web Data",
+            "app_webview/Default/Web Data-journal",
+            "app_webview/Cookies",
+            "app_webview/Cookies-journal",
+            "cache/WebView",
+        )
+        for (rel in targets) {
+            runCatching {
+                val f = File(dataRoot, rel)
+                if (f.exists()) f.deleteRecursively()
+            }
+        }
     }
 
     /** Executes an OkHttp request in a coroutine-cancellable way (no blocked `opMutex` threads!). */

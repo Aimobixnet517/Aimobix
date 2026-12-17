@@ -302,6 +302,53 @@ fun LanternGlassBadge(size: Dp = 38.dp) {
     }
 }
 
+/** Sculpted 3D DNS Scanner radar/globe glass badge, tinted to the active app theme. */
+@Composable
+fun DnsGlassBadge(size: Dp = 38.dp) {
+    val palette = AimobixColors.ActivePalette
+    val top = androidx.compose.ui.graphics.lerp(palette.bright, Color(0xFF45E3C6), 0.42f)
+    val bottom = androidx.compose.ui.graphics.lerp(palette.deep, Color(0xFF0E7C6B), 0.46f)
+    val glow = androidx.compose.ui.graphics.lerp(palette.primary, Color(0xFF10B981), 0.40f)
+    GlassIconBadge(
+        accentTop = top,
+        accentBottom = bottom,
+        glowColor = glow,
+        size = size,
+    ) {
+        drawDnsRadarGlyph()
+    }
+}
+
+private fun DrawScope.drawDnsRadarGlyph() {
+    val cx = size.width / 2f
+    val cy = size.height / 2f
+    val r = size.minDimension * 0.30f
+    drawCircle(
+        color = Color.White.copy(alpha = 0.92f),
+        radius = r,
+        center = Offset(cx, cy),
+        style = Stroke(width = size.minDimension * 0.06f),
+    )
+    drawCircle(
+        color = Color.White.copy(alpha = 0.58f),
+        radius = r * 0.56f,
+        center = Offset(cx, cy),
+        style = Stroke(width = size.minDimension * 0.045f),
+    )
+    drawLine(
+        color = Color.White.copy(alpha = 0.96f),
+        start = Offset(cx, cy),
+        end = Offset(cx + r * 0.72f, cy - r * 0.62f),
+        strokeWidth = size.minDimension * 0.065f,
+        cap = StrokeCap.Round,
+    )
+    drawCircle(
+        color = Color.White,
+        radius = size.minDimension * 0.065f,
+        center = Offset(cx, cy),
+    )
+}
+
 /** Sculpted 3D Proton VPN glass shield-triangle badge, tinted to the active app theme. */
 @Composable
 fun ProtonGlassBadge(size: Dp = 38.dp) {

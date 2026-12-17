@@ -54,6 +54,7 @@ class AimobixVpnService : VpnService() {
     }
 
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler)
+    private val powerLock = TunnelPowerLock("vpn_wakelock")
     @Volatile private var activeMethodId: String = LanternEngine.ID
     @Volatile private var activeTestJob: kotlinx.coroutines.Job? = null
     private lateinit var preferencesStore: PreferencesStore
@@ -188,6 +189,13 @@ class AimobixVpnService : VpnService() {
             else -> {
                 userDisconnected = false
                 val methodId = intent?.getStringExtra(EXTRA_METHOD_ID) ?: LanternEngine.ID
+                if (!MethodRegistry.engineFor(methodId).capabilities.isVpnTunnel) {
+                    if (promoteForeground(connectingNotificationText(methodId))) {
+                        stopForegroundCompat()
+                    }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val previousMethod = activeMethodId
                 activeMethodId = methodId
                 val promoted = promoteForeground(connectingNotificationText(methodId))
@@ -253,6 +261,7 @@ class AimobixVpnService : VpnService() {
                 val location = runCatching { engine.currentLocation() }.getOrDefault("")
                 val published = session.publishIfCurrent {
                     ConnectTrace.record("CONNECTED${if (location.isNotBlank()) " ($location)" else ""}")
+                    powerLock.acquire(this@AimobixVpnService)
                     VpnStateBus.setConnected(methodId, location)
                     LiveTelemetryTracker.start(
                         onStallDetected = { requestDnsFailover(this@AimobixVpnService) }
@@ -301,6 +310,7 @@ class AimobixVpnService : VpnService() {
                 ConnectTrace.record("Stop warning: ${describeThrowable(t)}")
             }
             LiveTelemetryTracker.stop()
+            powerLock.release()
             ConnectTrace.record("Disconnected")
             VpnStateBus.setDisconnected()
             stopForegroundCompat()
@@ -335,6 +345,7 @@ class AimobixVpnService : VpnService() {
     override fun onDestroy() {
         ConnectTrace.record("Service.onDestroy()")
         LiveTelemetryTracker.stop()
+        powerLock.release()
         val currentMethod = activeMethodId
         teardownScope.launch {
             startGate.runStop {
@@ -488,6 +499,7 @@ class AimobixVpnService : VpnService() {
         }
 
         fun start(context: Context, methodId: String, @Suppress("UNUSED_PARAMETER") smartRouting: Boolean = true) {
+            if (!MethodRegistry.engineFor(methodId).capabilities.isVpnTunnel) return
             val intent = Intent(context, AimobixVpnService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_METHOD_ID, methodId)

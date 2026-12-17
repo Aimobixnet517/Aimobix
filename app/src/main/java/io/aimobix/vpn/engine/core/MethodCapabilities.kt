@@ -18,4 +18,6 @@ data class MethodCapabilities(
     val supportsAutoMtu: Boolean,
     /** True when the method offers its own built-in ad/tracker filter (e.g. Proton NetShield). */
     val hasBuiltInAdFilter: Boolean = false,
+    /** False for non-VPN utility methods (e.g. DNS Scanner) so VPN tunnels & permissions stay isolated. */
+    val isVpnTunnel: Boolean = true,
 )

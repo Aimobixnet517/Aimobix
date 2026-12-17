@@ -44,10 +44,14 @@ internal class TunnelHealthWatchdog(
     private var loopJob: Job? = null
 
     private val httpClient = OkHttpClient.Builder()
+        .connectionPool(okhttp3.ConnectionPool(2, 45, TimeUnit.SECONDS))
         .connectTimeout(SpeedConfigProfile.HEALTH_PROBE_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
         .readTimeout(SpeedConfigProfile.HEALTH_PROBE_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .build()
+
+    private val appUid: Int = android.os.Process.myUid()
+    @Volatile private var lastTotalBytes: Long = -1L
 
     @Volatile
     private var lastRefreshAtMs: Long = 0L
@@ -106,6 +110,14 @@ internal class TunnelHealthWatchdog(
                     continue
                 }
 
+                val currentBytes = currentUidTrafficBytes()
+                val byteDelta = if (lastTotalBytes >= 0L && currentBytes >= lastTotalBytes) {
+                    currentBytes - lastTotalBytes
+                } else {
+                    0L
+                }
+                if (currentBytes >= 0L) lastTotalBytes = currentBytes
+
                 val rttMs = probeTunnelRttMs()
                 if (rttMs >= 0L) {
                     consecutiveFailures = 0
@@ -114,6 +126,10 @@ internal class TunnelHealthWatchdog(
                     if (probeCounter <= 3 || probeCounter % 4 == 0) {
                         AppLog.info(LogCategory.SPEED, "Tunnel ping: ${rttMs}ms (healthy)")
                     }
+                } else if (byteDelta >= ACTIVE_TRAFFIC_BYPASS_BYTES) {
+                    // Heavy download/upload saturated the probe socket — real bytes ARE flowing, do NOT restart!
+                    consecutiveFailures = 0
+                    AppLog.info(LogCategory.SPEED, "Probe busy but tunnel active (+${byteDelta / 1024}KB) — keeping stable")
                 } else {
                     consecutiveFailures++
                     AppLog.warn(LogCategory.SPEED, "Tunnel probe failed ($consecutiveFailures/${SpeedConfigProfile.HEALTH_FAILURE_THRESHOLD})")
@@ -148,6 +164,12 @@ internal class TunnelHealthWatchdog(
 
     private fun hasPhysicalRoute(): Boolean =
         DefaultNetworkMonitor.physicalNetwork() != null
+
+    private fun currentUidTrafficBytes(): Long {
+        val rx = android.net.TrafficStats.getUidRxBytes(appUid)
+        val tx = android.net.TrafficStats.getUidTxBytes(appUid)
+        return if (rx >= 0L && tx >= 0L) rx + tx else -1L
+    }
 
     /** Measures real HTTPS 204 round-trip latency through the active tunnel; falls back to TCP:443. */
     private fun probeTunnelRttMs(): Long {
@@ -185,5 +207,6 @@ internal class TunnelHealthWatchdog(
 
     companion object {
         private const val TAG = "TunnelHealthWatchdog"
+        private const val ACTIVE_TRAFFIC_BYPASS_BYTES = 4_096L
     }
 }
