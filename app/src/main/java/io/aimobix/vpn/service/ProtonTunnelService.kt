@@ -58,10 +58,10 @@ class ProtonTunnelService : VpnService() {
 
     private val probeClient = OkHttpClient.Builder()
         .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
-        .connectTimeout(2_500, TimeUnit.MILLISECONDS)
-        .readTimeout(2_500, TimeUnit.MILLISECONDS)
-        .writeTimeout(2_500, TimeUnit.MILLISECONDS)
-        .callTimeout(3_500, TimeUnit.MILLISECONDS)
+        .connectTimeout(4_000, TimeUnit.MILLISECONDS)
+        .readTimeout(4_000, TimeUnit.MILLISECONDS)
+        .writeTimeout(4_000, TimeUnit.MILLISECONDS)
+        .callTimeout(5_500, TimeUnit.MILLISECONDS)
         .followRedirects(false)
         .retryOnConnectionFailure(false)
         .build()
@@ -194,12 +194,34 @@ class ProtonTunnelService : VpnService() {
                     }
 
                     // For reload of an already-verified tunnel, still check data flow cleanly.
-                    val verified = verifyHandshakeAndDataFlow(
+                    var verified = verifyHandshakeAndDataFlow(
                         goBackend = goBackend,
                         cand = cand,
                         isReload = isReload,
                         onRxSeen = { sawAnyRx = true },
                     )
+                    // If WireGuard handshake succeeded (rx>0) yet HTTPS failed and MTU > 1280, retry once at safe MTU=1280!
+                    if (!verified.first && !cancelAttempt && verified.third.contains("HTTPS data probe failed")) {
+                        val safeConf = forceSafeMtu1280(cand.wgConf)
+                        if (safeConf != null) {
+                            emitLog("Retrying ${cand.label}:${cand.port} with safe MTU=1280…", isWarn = true)
+                            runCatching { goBackend.setState(wgTunnel, Tunnel.State.DOWN, null) }
+                            tunnelUp = false
+                            delay(200L)
+                            val reparsed = runCatching { Config.parse(BufferedReader(StringReader(safeConf))) }.getOrNull()
+                            if (reparsed != null) {
+                                val upOk = runCatching { goBackend.setState(wgTunnel, Tunnel.State.UP, reparsed) }.isSuccess
+                                if (upOk) {
+                                    verified = verifyHandshakeAndDataFlow(
+                                        goBackend = goBackend,
+                                        cand = cand,
+                                        isReload = isReload,
+                                        onRxSeen = { sawAnyRx = true },
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (cancelAttempt) {
                         runCatching { goBackend.setState(wgTunnel, Tunnel.State.DOWN, null) }
                         tunnelUp = false
@@ -352,8 +374,8 @@ class ProtonTunnelService : VpnService() {
             val t0 = SystemClock.elapsedRealtime()
             val ok = runCatching {
                 java.net.Socket().use { s ->
-                    s.soTimeout = 2_000
-                    s.connect(java.net.InetSocketAddress(ip, 443), 2_000)
+                    s.soTimeout = 2_800
+                    s.connect(java.net.InetSocketAddress(ip, 443), 2_800)
                 }
                 true
             }.getOrDefault(false)
@@ -364,6 +386,15 @@ class ProtonTunnelService : VpnService() {
             }
         }
         return -1
+    }
+
+    /** Rewrites `[Interface] MTU` to 1280 if it is currently higher; returns null if already <= 1280. */
+    private fun forceSafeMtu1280(conf: String): String? {
+        val regex = Regex("""(?im)^(\s*MTU\s*=\s*)(\d+)""")
+        val match = regex.find(conf) ?: return null
+        val cur = match.groupValues[2].toIntOrNull() ?: return null
+        if (cur <= 1280) return null
+        return conf.replaceFirst(regex, "${match.groupValues[1]}1280")
     }
 
     private suspend fun stopTunnelAndSelf() {

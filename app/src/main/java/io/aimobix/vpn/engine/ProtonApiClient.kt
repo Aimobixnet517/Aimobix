@@ -513,14 +513,14 @@ object ProtonApiClient {
         }
         if (targets.isEmpty()) return@withContext allServers
 
-        val semaphore = Semaphore(16)
+        val semaphore = Semaphore(24)
         val uniqueTargets = targets
             .map { Triple(it.entryIp, it.domain, it.protocol) }
             .distinctBy { it.first to it.third }
             .filter { it.first.isNotBlank() }
 
         val rttMap = java.util.concurrent.ConcurrentHashMap<Pair<String, ProtonProtocol>, Int>()
-        val chunks = uniqueTargets.chunked(18)
+        val chunks = uniqueTargets.chunked(24)
         var current = allServers
         var okCount = 0
         var failCount = 0
@@ -588,9 +588,9 @@ object ProtonApiClient {
             val t0 = SystemClock.elapsedRealtime()
             try {
                 Socket().use { s ->
-                    s.soTimeout = 1_100
+                    s.soTimeout = 900
                     s.tcpNoDelay = true
-                    s.connect(InetSocketAddress(host, port), 1_000)
+                    s.connect(InetSocketAddress(host, port), 850)
                     val out = s.getOutputStream()
                     out.write(clientHello)
                     out.flush()

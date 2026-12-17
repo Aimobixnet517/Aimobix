@@ -113,7 +113,10 @@ fun LanternConfigsSheet(
     val expandedLocations = remember { mutableStateMapOf<String, Boolean>() }
 
     var searchQuery by remember { mutableStateOf("") }
-    var protoFilter by remember { mutableStateOf("all") } // all | wireguard | openvpn_udp | openvpn_tcp
+    // Default Proton tab strictly to WireGuard (in-app native engine) so tapping Test ONLY pings the active tab (never all 339!)
+    var protoFilter by remember(isProtonMode) {
+        mutableStateOf(if (isProtonMode) ProtonProtocol.WIREGUARD.key else "all")
+    }
 
     if (visible) {
         BackHandler { onDismiss() }
@@ -496,11 +499,24 @@ fun LanternConfigsSheet(
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
+                    val tabFailedAll = !isTesting &&
+                        protonFiltered.isNotEmpty() &&
+                        protonFiltered.all { it.status == ServerProbeStatus.FAILED }
+                    val isOvpnTab = protoFilter == ProtonProtocol.OPENVPN_UDP.key || protoFilter == ProtonProtocol.OPENVPN_TCP.key
+                    val bannerText = when {
+                        tabFailedAll ->
+                            if (copy.protonFilterAll == "همه") "شبکهٔ فعلی دسترسی مستقیم به این سرورها را می‌بندد — از Auto استفاده کن یا اول Lantern را روشن کن."
+                            else "Current network blocked direct probes (0/${protonFiltered.size}) — try Auto or enable Lantern helper first."
+                        isOvpnTab ->
+                            if (copy.protonFilterAll == "همه") "این تب مخصوص خروجی .ovpn (نگه‌داشتن طولانی) است؛ اتصال مستقیم درون برنامه از WireGuard استفاده می‌کند."
+                            else "OpenVPN rows are for .ovpn export (long-press). In-app connections run WireGuard."
+                        else -> copy.protonLongPressHint
+                    }
                     Text(
-                        text = copy.protonLongPressHint,
+                        text = bannerText,
                         fontSize = 10.sp,
-                        color = AimobixColors.TextSecondary.copy(alpha = 0.88f),
-                        maxLines = 1,
+                        color = if (tabFailedAll) AimobixColors.AmberGold else AimobixColors.TextSecondary.copy(alpha = 0.88f),
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 } else {

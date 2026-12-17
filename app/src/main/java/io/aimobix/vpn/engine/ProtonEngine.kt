@@ -189,6 +189,12 @@ class ProtonEngine : VpnMethodEngine {
             }
 
             val mtu = computeMtu(ctx)
+            val (dnsMode, _) = DnsConfigHelper.activeEndpoints(policy.dnsConfig)
+            val resolvedDns = ProtonConfigBuilder.resolveDnsList(policy)
+            AppLog.info(
+                LogCategory.PROTON,
+                "Proton DNS configured: mode=${dnsMode.name} wgDns=${resolvedDns.joinToString(",")} (${DnsConfigHelper.summaryLabel(policy.dnsConfig)})"
+            )
             VpnStateBus.updateAutoMtu(mtu)
 
             val isAuto = selectedTag.isBlank() || selectedTag == ProtonConfigBuilder.AUTO_TAG
@@ -224,7 +230,7 @@ class ProtonEngine : VpnMethodEngine {
             )
 
             // Generous budget matching multi-port handshake + HTTPS data-flow verification (under CONNECT_TIMEOUT_MS=95s).
-            val outcome = withTimeoutOrNull(75_000L) { deferred.await() }
+            val outcome = withTimeoutOrNull(90_000L) { deferred.await() }
             pendingConnect = null
 
             when {
@@ -285,8 +291,9 @@ class ProtonEngine : VpnMethodEngine {
             out.add(ProtonTunnelService.Candidate(primaryLabel, primaryLoc, port, conf))
         }
 
-        // On Auto mode, also queue up to 4 distinct backup WireGuard servers (never exclude all when direct ping fails!)
+        // On Auto mode, also queue up to 4 distinct backup WireGuard servers prioritizing countries with strong WG reachability
         if (isAuto) {
+            val preferredCountries = setOf("NL", "US", "DE", "PL", "CH", "RO", "SE", "NO", "JP")
             val pool = allServers
                 .filter {
                     it.protocol == ProtonProtocol.WIREGUARD &&
@@ -301,6 +308,7 @@ class ProtonEngine : VpnMethodEngine {
                     compareBy<ProtonServer>(
                         { if (it.delayMs > 0) 0 else 1 },
                         { if (it.delayMs > 0) it.delayMs else Int.MAX_VALUE },
+                        { if (it.countryCode.uppercase() in preferredCountries) 0 else 1 },
                         { it.loadPercent },
                     )
                 )
@@ -472,9 +480,15 @@ class ProtonEngine : VpnMethodEngine {
         val wgUsable = servers.filter {
             it.protocol == ProtonProtocol.WIREGUARD && (it.publicKey.isNotBlank() || it.customWgConf.isNotBlank())
         }
+        val preferredCountries = listOf("NL", "US", "DE", "PL", "CH", "RO", "SE", "NO", "JP")
         return wgUsable.firstOrNull { it.isCustomImported }
             ?: wgUsable.filter { it.delayMs > 0 && it.consecutiveFailures == 0 }.minByOrNull { it.delayMs }
-            ?: wgUsable.firstOrNull()
+            ?: wgUsable.sortedWith(
+                compareBy<ProtonServer>(
+                    { val idx = preferredCountries.indexOf(it.countryCode.uppercase()); if (idx >= 0) idx else 99 },
+                    { it.loadPercent },
+                )
+            ).firstOrNull()
     }
 
     private fun pushServersToBus(isTesting: Boolean): List<ServerConfigItem> {
@@ -489,15 +503,32 @@ class ProtonEngine : VpnMethodEngine {
 
     private fun computeMtu(context: Context): Int {
         val cm = context.getSystemService(ConnectivityManager::class.java)
-        val caps = cm?.activeNetwork?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+        val activeNet = cm?.activeNetwork
+        val caps = activeNet?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+        val lp = activeNet?.let { runCatching { cm.getLinkProperties(it) }.getOrNull() }
         val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true
-        return SpeedConfigProfile.resolveAutoMtu(
-            requestedMtu = 0,
-            physicalLinkMtu = 1500,
-            isCellular = isCellular,
-            hasIpv6 = true,
+        val linkMtu = lp?.mtu?.takeIf { it in SpeedConfigProfile.MIN_VALID_MTU..9000 } ?: 1500
+        val hasIpv6 = lp?.linkAddresses?.any {
+            it.address is java.net.Inet6Address && !it.address.isLinkLocalAddress
+        } ?: false
+        val iface = lp?.interfaceName ?: "pending"
+        // On IPv6-first cellular (464XLAT/CLAT), 1280 prevents TLS ServerHello blackholes after WG handshake!
+        val mtu = if (isCellular && hasIpv6) {
+            SpeedConfigProfile.MIN_VALID_MTU
+        } else {
+            SpeedConfigProfile.resolveAutoMtu(
+                requestedMtu = 0,
+                physicalLinkMtu = linkMtu,
+                isCellular = isCellular,
+                hasIpv6 = hasIpv6,
+            )
+        }
+        AppLog.info(
+            LogCategory.PROTON,
+            "Proton Auto MTU=$mtu (linkMtu=$linkMtu cell=$isCellular v6=$hasIpv6 if=$iface)"
         )
+        return mtu
     }
 
     companion object {

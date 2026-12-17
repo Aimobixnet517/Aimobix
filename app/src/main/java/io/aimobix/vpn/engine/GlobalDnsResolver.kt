@@ -262,11 +262,20 @@ object GlobalDnsResolver {
 
     private fun parseTestReply(targetId: String, reply: ByteArray, ms: Long): DnsTestResult {
         val (rcode, ips) = DnsConfigHelper.parseResponseAddresses(reply)
-        return if (rcode == DnsConfigHelper.RCODE_OK && ips.isNotEmpty()) {
-            DnsTestResult(targetId, ok = true, latencyMs = ms, resolvedIp = ips.first())
-        } else {
-            DnsTestResult(targetId, ok = false, latencyMs = ms, error = "RCODE=$rcode")
+        if (rcode == DnsConfigHelper.RCODE_OK && ips.isNotEmpty()) {
+            val ip = ips.first()
+            if (ip.startsWith("198.18.") || ip.startsWith("198.19.")) {
+                return DnsTestResult(
+                    targetId = targetId,
+                    ok = false,
+                    latencyMs = ms,
+                    resolvedIp = ip,
+                    error = "Fake-IP (VPN active)",
+                )
+            }
+            return DnsTestResult(targetId, ok = true, latencyMs = ms, resolvedIp = ip)
         }
+        return DnsTestResult(targetId, ok = false, latencyMs = ms, error = "RCODE=$rcode")
     }
 
     private fun queryUdpWithTcpFallback(

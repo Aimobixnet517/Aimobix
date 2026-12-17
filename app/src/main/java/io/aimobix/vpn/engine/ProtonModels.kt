@@ -177,12 +177,43 @@ object ProtonConfigBuilder {
 
     fun resolveDnsList(policy: GlobalVpnPolicy): List<String> {
         val (mode, endpoints) = DnsConfigHelper.activeEndpoints(policy.dnsConfig)
-        if ((mode == DnsMode.IPV4 || mode == DnsMode.IPV6) && endpoints.isNotEmpty()) {
-            return endpoints
+        return when (mode) {
+            DnsMode.IPV4, DnsMode.IPV6 -> {
+                if (endpoints.isNotEmpty()) endpoints else listOf(PROTON_DEFAULT_DNS)
+            }
+            DnsMode.DOH, DnsMode.DOT -> {
+                val mapped = endpoints.flatMap { mapEncryptedDnsToIps(it) }.distinct()
+                if (mapped.isNotEmpty()) mapped else listOf(PROTON_DEFAULT_DNS)
+            }
+            DnsMode.AUTO -> listOf(PROTON_DEFAULT_DNS)
         }
-        // Always prefer Proton's own encrypted in-tunnel DNS (10.2.0.1 + NetShield) for AUTO/DoH/DoT:
-        // external DNS servers can stall or be blocked inside WireGuard on censored mobile networks.
-        return listOf(PROTON_DEFAULT_DNS)
+    }
+
+    /**
+     * WireGuard `[Interface] DNS` only accepts numeric IP addresses (not `https://` URLs or hostnames),
+     * so we map Settings DoH / DoT selections to the matching resolver's real Anycast IPv4s.
+     */
+    private fun mapEncryptedDnsToIps(rawEndpoint: String): List<String> {
+        val s = rawEndpoint.trim().lowercase()
+        return when {
+            s.contains("1.1.1.1") || s.contains("1.0.0.1") || s.contains("one.one.one.one") || s.contains("cloudflare") ->
+                listOf("1.1.1.1", "1.0.0.1")
+            s.contains("8.8.8.8") || s.contains("8.8.4.4") || s.contains("dns.google") ->
+                listOf("8.8.8.8", "8.8.4.4")
+            s.contains("9.9.9.9") || s.contains("149.112.112.112") || s.contains("quad9") ->
+                listOf("9.9.9.9", "149.112.112.112")
+            s.contains("adguard") || s.contains("94.140.14.14") ->
+                listOf("94.140.14.14", "94.140.15.15")
+            s.contains("opendns") || s.contains("208.67.222.222") ->
+                listOf("208.67.222.222", "208.67.220.220")
+            s.contains("shecan") || s.contains("178.22.122.100") ->
+                listOf("178.22.122.100", "185.51.200.2")
+            s.contains("electro") || s.contains("78.157.42.100") ->
+                listOf("78.157.42.100", "78.157.42.101")
+            DnsConfigHelper.isValidIpv4(rawEndpoint.trim()) || DnsConfigHelper.isValidIpv6(rawEndpoint.trim()) ->
+                listOf(rawEndpoint.trim())
+            else -> emptyList()
+        }
     }
 
     /**
@@ -289,9 +320,7 @@ object ProtonConfigBuilder {
         selfPackage: String = "",
     ): String {
         val excluded = if (selfPackage.isNotBlank()) policy.effectiveExcludedPackages(selfPackage) else emptySet()
-        val hasCustomDns = DnsConfigHelper.activeEndpoints(policy.dnsConfig).first.let {
-            it == DnsMode.IPV4 || it == DnsMode.IPV6
-        } || policy.blockAds
+        val hasCustomDns = DnsConfigHelper.activeEndpoints(policy.dnsConfig).first != DnsMode.AUTO
         val dnsOverride = if (hasCustomDns) resolveDnsList(policy).joinToString(", ") else null
 
         val lines = rawConf.lines()
