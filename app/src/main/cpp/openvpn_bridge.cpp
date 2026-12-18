@@ -66,6 +66,26 @@ bool log_line_is_sensitive(const std::string &line) {
     return false;
 }
 
+std::string sanitize_diagnostic(std::string detail,
+                                const std::string &username,
+                                const std::string &password) {
+    auto redact = [&detail](const std::string &secret) {
+        if (secret.empty()) return;
+        size_t position = 0;
+        while ((position = detail.find(secret, position)) != std::string::npos) {
+            detail.replace(position, secret.size(), "[redacted]");
+            position += sizeof("[redacted]") - 1;
+        }
+    };
+    redact(username);
+    redact(password);
+    if (log_line_is_sensitive(detail)) {
+        return "OpenVPN reported a credential/profile-related error; sensitive details were redacted.";
+    }
+    if (detail.empty()) return "OpenVPN returned no diagnostic details.";
+    return detail;
+}
+
 class AimobixOpenVpnClient final : public api::OpenVPNClient {
   public:
     AimobixOpenVpnClient(JNIEnv *env, jobject callback) : env_(env) {
@@ -107,6 +127,16 @@ class AimobixOpenVpnClient final : public api::OpenVPNClient {
 
     AimobixOpenVpnClient(const AimobixOpenVpnClient &) = delete;
     AimobixOpenVpnClient &operator=(const AimobixOpenVpnClient &) = delete;
+
+    void report_failure(const std::string &phase, const std::string &detail) {
+        if (!env_ || !callback_ || !m_onEvent) return;
+        jstring name = to_jstring(env_, phase);
+        jstring info = to_jstring(env_, detail);
+        env_->CallVoidMethod(callback_, m_onEvent, name, JNI_TRUE, JNI_TRUE, info);
+        if (env_->ExceptionCheck()) env_->ExceptionClear();
+        if (name) env_->DeleteLocalRef(name);
+        if (info) env_->DeleteLocalRef(info);
+    }
 
     // ------------------------------------------------------------------ JNI helpers
 
@@ -354,7 +384,9 @@ Java_io_aimobix_vpn_engine_openvpn_OpenVpnNative_nativeRun(
 
         const api::EvalConfig eval = client->eval_config(cfg);
         if (eval.error) {
-            AO_LOGE("eval_config failed: %s", eval.message.c_str());
+            const std::string detail = sanitize_diagnostic(eval.message, username, password);
+            AO_LOGE("eval_config failed: %s", detail.c_str());
+            client->report_failure("CONFIG_ERROR", detail);
             result = 2;
         } else {
             api::ProvideCreds creds;
@@ -362,21 +394,29 @@ Java_io_aimobix_vpn_engine_openvpn_OpenVpnNative_nativeRun(
             creds.password = password;
             const api::Status creds_status = client->provide_creds(creds);
             if (creds_status.error) {
-                AO_LOGE("provide_creds failed: %s", creds_status.message.c_str());
+                const std::string detail = sanitize_diagnostic(creds_status.message, username, password);
+                AO_LOGE("provide_creds failed: %s", detail.c_str());
+                client->report_failure("CREDENTIALS_ERROR", detail);
                 result = 3;
             } else {
                 const api::Status connect_status = client->connect();
                 if (connect_status.error) {
-                    AO_LOGE("connect failed: %s", connect_status.message.c_str());
+                    const std::string detail = sanitize_diagnostic(connect_status.message, username, password);
+                    AO_LOGE("connect failed: %s", detail.c_str());
+                    client->report_failure("CONNECT_ERROR", detail);
                     result = 4;
                 }
             }
         }
     } catch (const std::exception &e) {
-        AO_LOGE("openvpn session exception: %s", e.what());
+        const std::string detail = sanitize_diagnostic(e.what(), username, password);
+        AO_LOGE("openvpn session exception: %s", detail.c_str());
+        client->report_failure("NATIVE_EXCEPTION", detail);
         result = 5;
     } catch (...) {
-        AO_LOGE("openvpn session unknown exception");
+        const std::string detail = sanitize_diagnostic("Unknown OpenVPN native exception.", username, password);
+        AO_LOGE("openvpn session exception: %s", detail.c_str());
+        client->report_failure("NATIVE_EXCEPTION", detail);
         result = 5;
     }
 
