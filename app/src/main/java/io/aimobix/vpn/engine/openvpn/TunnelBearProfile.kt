@@ -70,8 +70,8 @@ object TunnelBearProfileParser {
      * Parses the zip bundle into profiles: every .ovpn/.ovpn.txt entry becomes a
      * self-contained [TunnelBearProfile]; PEM companions are kept for inlining.
      */
-    fun parseZipEntries(entries: Map<String, ByteArray>): List<TunnelBearProfile> {
-        val textEntries = entries.mapValues { (_, bytes) -> bytes.toString(Charsets.UTF_8) }
+    fun parseZipEntries(entries: Map<String, String>): List<TunnelBearProfile> {
+        val textEntries = entries
         val profiles = mutableListOf<TunnelBearProfile>()
         for ((name, raw) in textEntries) {
             val lower = name.lowercase()

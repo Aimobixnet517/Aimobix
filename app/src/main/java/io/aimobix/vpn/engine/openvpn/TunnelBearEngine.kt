@@ -283,8 +283,6 @@ private class TunnelBearTunnelCallback(
 
     override fun tunEstablish(): Int {
         return try {
-            builder.setSessionName("Aimobix")
-
             for ((address, prefix, _) in state.addresses) {
                 runCatching { builder.addAddress(InetAddress.getByName(address), prefix) }
             }
