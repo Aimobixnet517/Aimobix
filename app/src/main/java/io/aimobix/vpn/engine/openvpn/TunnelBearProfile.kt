@@ -146,17 +146,17 @@ object TunnelBearProfileParser {
     }
 
     /**
-     * OpenVPN 3 rejects the legacy `ns-cert-type` option used by some TunnelBear
-     * bundles. `remote-cert-tls` is its supported modern equivalent and preserves
-     * the peer certificate-role check instead of dropping certificate validation.
-     * Apply this to both newly downloaded and previously cached profiles.
+     * OpenVPN 3 rejects the legacy `ns-cert-type` and `keysize` options used by
+     * TunnelBear bundles, and has no need for OpenVPN 2's `persist-key`/`persist-tun`
+     * directives. `remote-cert-tls` preserves the peer certificate-role check;
+     * cipher suites carry their own fixed key sizes. Apply to downloaded and cached profiles.
      */
     fun normalizeForOpenVpn3(content: String): String {
         val modernChecks = REMOTE_CERT_TLS.findAll(content)
             .map { it.groupValues[1].lowercase(java.util.Locale.ROOT) }
             .toSet()
         val emittedChecks = mutableSetOf<String>()
-        return LEGACY_NS_CERT_TYPE.replace(content) { match ->
+        val withModernCertCheck = LEGACY_NS_CERT_TYPE.replace(content) { match ->
             val peerType = match.groupValues[2].lowercase(java.util.Locale.ROOT)
             if (peerType in modernChecks || !emittedChecks.add(peerType)) {
                 ""
@@ -164,6 +164,12 @@ object TunnelBearProfileParser {
                 "${match.groupValues[1]}remote-cert-tls $peerType"
             }
         }
+        // The cipher option determines a modern cipher's intrinsic key size; OpenVPN 3
+        // rejects the redundant legacy `keysize` directive rather than using it.
+        val withoutLegacyKeySize = LEGACY_KEYSIZE.replace(withModernCertCheck, "")
+        // These session-persistence flags are desktop/OpenVPN 2 directives. Android's
+        // VpnService owns the TUN lifetime, so they are unnecessary in this single-session client.
+        return LEGACY_PERSIST_OPTIONS.replace(withoutLegacyKeySize, "")
     }
 
     /**
@@ -180,5 +186,7 @@ object TunnelBearProfileParser {
 
     private val REMOTE_DIRECTIVE = Regex("""(?m)^\s*remote\s+\S+""")
     private val LEGACY_NS_CERT_TYPE = Regex("""(?im)^([ \t]*)ns-cert-type[ \t]+(server|client)[ \t\r]*(?:[ \t]+[;#].*)?$""")
+    private val LEGACY_KEYSIZE = Regex("""(?im)^[ \t]*keysize[ \t]+[0-9]+[ \t\r]*(?:[ \t]+[;#].*)?$""")
+    private val LEGACY_PERSIST_OPTIONS = Regex("""(?im)^[ \t]*persist-(?:key|tun)(?:[ \t]*,[ \t]*persist-(?:key|tun))*[ \t\r]*(?:[ \t]+[;#].*)?$""")
     private val REMOTE_CERT_TLS = Regex("""(?im)^[ \t]*remote-cert-tls[ \t]+(server|client)(?:[ \t]+.*)?$""")
 }

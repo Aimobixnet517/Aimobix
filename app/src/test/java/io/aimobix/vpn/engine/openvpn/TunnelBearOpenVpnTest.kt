@@ -132,22 +132,42 @@ class TunnelBearOpenVpnTest {
     }
 
     @Test
-    fun `parseZipEntries upgrades legacy ns-cert-type for OpenVPN3`() {
+    fun `parseZipEntries normalizes unsupported legacy options for OpenVPN3`() {
         val legacy = """
             client
             remote italy.example 443
+            cipher AES-256-CBC
+            keysize 256
+            persist-key
+            persist-tun
+            persist-key,persist-tun
             ns-cert-type server
         """.trimIndent()
         val profile = TunnelBearProfileParser.parseZipEntries(
             mapOf("TunnelBear Italy.ovpn" to legacy),
         ).single()
         assertTrue(profile.content.contains("remote-cert-tls server"))
-        assertFalse(profile.content.lineSequence().any { it.trim().startsWith("ns-cert-type ") })
+        assertTrue(profile.content.contains("cipher AES-256-CBC"))
+        assertFalse(profile.content.lineSequence().any { line ->
+            val directive = line.trim()
+            directive.startsWith("ns-cert-type ") ||
+                directive.startsWith("keysize ") ||
+                directive.startsWith("persist-key") ||
+                directive.startsWith("persist-tun")
+        })
 
         // Previously saved profiles pass through the same compatibility upgrade when read.
         val cachedProfile = TunnelBearProfileParser.normalizeForOpenVpn3(legacy)
         assertTrue(cachedProfile.contains("remote-cert-tls server"))
-        assertFalse(cachedProfile.lineSequence().any { it.trim().startsWith("ns-cert-type ") })
+        assertTrue(cachedProfile.contains("cipher AES-256-CBC"))
+        assertFalse(cachedProfile.lineSequence().any { line ->
+            val directive = line.trim()
+            directive.startsWith("ns-cert-type ") ||
+                directive.startsWith("keysize ") ||
+                directive.startsWith("persist-key") ||
+                directive.startsWith("persist-tun")
+        })
+        assertEquals(cachedProfile, TunnelBearProfileParser.normalizeForOpenVpn3(cachedProfile))
 
         // If a bundle contains both forms, preserve one modern peer check rather than duplicating it.
         val both = "$legacy\nremote-cert-tls server"
@@ -251,6 +271,10 @@ class TunnelBearOpenVpnTest {
         assertEquals(
             TunnelBearApiClient.CredentialResult.UNKNOWN,
             TunnelBearApiClient.classifyLoginResponse("""{"result":"PASS"}"""),
+        )
+        assertEquals(
+            TunnelBearApiClient.CredentialResult.UNKNOWN,
+            TunnelBearApiClient.classifyLoginResponse("""{"error":{"user":"not authenticated"}}"""),
         )
     }
 

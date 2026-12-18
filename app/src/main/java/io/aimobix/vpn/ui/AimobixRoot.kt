@@ -464,6 +464,7 @@ fun AimobixRoot(
                             protonState = protonState,
                             telemetry = telemetry,
                             copy = copy,
+                            language = settings.language,
                             onConnectToggle = {
                                 showReconnectNotice = false
                                 when (vpnState.phase) {
@@ -506,6 +507,11 @@ fun AimobixRoot(
                                 protonAccountOpen = true
                             },
                             onOpenMethods = { methodsOpen = true },
+                            onTunnelBearAccountChanged = {
+                                if (vpnState.phase == ConnectionPhase.CONNECTED && vpnState.activeMethodId == TunnelBearEngine.ID) {
+                                    onRequestDisconnect()
+                                }
+                            },
                             onGitHubClick = { onOpenExternalUrl(AimobixLinks.GITHUB_URL) },
                             onTelegramClick = { onOpenExternalUrl(AimobixLinks.TELEGRAM_URL) },
                             onYouTubeClick = { youtubeChooserOpen = true },
@@ -739,9 +745,9 @@ fun AimobixRoot(
                         ProtonApiClient.fullLogout(context)
                         AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                         val msg = if (settings.language == AppLanguage.FA) {
-                            "خروج کامل انجام شد — نشست سرور، کلیدها و کوکی‌ها پاک شدند"
+                            "از حساب فعال خارج شدید؛ نشست و کلیدهای آن و کوکی‌های مرورگر پاک شدند؛ حساب‌های دیگر باقی ماندند"
                         } else {
-                            "Signed out completely — server session, keys & cookies wiped"
+                            "Signed out of the active account; its session, keys, and browser cookies were cleared. Other accounts remain saved."
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     }
@@ -816,6 +822,18 @@ fun AimobixRoot(
                 visible = protonAccountOpen,
                 protonState = protonState,
                 language = settings.language,
+                onSelectAccount = { accountId ->
+                    if (isConnected && isProtonSelected) onRequestDisconnect()
+                    if (ProtonStore.selectAccount(accountId)) {
+                        AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                    }
+                },
+                onAddAccount = {
+                    protonAccountOpen = false
+                    if (isConnected && isProtonSelected) onRequestDisconnect()
+                    ProtonStore.beginAddAccountLogin()
+                    startProtonAccessFlow()
+                },
                 onLogout = {
                     protonAccountOpen = false
                     scope.launch {
@@ -823,9 +841,9 @@ fun AimobixRoot(
                         ProtonApiClient.fullLogout(context)
                         AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                         val msg = if (settings.language == AppLanguage.FA) {
-                            "خروج کامل انجام شد — نشست سرور، کلیدها و کوکی‌ها پاک شدند"
+                            "از حساب فعال خارج شدید؛ نشست و کلیدهای آن و کوکی‌های مرورگر پاک شدند؛ حساب‌های دیگر باقی ماندند"
                         } else {
-                            "Signed out completely — server session, keys & cookies wiped"
+                            "Signed out of the active account; its session, keys, and browser cookies were cleared. Other accounts remain saved."
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     }
@@ -874,11 +892,13 @@ fun AimobixRoot(
                 onRetryVerify = { verifyTunnelAndOpenProton() },
                 onOpenBrowser = {
                     protonAccessStep = ProtonAccessStep.IDLE
+                    if (ProtonStore.hasPendingAccountLogin()) ProtonStore.cancelPendingAccountLogin()
                     onOpenExternalUrl("https://account.protonvpn.com/login")
                 },
                 onCancel = {
                     protonFlowJob?.cancel()
                     protonAccessStep = ProtonAccessStep.IDLE
+                    if (ProtonStore.hasPendingAccountLogin()) ProtonStore.cancelPendingAccountLogin()
                 },
             )
 
@@ -890,6 +910,10 @@ fun AimobixRoot(
                 protonSettings = settings.protonSettings,
                 copy = copy,
                 onSyncCompleted = { _, res ->
+                    if (res.ok && ProtonStore.hasPendingAccountLogin()) {
+                        if (isConnected && isProtonSelected) onRequestDisconnect()
+                        ProtonStore.completePendingAccountLogin()
+                    }
                     AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                     if (res.ok) {
                         AimobixVpnService.testServers(context, ProtonEngine.ID, ProtonProtocol.WIREGUARD.key)
@@ -900,7 +924,9 @@ fun AimobixRoot(
                 },
                 onDismiss = {
                     protonAuthOpen = false
-                    if (ProtonStore.getServers().isNotEmpty()) {
+                    val cancelledAddAccount = ProtonStore.hasPendingAccountLogin()
+                    if (cancelledAddAccount) ProtonStore.cancelPendingAccountLogin()
+                    if (!cancelledAddAccount && ProtonStore.getServers().isNotEmpty()) {
                         preferencesStore.setSelectedMethod(ProtonEngine.ID)
                         AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                         configsOpen = true

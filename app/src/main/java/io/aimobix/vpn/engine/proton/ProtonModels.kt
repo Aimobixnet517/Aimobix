@@ -127,11 +127,18 @@ data class ProtonServer(
         )
 }
 
+data class ProtonAccountSummary(
+    val id: String,
+    val email: String,
+)
+
 data class ProtonUiState(
     val isLoggedIn: Boolean = false,
     val isSyncing: Boolean = false,
     val accountHint: String = "",
     val accountEmail: String = "",
+    val accounts: List<ProtonAccountSummary> = emptyList(),
+    val activeAccountId: String = "",
     val serverCount: Int = 0,
     val wgReadyCount: Int = 0,
     val ipv6ReadyCount: Int = 0,

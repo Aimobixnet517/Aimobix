@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.engine.proton.ProtonUiState
+import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
 import io.aimobix.vpn.model.VpnMethodDescriptor
@@ -94,6 +95,7 @@ fun HomeScreen(
     protonState: ProtonUiState,
     telemetry: TelemetrySnapshot,
     copy: AimobixCopy,
+    language: AppLanguage,
     onConnectToggle: () -> Unit,
     onRefreshIp: () -> Unit,
     onOpenConfigs: () -> Unit,
@@ -101,6 +103,7 @@ fun HomeScreen(
     onOpenProtonAuth: () -> Unit,
     onOpenProtonAccount: () -> Unit,
     onOpenMethods: () -> Unit,
+    onTunnelBearAccountChanged: () -> Unit,
     onGitHubClick: () -> Unit,
     onTelegramClick: () -> Unit,
     onYouTubeClick: () -> Unit,
@@ -347,7 +350,9 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 TunnelBearLoginPanel(
                     copy = copy,
+                    language = language,
                     onOpenMethods = onOpenMethods,
+                    onActiveAccountChanged = onTunnelBearAccountChanged,
                 )
             }
 

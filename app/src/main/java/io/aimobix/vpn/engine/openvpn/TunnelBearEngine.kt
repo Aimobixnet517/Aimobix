@@ -102,6 +102,24 @@ class TunnelBearEngine : VpnMethodEngine {
         val (email, password) = store.credentials()
             ?: throw IllegalStateException("TunnelBear account is not saved. Enter your email and password first.")
 
+        // Saving an account is deliberately offline. Validate only at the user's
+        // connect request, then let OpenVPN's own auth remain authoritative if the
+        // web endpoint is unavailable or returns an inconclusive challenge response.
+        when (TunnelBearApiClient.verifyCredentials(email, password)) {
+            TunnelBearApiClient.CredentialResult.VALID -> {
+                VpnStateBus.updateDetail("TunnelBear credentials verified; starting OpenVPN…")
+                AppLog.info(LogCategory.VPN, "TunnelBear credential pre-check accepted; starting OpenVPN")
+            }
+            TunnelBearApiClient.CredentialResult.INVALID ->
+                throw IllegalStateException("TunnelBear rejected the saved email/password. Check the credentials and try again.")
+            TunnelBearApiClient.CredentialResult.TWO_FACTOR ->
+                throw IllegalStateException("TunnelBear requires a verification code. Sign in through the account page, then retry.")
+            TunnelBearApiClient.CredentialResult.UNKNOWN -> {
+                VpnStateBus.updateDetail("TunnelBear pre-check inconclusive; checking credentials with the VPN server…")
+                AppLog.warn(LogCategory.VPN, "TunnelBear credential pre-check was inconclusive; continuing with native VPN authentication")
+            }
+        }
+
         val profiles = store.profiles()
         if (profiles.isEmpty()) throw IllegalStateException("TunnelBear configs are not downloaded yet.")
         // Explicit selection wins; otherwise connect to the FASTEST real-pinged

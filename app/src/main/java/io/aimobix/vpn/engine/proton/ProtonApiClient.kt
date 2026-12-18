@@ -92,13 +92,13 @@ object ProtonApiClient {
     }
 
     /**
-     * Full, atomic, account-safe Proton logout:
-     *  1. Best-effort revokes the active WireGuard certificate (`DELETE /api/vpn/v1/certificate`)
-     *     and terminates the server-side auth session (`DELETE /api/auth/v4`).
+     * Full, atomic logout of the active Proton account:
+     *  1. Best-effort revokes that account's WireGuard certificate and auth session.
      *  2. Cancels in-flight API calls & stops `:proton` tunnel immediately.
-     *  3. Wipes encrypted local session/keys/servers/exports and marks `needsWebCookieWipe = true`.
-     *  4. Completely destroys ALL WebView cookies, session storage, form data, HTTP auth, and
-     *     on-disk `app_webview` cookie/storage files so the next sign-in can NEVER auto-login.
+     *  3. Removes only the active account's encrypted session, keys, servers, and exports;
+     *     other locally saved Proton accounts remain available.
+     *  4. Destroys WebView cookies, session storage, form data, HTTP auth, and on-disk
+     *     `app_webview` data so the next sign-in cannot silently reuse the old browser login.
      */
     suspend fun fullLogout(context: Context) {
         val appCtx = context.applicationContext

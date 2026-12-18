@@ -29,6 +29,8 @@ object TunnelBearApiClient {
         "Mozilla/5.0 (Linux; Android 14; Aimobix) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
+    private val SUCCESS_USER_OBJECT = Regex("\"user\"\\s*:\\s*\\{")
+
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -127,8 +129,9 @@ object TunnelBearApiClient {
         ) {
             return CredentialResult.TWO_FACTOR
         }
-        // Success payload carries the user object: {"user":{...}, ...}
-        if (responseText.contains("\"user\"")) return CredentialResult.VALID
+        // Success payload carries an actual user object: {"user":{...}, ...}; a
+        // string field named user in an error/challenge body is not sufficient.
+        if (SUCCESS_USER_OBJECT.containsMatchIn(responseText)) return CredentialResult.VALID
         return CredentialResult.UNKNOWN
     }
 

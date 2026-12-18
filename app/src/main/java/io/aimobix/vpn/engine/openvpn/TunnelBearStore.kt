@@ -3,11 +3,26 @@ package io.aimobix.vpn.engine.openvpn
 import android.content.Context
 import android.content.SharedPreferences
 import io.aimobix.vpn.security.SecureVault
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** Non-secret account row exposed to account-management UI. */
+data class TunnelBearAccountSummary(
+    val id: String,
+    val email: String,
+)
+
+private data class StoredTunnelBearAccount(
+    val id: String,
+    val email: String,
+    val encryptedPassword: String,
+)
 
 /**
- * Persistent storage for the TunnelBear method: credentials (encrypted at rest
- * through [SecureVault]), the selected country tag, and the downloaded
- * self-contained profiles cached in app-private storage (excluded from backup).
+ * Persistent storage for TunnelBear accounts, the selected country tag, and
+ * downloaded self-contained profiles. Each saved account's email/password
+ * bundle is encrypted locally; the password is also encrypted as a field.
  */
 class TunnelBearStore(context: Context) {
 
@@ -16,34 +31,135 @@ class TunnelBearStore(context: Context) {
     private val profileDir =
         context.applicationContext.filesDir.resolve("tunnelbear").apply { mkdirs() }
 
-    // ------------------------------------------------------------- credentials
+    // ------------------------------------------------------------- accounts
 
-    fun hasCredentials(): Boolean =
-        !prefs.getString(KEY_EMAIL, "").isNullOrBlank() && !prefs.getString(KEY_PASSWORD, "").isNullOrBlank()
-
-    fun credentials(): Pair<String, String>? {
-        val email = prefs.getString(KEY_EMAIL, "").orEmpty()
-        val stored = prefs.getString(KEY_PASSWORD, "").orEmpty()
-        if (email.isBlank() || stored.isBlank()) return null
-        val password = runCatching {
-            if (SecureVault.isEncrypted(stored)) SecureVault.decrypt(stored) else stored
-        }.getOrDefault("")
-        if (password.isBlank()) return null
-        return email to password
+    /** Ordered account list for display; secrets are never returned here. */
+    fun accounts(): List<TunnelBearAccountSummary> = synchronized(prefs) {
+        readAccountsLocked().map { TunnelBearAccountSummary(it.id, it.email) }
     }
 
-    fun saveCredentials(email: String, password: String) {
-        prefs.edit()
-            .putString(KEY_EMAIL, email.trim())
-            .putString(KEY_PASSWORD, SecureVault.encrypt(password))
-            .apply()
+    fun activeAccountId(): String = synchronized(prefs) {
+        val accounts = readAccountsLocked()
+        val saved = prefs.getString(KEY_ACTIVE_ACCOUNT_ID, "").orEmpty()
+        val active = accounts.firstOrNull { it.id == saved }?.id
+            ?: accounts.firstOrNull()?.id.orEmpty()
+        if (active != saved) prefs.edit().putString(KEY_ACTIVE_ACCOUNT_ID, active).apply()
+        active
+    }
+
+    fun selectAccount(id: String): Boolean = synchronized(prefs) {
+        val exists = readAccountsLocked().any { it.id == id }
+        if (exists) prefs.edit().putString(KEY_ACTIVE_ACCOUNT_ID, id).apply()
+        exists
+    }
+
+    /** Add/update by email and make that account active. No network validation is performed. */
+    fun saveCredentials(email: String, password: String): TunnelBearAccountSummary {
+        val cleanEmail = email.trim()
+        require(cleanEmail.isNotBlank() && password.isNotBlank()) { "Email and password are required." }
+        return synchronized(prefs) {
+            val accounts = readAccountsLocked().toMutableList()
+            val existingIndex = accounts.indexOfFirst { it.email.equals(cleanEmail, ignoreCase = true) }
+            val id = if (existingIndex >= 0) accounts[existingIndex].id else UUID.randomUUID().toString()
+            val saved = StoredTunnelBearAccount(
+                id = id,
+                email = cleanEmail,
+                encryptedPassword = SecureVault.encrypt(password),
+            )
+            if (existingIndex >= 0) accounts[existingIndex] = saved else accounts += saved
+            writeAccountsLocked(accounts, id)
+            TunnelBearAccountSummary(id, cleanEmail)
+        }
+    }
+
+    /** Remove one local account. Profiles remain cached because the public bundle is shared. */
+    fun removeAccount(id: String): List<TunnelBearAccountSummary> = synchronized(prefs) {
+        val accounts = readAccountsLocked().filterNot { it.id == id }
+        val oldActive = prefs.getString(KEY_ACTIVE_ACCOUNT_ID, "").orEmpty()
+        val nextActive = if (oldActive == id) accounts.firstOrNull()?.id.orEmpty() else oldActive
+        writeAccountsLocked(accounts, nextActive)
+        accounts.map { TunnelBearAccountSummary(it.id, it.email) }
+    }
+
+    /** Active account credentials for the OpenVPN connection attempt. */
+    fun credentials(): Pair<String, String>? = synchronized(prefs) {
+        val accounts = readAccountsLocked()
+        val activeId = prefs.getString(KEY_ACTIVE_ACCOUNT_ID, "").orEmpty()
+        val account = accounts.firstOrNull { it.id == activeId } ?: accounts.firstOrNull()
+            ?: return@synchronized null
+        val password = SecureVault.decrypt(account.encryptedPassword)
+        if (account.email.isBlank() || password.isBlank()) null else account.email to password
+    }
+
+    fun hasCredentials(): Boolean = credentials() != null
+
+    fun savedEmail(): String = synchronized(prefs) {
+        val accounts = readAccountsLocked()
+        val activeId = prefs.getString(KEY_ACTIVE_ACCOUNT_ID, "").orEmpty()
+        accounts.firstOrNull { it.id == activeId }?.email
+            ?: accounts.firstOrNull()?.email.orEmpty()
     }
 
     fun clearCredentials() {
-        prefs.edit().remove(KEY_EMAIL).remove(KEY_PASSWORD).apply()
+        synchronized(prefs) {
+            writeAccountsLocked(emptyList(), "")
+            prefs.edit().remove(KEY_EMAIL).remove(KEY_PASSWORD).apply()
+        }
     }
 
-    fun savedEmail(): String = prefs.getString(KEY_EMAIL, "").orEmpty()
+    private fun readAccountsLocked(): List<StoredTunnelBearAccount> {
+        val encoded = prefs.getString(KEY_ACCOUNTS, "").orEmpty()
+        if (encoded.isNotBlank()) {
+            val decoded = SecureVault.decrypt(encoded)
+            if (decoded.isBlank()) return emptyList()
+            val parsed = runCatching {
+                val array = JSONArray(decoded)
+                buildList {
+                    for (index in 0 until array.length()) {
+                        val item = array.optJSONObject(index) ?: continue
+                        val id = item.optString("id").orEmpty()
+                        val email = item.optString("email").orEmpty()
+                        val password = item.optString("password").orEmpty()
+                        if (id.isNotBlank() && email.isNotBlank() && password.isNotBlank()) {
+                            add(StoredTunnelBearAccount(id, email, password))
+                        }
+                    }
+                }
+            }.getOrNull()
+            if (parsed != null) return parsed
+            return emptyList()
+        }
+
+        // One-time migration from the single-account preferences used by older builds.
+        val legacyEmail = prefs.getString(KEY_EMAIL, "").orEmpty().trim()
+        val legacyPasswordValue = prefs.getString(KEY_PASSWORD, "").orEmpty()
+        val legacyPassword = SecureVault.decrypt(legacyPasswordValue)
+        if (legacyEmail.isBlank() || legacyPassword.isBlank()) return emptyList()
+        val account = StoredTunnelBearAccount(
+            id = UUID.randomUUID().toString(),
+            email = legacyEmail,
+            encryptedPassword = SecureVault.encrypt(legacyPassword),
+        )
+        writeAccountsLocked(listOf(account), account.id)
+        prefs.edit().remove(KEY_EMAIL).remove(KEY_PASSWORD).apply()
+        return listOf(account)
+    }
+
+    private fun writeAccountsLocked(accounts: List<StoredTunnelBearAccount>, activeId: String) {
+        val array = JSONArray()
+        accounts.forEach { account ->
+            array.put(
+                JSONObject()
+                    .put("id", account.id)
+                    .put("email", account.email)
+                    .put("password", account.encryptedPassword),
+            )
+        }
+        prefs.edit()
+            .putString(KEY_ACCOUNTS, SecureVault.encrypt(array.toString()))
+            .putString(KEY_ACTIVE_ACCOUNT_ID, activeId)
+            .apply()
+    }
 
     // ------------------------------------------------------------- selection
 
@@ -99,6 +215,8 @@ class TunnelBearStore(context: Context) {
     companion object {
         private const val KEY_EMAIL = "email"
         private const val KEY_PASSWORD = "password"
+        private const val KEY_ACCOUNTS = "accounts_v2"
+        private const val KEY_ACTIVE_ACCOUNT_ID = "active_account_id"
         private const val KEY_TAG = "selected_tag"
         private const val KEY_PROFILE_META = "profile_meta"
         private const val KEY_DOWNLOADED_AT = "downloaded_at"
