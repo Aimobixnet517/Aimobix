@@ -128,10 +128,19 @@ data class ProtonServer(
         )
 }
 
+/**
+ * Normalizes the shared probe filter. "all" must be explicit; an absent/blank
+ * value is the safe default tab (WireGuard), never an accidental full sweep.
+ */
+internal fun normalizeProtonProbeFilter(protocolFilter: String): String {
+    val filterKey = protocolFilter.trim().lowercase(Locale.ROOT)
+    return filterKey.ifBlank { ProtonProtocol.WIREGUARD.key }
+}
+
 /** Strict protocol filter shared by the live probe path, progress UI, and unit tests. */
 internal fun matchesProtonProbeFilter(server: ProtonServer, protocolFilter: String): Boolean {
-    val filterKey = protocolFilter.trim().lowercase(Locale.ROOT)
-    return filterKey.isBlank() || filterKey == "all" || server.protocol.key == filterKey
+    val filterKey = normalizeProtonProbeFilter(protocolFilter)
+    return filterKey == "all" || server.protocol.key == filterKey
 }
 
 internal fun selectProtonProbeTargets(

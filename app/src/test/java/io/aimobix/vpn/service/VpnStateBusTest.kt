@@ -21,6 +21,35 @@ class VpnStateBusTest {
     }
 
     @Test
+    fun `protocol-scoped testing marks only the requested config rows`() {
+        val method = "unit-probe-${System.nanoTime()}"
+        VpnStateBus.updateServerConfigs(
+            listOf(
+                ServerConfigItem(tag = "wg"),
+                ServerConfigItem(tag = "udp"),
+                ServerConfigItem(tag = "tcp"),
+            ),
+            methodId = method,
+        )
+
+        VpnStateBus.setTestingConfigs(true, method, emptySet())
+        assertTrue(VpnStateBus.testingConfigsByMethod.value[method] == true)
+        assertTrue(VpnStateBus.configsSnapshot(method).none { it.isTesting })
+
+        VpnStateBus.setTestingConfigs(true, method, setOf("wg"))
+        val duringProbe = VpnStateBus.configsSnapshot(method).associateBy { it.tag }
+        assertTrue(duringProbe.getValue("wg").isTesting)
+        assertFalse(duringProbe.getValue("udp").isTesting)
+        assertFalse(duringProbe.getValue("tcp").isTesting)
+        assertTrue(VpnStateBus.testingConfigsByMethod.value[method] == true)
+
+        VpnStateBus.setTestingConfigs(false, method, setOf("wg"))
+        assertTrue(VpnStateBus.configsSnapshot(method).none { it.isTesting })
+        assertFalse(VpnStateBus.testingConfigsByMethod.value[method] == true)
+        VpnStateBus.updateServerConfigs(emptyList(), methodId = method)
+    }
+
+    @Test
     fun `config selection and test state stay within their engine`() {
         val methodA = "unit-engine-a-${System.nanoTime()}"
         val methodB = "unit-engine-b-${System.nanoTime()}"

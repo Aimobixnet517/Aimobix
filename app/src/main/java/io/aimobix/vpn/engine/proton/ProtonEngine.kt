@@ -473,14 +473,20 @@ class ProtonEngine : VpnMethodEngine {
             val live = liveProtonSettings()
             currentPolicy = currentPolicy.copy(protonSettings = live)
             if (fetchRemote) {
-                VpnStateBus.setTestingConfigs(true, ID)
-                val session = ProtonStore.getSession()
-                if (session.isLoggedIn) {
-                    ProtonApiClient.syncAccountConfigs(session, live)
-                } else {
-                    AppLog.warn(LogCategory.PROTON, "Cannot sync Proton servers before signing in via WebView")
+                // Keep the sheet's global activity indicator on during sync without
+                // marking every protocol row as if it were being pinged.
+                VpnStateBus.setTestingConfigs(true, ID, emptySet())
+                try {
+                    val session = ProtonStore.getSession()
+                    if (session.isLoggedIn) {
+                        ProtonApiClient.syncAccountConfigs(session, live)
+                    } else {
+                        AppLog.warn(LogCategory.PROTON, "Cannot sync Proton servers before signing in via WebView")
+                    }
+                    testServerConfigs(protocolFilter.ifBlank { ProtonProtocol.WIREGUARD.key })
+                } finally {
+                    VpnStateBus.setTestingConfigs(false, ID, emptySet())
                 }
-                testServerConfigs(protocolFilter.ifBlank { ProtonProtocol.WIREGUARD.key })
             }
             pushServersToBus(isTesting = VpnStateBus.testingConfigsByMethod.value[ID] == true)
         }
@@ -488,11 +494,14 @@ class ProtonEngine : VpnMethodEngine {
     override suspend fun testServerConfigs(protocolFilter: String) {
         withContext(Dispatchers.IO) {
             appContext?.let { ProtonStore.init(it) }
-            VpnStateBus.setTestingConfigs(true, ID)
+            var testingTags = emptySet<String>()
             try {
                 val list = ProtonStore.getServers()
-                val filterKey = protocolFilter.trim().lowercase(java.util.Locale.ROOT).ifBlank { "all" }
-                val targetCount = if (filterKey == "all") list.size else list.count { it.protocol.key == filterKey }
+                val filterKey = normalizeProtonProbeFilter(protocolFilter)
+                val targets = selectProtonProbeTargets(list, filterKey)
+                testingTags = targets.mapTo(mutableSetOf()) { it.tag }
+                VpnStateBus.setTestingConfigs(true, ID, testingTags)
+                val targetCount = targets.size
                 AppLog.info(LogCategory.PROTON, "Testing $targetCount Proton configs [$filterKey] (multi-layer TLS+frag RTT)…")
                 fun visibleItems(servers: List<ProtonServer>, selectedTag: String): List<ServerConfigItem> {
                     val ps = liveProtonSettings()
@@ -517,7 +526,7 @@ class ProtonEngine : VpnMethodEngine {
                     VpnStateBus.updateServerConfigs(visibleItems(updated, selected), selected, methodId = ID)
                 }
             } finally {
-                VpnStateBus.setTestingConfigs(false, ID)
+                VpnStateBus.setTestingConfigs(false, ID, testingTags)
                 pushServersToBus(isTesting = false)
             }
         }
@@ -619,6 +628,13 @@ class ProtonEngine : VpnMethodEngine {
     private fun pushServersToBus(isTesting: Boolean): List<ServerConfigItem> {
         val selected = ProtonStore.getSelectedTag()
         val singleBusy = VpnStateBus.testingServerTagsByMethod.value[ID].orEmpty()
+        // The global testing flag is only an activity indicator; carry forward the
+        // per-row filtered set rather than marking every protocol as under test.
+        val testingTags = if (isTesting) {
+            VpnStateBus.configsSnapshot(ID).filter { it.isTesting }.mapTo(mutableSetOf()) { it.tag }
+        } else {
+            emptySet()
+        }
         val ps = liveProtonSettings()
         val all = ProtonStore.getServers()
         val anyV6 = all.any { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
@@ -630,7 +646,7 @@ class ProtonEngine : VpnMethodEngine {
                 )
         }
         val items = filtered.map {
-            it.toConfigItem(selected, isTesting || it.tag in singleBusy)
+            it.toConfigItem(selected, it.tag in testingTags || it.tag in singleBusy)
         }
         VpnStateBus.updateServerConfigs(items, selected, methodId = ID)
         return items

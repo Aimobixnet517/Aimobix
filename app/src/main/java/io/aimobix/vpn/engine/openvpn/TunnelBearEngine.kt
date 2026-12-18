@@ -111,8 +111,27 @@ class TunnelBearEngine : VpnMethodEngine {
         VpnStateBus.updateDetail("Starting TunnelBear tunnel…")
         AppLog.info(LogCategory.VPN, "TunnelBear starting OpenVPN directly (web credential pre-check skipped)")
 
-        val profiles = store.profiles()
-        if (profiles.isEmpty()) throw IllegalStateException("TunnelBear configs are not downloaded yet.")
+        val profiles = store.profiles().ifEmpty {
+            // A parser/cache version bump invalidates profiles decoded by the old ZIP
+            // flattener (which could pick a macOS resource fork instead of the CA).
+            // Refresh here as well as in the sheet so a first Connect cannot reuse it.
+            VpnStateBus.updateDetail("Refreshing TunnelBear VPN profiles…")
+            val downloaded = try {
+                TunnelBearApiClient.downloadConfigs()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (t: Exception) {
+                throw IllegalStateException(
+                    "TunnelBear profiles are missing or outdated; refresh the configs and check your connection. ${t.message.orEmpty()}",
+                    t,
+                )
+            }
+            store.saveProfiles(downloaded)
+            store.profiles()
+        }
+        if (profiles.isEmpty()) {
+            throw IllegalStateException("TunnelBear config bundle contains no usable OpenVPN profiles.")
+        }
         // Explicit selection wins; otherwise connect to the FASTEST real-pinged
         // endpoint (refreshServerConfigs fills delayMs with measured TCP latency).
         val storedTag = store.selectedTag()

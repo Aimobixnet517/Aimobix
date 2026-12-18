@@ -223,6 +223,36 @@ class TunnelBearOpenVpnTest {
         assertEquals(caPem, entries["CACertificate.crt"])
     }
 
+    @Test
+    fun `readZip preserves macOS archive paths so resource forks cannot replace the CA`() {
+        val profile = "client\nremote de.example 443\nca CACertificate.crt\n"
+        val badResourceFork = caPem.replace("MIIB", "NOT_THE_CA")
+        val archiveEntries = linkedMapOf(
+            "TunnelBear Germany.ovpn" to profile,
+            "CACertificate.crt" to caPem,
+            "__MACOSX/TunnelBear Germany.ovpn" to "resource-fork text without a remote",
+            "__MACOSX/CACertificate.crt" to badResourceFork,
+            "._TunnelBear Germany.ovpn" to "\u0000\u0005\u0016\u0007binary-junk",
+        )
+        val bytes = ByteArrayOutputStream().use { buffer ->
+            ZipOutputStream(buffer).use { zip ->
+                archiveEntries.forEach { (name, content) ->
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(content.toByteArray())
+                    zip.closeEntry()
+                }
+            }
+            buffer.toByteArray()
+        }
+
+        val entries = TunnelBearApiClient.readZip(bytes)
+        assertTrue(entries.containsKey("__MACOSX/CACertificate.crt"))
+        val profiles = TunnelBearProfileParser.parseZipEntries(entries)
+        assertEquals(1, profiles.size)
+        assertTrue(profiles.single().content.contains("<ca>\n$caPem\n</ca>"))
+        assertFalse(profiles.single().content.contains("NOT_THE_CA"))
+    }
+
     // ------------------------------------------------------- credential classifier
 
     @Test

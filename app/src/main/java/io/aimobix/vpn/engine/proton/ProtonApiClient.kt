@@ -734,7 +734,8 @@ object ProtonApiClient {
 
     /**
      * Tests either ALL configs (`protocolFilter == "all"`) OR ONLY the active protocol tab
-     * (`"wireguard"`, `"openvpn_udp"`, `"openvpn_tcp"`), saving partial batch progress cleanly.
+     * (`"wireguard"`, `"openvpn_udp"`, `"openvpn_tcp"`). A blank value defaults to WireGuard;
+     * only an explicit `all` request performs a full sweep. Partial batch progress is saved cleanly.
      *
      * Multi-layer probe (matching `ProtonStealthRelay` lanes):
      *  - Uses the real physical non-VPN [Network] when available so measurements stay accurate
@@ -745,13 +746,17 @@ object ProtonApiClient {
      */
     suspend fun probeServersLatency(
         allServers: List<ProtonServer>,
-        protocolFilter: String = "all",
+        protocolFilter: String = ProtonProtocol.WIREGUARD.key,
         context: Context? = null,
         onBatchUpdated: (List<ProtonServer>) -> Unit,
     ): List<ProtonServer> = withContext(Dispatchers.IO) {
         if (allServers.isEmpty()) return@withContext emptyList()
-        val filterKey = protocolFilter.trim().lowercase(java.util.Locale.ROOT)
+        val filterKey = normalizeProtonProbeFilter(protocolFilter)
         val targets = selectProtonProbeTargets(allServers, filterKey)
+        AppLog.info(
+            LogCategory.PROTON,
+            "Probe target filter [$filterKey]: ${targets.size}/${allServers.size} config rows",
+        )
         if (targets.isEmpty()) return@withContext allServers
 
         val physicalNet: Network? = context?.let { runCatching { ProtonStealthRelay.findPhysicalNetwork(it) }.getOrNull() }

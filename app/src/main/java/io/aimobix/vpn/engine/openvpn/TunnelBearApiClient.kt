@@ -156,14 +156,18 @@ object TunnelBearApiClient {
         profiles
     }
 
-    /** Reads a zip archive into a name → text-content map (binary entries as text are fine to skip later). */
+    /** Reads a zip archive into an archive-path → text-content map; paths stay intact for junk filtering. */
     fun readZip(bytes: ByteArray): Map<String, String> {
         val out = linkedMapOf<String, String>()
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
                 if (entry.isDirectory) continue
-                val name = entry.name.substringAfterLast('/')
+                // Preserve archive paths until profile parsing has a chance to reject
+                // AppleDouble/__MACOSX entries. Flattening here can let a resource-fork
+                // copy named CACertificate.crt overwrite the real CA PEM and trigger
+                // OpenVPN CERT_VERIFY_FAIL for otherwise valid profiles.
+                val name = entry.name.replace('\\', '/')
                 val data = zip.readBytes()
                 // Only text companions are needed; cap size to avoid pathological entries.
                 if (data.size <= 512 * 1024) {

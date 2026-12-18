@@ -184,6 +184,7 @@ class TunnelBearStore(context: Context) {
                 KEY_PROFILE_META,
                 profiles.joinToString("\n") { "${it.tag}\t${it.country}" },
             )
+            .putInt(KEY_PROFILE_CACHE_VERSION, PROFILE_CACHE_VERSION)
             .putLong(KEY_DOWNLOADED_AT, System.currentTimeMillis())
             .apply()
     }
@@ -191,6 +192,10 @@ class TunnelBearStore(context: Context) {
     fun downloadedAtMs(): Long = prefs.getLong(KEY_DOWNLOADED_AT, 0L)
 
     fun profiles(): List<TunnelBearProfile> {
+        // Before archive paths were preserved, a macOS resource-fork companion could
+        // overwrite the real CA while saving an apparently valid profile. Never reuse
+        // those pre-fix cache files; refreshServerConfigs/start will fetch a clean bundle.
+        if (prefs.getInt(KEY_PROFILE_CACHE_VERSION, 0) < PROFILE_CACHE_VERSION) return emptyList()
         val meta = prefs.getString(KEY_PROFILE_META, "").orEmpty()
         if (meta.isBlank()) return emptyList()
         return meta.lines().mapNotNull { line ->
@@ -219,6 +224,8 @@ class TunnelBearStore(context: Context) {
         private const val KEY_ACTIVE_ACCOUNT_ID = "active_account_id"
         private const val KEY_TAG = "selected_tag"
         private const val KEY_PROFILE_META = "profile_meta"
+        private const val KEY_PROFILE_CACHE_VERSION = "profile_cache_version"
+        private const val PROFILE_CACHE_VERSION = 1
         private const val KEY_DOWNLOADED_AT = "downloaded_at"
     }
 }

@@ -24,6 +24,7 @@ import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.proton.ProtonEngine
+import io.aimobix.vpn.engine.proton.ProtonProtocol
 import io.aimobix.vpn.engine.proton.ProtonStore
 import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.model.ConnectionPhase
@@ -139,7 +140,8 @@ class AimobixVpnService : VpnService() {
             ACTION_REFRESH_SERVERS -> {
                 val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
                 val fetchRemote = intent.getBooleanExtra(EXTRA_FETCH_REMOTE, false)
-                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER).orEmpty().ifBlank { "all" }
+                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER).orEmpty()
+                    .ifBlank { ProtonProtocol.WIREGUARD.key }
                 serviceScope.launch {
                     runCatching { MethodRegistry.engineFor(methodId).refreshServerConfigs(fetchRemote, protocolFilter) }
                         .onFailure { t ->
@@ -151,7 +153,8 @@ class AimobixVpnService : VpnService() {
             }
             ACTION_TEST_SERVERS -> {
                 val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
-                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER).orEmpty().ifBlank { "all" }
+                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER).orEmpty()
+                    .ifBlank { ProtonProtocol.WIREGUARD.key }
                 activeTestJob?.cancel()
                 activeTestJob = serviceScope.launch {
                     runCatching { MethodRegistry.engineFor(methodId).testServerConfigs(protocolFilter) }
@@ -679,7 +682,7 @@ class AimobixVpnService : VpnService() {
             context: Context,
             methodId: String,
             fetchRemote: Boolean = false,
-            protocolFilter: String = "all",
+            protocolFilter: String = ProtonProtocol.WIREGUARD.key,
         ) {
             runCatching {
                 context.startService(
@@ -693,7 +696,11 @@ class AimobixVpnService : VpnService() {
             }
         }
 
-        fun testServers(context: Context, methodId: String, protocolFilter: String = "all") {
+        fun testServers(
+            context: Context,
+            methodId: String,
+            protocolFilter: String = ProtonProtocol.WIREGUARD.key,
+        ) {
             runCatching {
                 context.startService(
                     Intent(context, AimobixVpnService::class.java).apply {

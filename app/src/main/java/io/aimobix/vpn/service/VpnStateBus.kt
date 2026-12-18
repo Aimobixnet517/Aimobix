@@ -204,7 +204,11 @@ object VpnStateBus {
     fun configsSnapshot(methodId: String): List<ServerConfigItem> =
         _configsByMethod.value[methodId] ?: emptyList()
 
-    fun setTestingConfigs(testing: Boolean, methodId: String? = null) {
+    fun setTestingConfigs(
+        testing: Boolean,
+        methodId: String? = null,
+        testingTags: Set<String>? = null,
+    ) {
         if (methodId.isNullOrBlank()) {
             // Compatibility path for callers without an engine id; new engine code should scope it.
             _isTestingConfigs.value = testing
@@ -217,15 +221,26 @@ object VpnStateBus {
             return
         }
 
+        val selectedTestingTags = testingTags.orEmpty()
+        fun updateRows(list: List<ServerConfigItem>): List<ServerConfigItem> = when {
+            testingTags == null -> list.map { it.copy(isTesting = testing) }
+            testing -> list.map { item ->
+                if (item.tag in selectedTestingTags) item.copy(isTesting = true) else item
+            }
+            else -> list.map { item ->
+                if (item.tag in selectedTestingTags) item.copy(isTesting = false) else item
+            }
+        }
+
         _testingConfigsByMethod.update { it + (methodId to testing) }
         _isTestingConfigs.value = _testingConfigsByMethod.value.values.any { it }
         _configsByMethod.update { snapshots ->
             val list = snapshots[methodId] ?: return@update snapshots
-            snapshots + (methodId to list.map { it.copy(isTesting = testing) })
+            snapshots + (methodId to updateRows(list))
         }
         synchronized(legacySnapshotLock) {
             if (legacySnapshotMethodId == methodId) {
-                _serverConfigs.update { list -> list.map { it.copy(isTesting = testing) } }
+                _serverConfigs.update { list -> updateRows(list) }
             }
         }
     }

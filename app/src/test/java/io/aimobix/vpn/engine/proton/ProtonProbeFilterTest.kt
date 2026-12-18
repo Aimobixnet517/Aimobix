@@ -28,9 +28,11 @@ class ProtonProbeFilterTest {
     }
 
     @Test
-    fun `all and blank filters explicitly select every protocol`() {
+    fun `all is explicit and blank filter safely defaults to wireguard`() {
         assertEquals(all, selectProtonProbeTargets(all, "all"))
-        assertEquals(all, selectProtonProbeTargets(all, ""))
+        assertEquals(listOf(wireGuard), selectProtonProbeTargets(all, ""))
+        assertEquals(listOf(wireGuard), selectProtonProbeTargets(all, "   "))
+        assertTrue(selectProtonProbeTargets(all, "unknown_protocol").isEmpty())
     }
 
     @Test

@@ -31,8 +31,9 @@ interface VpnMethodEngine {
     suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean = false) {}
 
     /** Server/config listing & manual refresh/update + live latency probing. */
-    suspend fun refreshServerConfigs(fetchRemote: Boolean = false, protocolFilter: String = "all"): List<ServerConfigItem> = emptyList()
-    suspend fun testServerConfigs(protocolFilter: String = "all") {}
+    // A missing filter defaults to Proton's primary tab; a full scan must be explicit (`all`).
+    suspend fun refreshServerConfigs(fetchRemote: Boolean = false, protocolFilter: String = "wireguard"): List<ServerConfigItem> = emptyList()
+    suspend fun testServerConfigs(protocolFilter: String = "wireguard") {}
     suspend fun testSingleServerConfig(tag: String) {}
     suspend fun selectServerConfig(tag: String) {}
     fun selectedServerTag(): String = AUTO_SERVER_TAG

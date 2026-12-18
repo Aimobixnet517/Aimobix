@@ -113,23 +113,37 @@ object TunnelBearProfileParser {
      * self-contained [TunnelBearProfile]; PEM companions are kept for inlining.
      */
     fun parseZipEntries(entries: Map<String, String>): List<TunnelBearProfile> {
-        val textEntries = entries
+        // ZIPs from macOS may contain a second copy of every file under __MACOSX.
+        // Build the companion lookup only from real entries, keyed by basename, and
+        // prefer a root entry if a bundle also has nested copies. This matters for
+        // CACertificate.crt: flattening a Finder resource fork over the PEM makes
+        // OpenVPN reject the server certificate even though the .ovpn parses.
+        val companionFiles = linkedMapOf<String, String>()
+        for ((entryName, content) in entries) {
+            if (isMacOsMetadataEntry(entryName)) continue
+            val normalizedName = entryName.replace('\\', '/')
+            val baseName = normalizedName.substringAfterLast('/')
+            if (baseName.isBlank()) continue
+            if (baseName !in companionFiles || normalizedName == baseName) {
+                companionFiles[baseName] = content
+            }
+        }
+
         val profiles = mutableListOf<TunnelBearProfile>()
         val seenTags = mutableSetOf<String>()
-        for ((name, raw) in textEntries) {
-            val lower = name.lowercase()
+        for ((name, raw) in entries) {
+            val normalizedName = name.replace('\\', '/')
+            val lower = normalizedName.lowercase(java.util.Locale.ROOT)
             if (!lower.endsWith(".ovpn") && !lower.endsWith(".ovpn.txt")) continue
-            val baseName = name.substringAfterLast('/')
+            val baseName = normalizedName.substringAfterLast('/')
             // The official macOS ZIP ships Finder junk next to the real profiles:
             // AppleDouble "._TunnelBear X.ovpn" (binary, NOT an OpenVPN config),
             // "__MACOSX/..." resource-fork mirrors and ".DS_Store". Accepting them
             // made the app auto-select "._TunnelBear New Zealand" and the OpenVPN3
             // core instantly failed eval_config (code 2) on every connect.
-            if (baseName.startsWith("._")) continue
-            if (name.contains("__MACOSX")) continue
-            if (baseName == ".DS_Store" || baseName.startsWith(".")) continue
+            if (isMacOsMetadataEntry(name) || baseName.startsWith('.')) continue
             val content = try {
-                inlineCompanionFiles(normalizeForOpenVpn3(raw), textEntries)
+                inlineCompanionFiles(normalizeForOpenVpn3(raw), companionFiles)
             } catch (_: IllegalArgumentException) {
                 continue  // incomplete bundle entry — skip, never ship a broken profile
             }
@@ -182,6 +196,14 @@ object TunnelBearProfileParser {
         if (content.isEmpty() || content.length > 512_000) return false
         if (content.take(128).any { it.code == 0 }) return false
         return REMOTE_DIRECTIVE.containsMatchIn(content)
+    }
+
+    private fun isMacOsMetadataEntry(entryName: String): Boolean {
+        val parts = entryName.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+        val baseName = parts.lastOrNull().orEmpty()
+        return parts.any { it.equals("__MACOSX", ignoreCase = true) } ||
+            baseName.startsWith("._") ||
+            baseName.equals(".DS_Store", ignoreCase = true)
     }
 
     private val REMOTE_DIRECTIVE = Regex("""(?m)^\s*remote\s+\S+""")
