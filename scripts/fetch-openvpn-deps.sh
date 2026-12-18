@@ -52,6 +52,14 @@ fetch mbedtls-3.6.7.tar.gz \
   "807f0a1cc7c63b571180e9efeb6236b677e550869eb0442ace33aa9c69055fcc" \
   mbedtls
 
+# mbedtls's `framework` directory is a git submodule (Mbed-TLS/mbedtls-framework)
+# and is NOT part of the tag tarball; mbedtls's CMakeLists.txt hard-fails without
+# it. Fetch the exact submodule commit pinned by the mbedtls-3.6.7 tag tree.
+fetch mbedtls-framework.tar.gz \
+  "https://codeload.github.com/Mbed-TLS/mbedtls-framework/tar.gz/dde0c4a0e448a0552f18817dcea633bb851fd288" \
+  "3b0d4864fa877dc9165b90ff3d5b68505c6176c0b22d317d99fe8c89a993e9fd" \
+  mbedtls/framework
+
 fetch asio-1-30-2.tar.gz \
   "https://codeload.github.com/chriskohlhoff/asio/tar.gz/refs/tags/asio-1-30-2" \
   "755bd7f85a4b269c67ae0ea254907c078d408cce8e1a352ad2ed664d233780e8" \
@@ -68,6 +76,7 @@ for required in \
   "openvpn3/client/ovpncli.hpp" \
   "openvpn3/openvpn/crypto/data_epoch.cpp" \
   "mbedtls/CMakeLists.txt" \
+  "mbedtls/framework/CMakeLists.txt" \
   "asio/asio/include/asio.hpp" \
   "fmt/CMakeLists.txt"; do
   if [ ! -f "$DEST/$required" ]; then
