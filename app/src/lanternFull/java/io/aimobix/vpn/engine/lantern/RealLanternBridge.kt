@@ -627,7 +627,7 @@ private class RealLanternBridge : LanternBridge {
                             "Pinned server $targetTag failed (${describeChain(pinnedResult.exceptionOrNull()!!)}); falling back to auto"
                         )
                         preferredServerTag = LanternServers.AUTO_TAG
-                        VpnStateBus.setSelectedConfigTag(LanternServers.AUTO_TAG)
+                        VpnStateBus.setSelectedConfigTag(LanternServers.AUTO_TAG, LanternEngine.ID)
                         Mobile.startVPN()
                     }
                     ConnectTrace.record("Tunnel dial returned (${SystemClock.elapsedRealtime() - tVpn}ms)")
@@ -685,7 +685,7 @@ private class RealLanternBridge : LanternBridge {
             reconnectJob = null
             serverTestJob?.cancel()
             serverTestJob = null
-            VpnStateBus.setTestingConfigs(false)
+            VpnStateBus.setTestingConfigs(false, LanternEngine.ID)
             watchdog?.stop()
             watchdog = null
             adapter?.closeTun()
@@ -818,7 +818,7 @@ private class RealLanternBridge : LanternBridge {
             return@withContext emptyList()
         }
         if (fetchRemote) {
-            VpnStateBus.setTestingConfigs(true)
+            VpnStateBus.setTestingConfigs(true, LanternEngine.ID)
             AppLog.info(LogCategory.SERVER, "Manual Lantern config refresh requested…")
             runCatching { Mobile.sendConfigRequest() }
                 .onFailure { t ->
@@ -836,7 +836,7 @@ private class RealLanternBridge : LanternBridge {
         val parsed = LanternServers.parseServersJson(
             rawJson = raw,
             selectedTag = activeSelected,
-            isTesting = VpnStateBus.isTestingConfigs.value,
+            isTesting = VpnStateBus.testingConfigsByMethod.value[LanternEngine.ID] == true,
         )
         VpnStateBus.updateServerConfigs(parsed, activeSelected, methodId = LanternEngine.ID)
         if (fetchRemote) {
@@ -856,7 +856,7 @@ private class RealLanternBridge : LanternBridge {
             serverTestJob?.cancel()
             serverTestJob = bgScope.launch {
                 try {
-                    VpnStateBus.setTestingConfigs(true)
+                    VpnStateBus.setTestingConfigs(true, LanternEngine.ID)
                     refreshServerConfigs(fetchRemote = false)
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastUrlTestMs >= 10_000L) {
@@ -884,7 +884,7 @@ private class RealLanternBridge : LanternBridge {
                         "Server test finished: $online/${snap.size} reachable${if (best != null) " best=${best.city.ifBlank { best.tag }} ${best.delayMs}ms" else ""}"
                     )
                 } finally {
-                    VpnStateBus.setTestingConfigs(false)
+                    VpnStateBus.setTestingConfigs(false, LanternEngine.ID)
                     refreshServerConfigs(fetchRemote = false)
                 }
             }
@@ -895,7 +895,7 @@ private class RealLanternBridge : LanternBridge {
         withContext(Dispatchers.IO) {
             val clean = tag.trim().ifBlank { LanternServers.AUTO_TAG }
             preferredServerTag = clean
-            VpnStateBus.setSelectedConfigTag(clean)
+            VpnStateBus.setSelectedConfigTag(clean, LanternEngine.ID)
             AppLog.info(LogCategory.SERVER, "Selected server -> $clean")
             if (nativeReady &&
                 runCatching { Mobile.isRadianceConnected() }.getOrDefault(false) &&

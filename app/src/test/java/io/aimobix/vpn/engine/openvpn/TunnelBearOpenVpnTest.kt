@@ -92,6 +92,7 @@ class TunnelBearOpenVpnTest {
         assertEquals("France", profiles[0].country)
         assertEquals("germany", profiles[1].tag)
         assertEquals("Germany", profiles[1].country)
+        assertEquals("DE", profiles[1].countryCode)
         assertTrue(profiles[1].content.contains("<ca>"))
         assertTrue(profiles[1].content.contains("fr.lazerpenguin.com").not())
         assertTrue(profiles[1].content.contains("de.lazerpenguin.com"))
@@ -144,6 +145,14 @@ class TunnelBearOpenVpnTest {
         assertEquals("Latvia", TunnelBearProfile.countryFromFileName("TunnelBear Latvia.ovpn"))
         assertEquals("germany", TunnelBearProfile.tagFromFileName("TunnelBear Germany.ovpn"))
         assertEquals("new-zealand", TunnelBearProfile.tagFromFileName("TunnelBear New Zealand.ovpn"))
+    }
+
+    @Test
+    fun `countryCodeFromCountry supplies ISO flags for profile names`() {
+        assertEquals("NZ", TunnelBearProfile.countryCodeFromCountry("New Zealand"))
+        assertEquals("KR", TunnelBearProfile.countryCodeFromCountry("South Korea"))
+        assertEquals("GB", TunnelBearProfile.countryCodeFromCountry("UK"))
+        assertEquals("", TunnelBearProfile.countryCodeFromCountry("Unknown Region"))
     }
 
     @Test

@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.engine.proton.ProtonUiState
-import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
 import io.aimobix.vpn.model.VpnMethodDescriptor
@@ -69,6 +68,13 @@ import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
 
+private data class IpAddressLine(
+    val countryCode: String,
+    val countryName: String,
+    val address: String,
+    val family: String,
+)
+
 /**
  * Clean Liquid-Glass Aimobix Home screen:
  *  - Floating Aimobix wordmark + 3D glossy social icons (GitHub, Telegram, YouTube).
@@ -81,12 +87,12 @@ import io.aimobix.vpn.ui.theme.AimobixColors
 fun HomeScreen(
     vpnState: VpnRuntimeState,
     ipInfo: IpInfo,
+    ipMethodName: String,
     activeMethod: VpnMethodDescriptor,
     configCount: Int,
     isTestingConfigs: Boolean,
     protonState: ProtonUiState,
     telemetry: TelemetrySnapshot,
-    language: AppLanguage,
     copy: AimobixCopy,
     onConnectToggle: () -> Unit,
     onRefreshIp: () -> Unit,
@@ -125,20 +131,23 @@ fun HomeScreen(
         label = "bareIpColor",
     )
 
-    // Dual-stack rows: real IPv4 + real IPv6, each with country flag, protocol
-    // label and the active VPN method. Falls back to the primary address when
-    // a family lookup failed (offline / single-stack networks).
-    val methodName = if (language == AppLanguage.FA) activeMethod.nameFa else activeMethod.nameEn
+    // Dual-stack rows show only addresses actually measured through the current route.
+    // Each family keeps its own geolocation; a single-stack fallback never fabricates IPv6.
     val ipRows = remember(ipInfo) {
         buildList {
-            if (ipInfo.ipV4.isNotBlank()) add(Triple(ipInfo.v4CountryCode, ipInfo.ipV4, "IPv4"))
-            if (ipInfo.ipV6.isNotBlank()) add(Triple(ipInfo.v6CountryCode, ipInfo.ipV6, "IPv6"))
+            if (ipInfo.ipV4.isNotBlank()) {
+                add(IpAddressLine(ipInfo.v4CountryCode, ipInfo.v4CountryName, ipInfo.ipV4, "IPv4"))
+            }
+            if (ipInfo.ipV6.isNotBlank()) {
+                add(IpAddressLine(ipInfo.v6CountryCode, ipInfo.v6CountryName, ipInfo.ipV6, "IPv6"))
+            }
             if (isEmpty() && ipInfo.ip.isNotBlank()) {
                 add(
-                    Triple(
-                        ipInfo.countryCode,
-                        ipInfo.ip,
-                        if (ipInfo.ip.contains(':')) "IPv6" else "IPv4",
+                    IpAddressLine(
+                        countryCode = ipInfo.countryCode,
+                        countryName = ipInfo.countryName,
+                        address = ipInfo.ip,
+                        family = if (ipInfo.ip.contains(':')) "IPv6" else "IPv4",
                     ),
                 )
             }
@@ -236,30 +245,41 @@ fun HomeScreen(
                         textAlign = TextAlign.Center,
                     )
                 } else {
-                    ipRows.forEach { (cc, addr, proto) ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    ipRows.forEach { row ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = io.aimobix.vpn.engine.core.SpeedConfigProfile.countryFlagEmoji(row.countryCode),
+                                    fontSize = 14.sp,
+                                )
+                                Text(
+                                    text = row.address,
+                                    fontSize = if (row.family == "IPv6") 11.5.sp else 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace,
+                                    letterSpacing = if (row.family == "IPv6") 0.sp else 0.4.sp,
+                                    color = ipColor,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            val country = row.countryName.ifBlank { row.countryCode }.ifBlank { "Country unavailable" }
                             Text(
-                                text = io.aimobix.vpn.engine.core.SpeedConfigProfile.countryFlagEmoji(cc),
-                                fontSize = 14.sp,
-                            )
-                            Text(
-                                text = addr,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFamily = FontFamily.Monospace,
-                                letterSpacing = 0.5.sp,
-                                color = ipColor,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text = "$proto • $methodName",
-                                fontSize = 10.sp,
+                                text = "$country • ${row.family} • $ipMethodName",
+                                fontSize = 9.2.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AimobixColors.TextSecondary.copy(alpha = 0.92f),
                                 textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }

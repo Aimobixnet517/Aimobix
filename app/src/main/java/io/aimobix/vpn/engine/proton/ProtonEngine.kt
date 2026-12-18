@@ -124,6 +124,13 @@ class ProtonEngine : VpnMethodEngine {
                     } else if (tunnelUp) {
                         tunnelUp = false
                         VpnStateBus.setError(msg)
+                        appContext?.let { context ->
+                            io.aimobix.vpn.service.AimobixVpnService.requestTunnelRecovery(
+                                context,
+                                ID,
+                                "Proton tunnel exited unexpectedly",
+                            )
+                        }
                     }
                 }
                 ProtonTunnelService.STATE_LOG -> {
@@ -435,7 +442,7 @@ class ProtonEngine : VpnMethodEngine {
             val live = liveProtonSettings()
             currentPolicy = currentPolicy.copy(protonSettings = live)
             if (fetchRemote) {
-                VpnStateBus.setTestingConfigs(true)
+                VpnStateBus.setTestingConfigs(true, ID)
                 val session = ProtonStore.getSession()
                 if (session.isLoggedIn) {
                     ProtonApiClient.syncAccountConfigs(session, live)
@@ -444,13 +451,13 @@ class ProtonEngine : VpnMethodEngine {
                 }
                 testServerConfigs(protocolFilter.ifBlank { ProtonProtocol.WIREGUARD.key })
             }
-            pushServersToBus(isTesting = VpnStateBus.isTestingConfigs.value)
+            pushServersToBus(isTesting = VpnStateBus.testingConfigsByMethod.value[ID] == true)
         }
 
     override suspend fun testServerConfigs(protocolFilter: String) {
         withContext(Dispatchers.IO) {
             appContext?.let { ProtonStore.init(it) }
-            VpnStateBus.setTestingConfigs(true)
+            VpnStateBus.setTestingConfigs(true, ID)
             try {
                 val list = ProtonStore.getServers()
                 val filterKey = protocolFilter.lowercase().trim().ifBlank { "all" }
@@ -470,7 +477,7 @@ class ProtonEngine : VpnMethodEngine {
                     VpnStateBus.updateServerConfigs(items, selected, methodId = ID)
                 }
             } finally {
-                VpnStateBus.setTestingConfigs(false)
+                VpnStateBus.setTestingConfigs(false, ID)
                 pushServersToBus(isTesting = false)
             }
         }
@@ -480,7 +487,7 @@ class ProtonEngine : VpnMethodEngine {
         withContext(Dispatchers.IO) {
             appContext?.let { ProtonStore.init(it) }
             val target = ProtonStore.getServers().firstOrNull { it.tag == tag } ?: return@withContext
-            VpnStateBus.setSingleServerTesting(tag, true)
+            VpnStateBus.setSingleServerTesting(tag, true, ID)
             try {
                 val (measured, reason) = ProtonApiClient.probeSingleServerLatency(target, context = appContext)
                 ProtonStore.updateSingleServer(measured)
@@ -489,8 +496,8 @@ class ProtonEngine : VpnMethodEngine {
                     "Test ${measured.name} [${measured.protocol.badge}] -> ${if (measured.delayMs > 0) "${measured.delayMs}ms" else "failed"} ($reason)"
                 )
             } finally {
-                VpnStateBus.setSingleServerTesting(tag, false)
-                pushServersToBus(isTesting = VpnStateBus.isTestingConfigs.value)
+                VpnStateBus.setSingleServerTesting(tag, false, ID)
+                pushServersToBus(isTesting = VpnStateBus.testingConfigsByMethod.value[ID] == true)
             }
         }
     }
@@ -500,7 +507,7 @@ class ProtonEngine : VpnMethodEngine {
             val clean = tag.trim().ifBlank { ProtonConfigBuilder.AUTO_TAG }
             val chosen = ProtonStore.getServers().firstOrNull { it.tag == clean }
             ProtonStore.setSelectedTag(clean)
-            VpnStateBus.setSelectedConfigTag(clean)
+            VpnStateBus.setSelectedConfigTag(clean, ID)
             AppLog.info(
                 LogCategory.PROTON,
                 "Selected Proton config -> ${chosen?.name ?: clean} [${chosen?.protocol?.badge ?: "Auto"}]"
@@ -569,7 +576,7 @@ class ProtonEngine : VpnMethodEngine {
 
     private fun pushServersToBus(isTesting: Boolean): List<ServerConfigItem> {
         val selected = ProtonStore.getSelectedTag()
-        val singleBusy = VpnStateBus.testingServerTags.value
+        val singleBusy = VpnStateBus.testingServerTagsByMethod.value[ID].orEmpty()
         val ps = liveProtonSettings()
         val all = ProtonStore.getServers()
         val anyV6 = all.any { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }

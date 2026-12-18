@@ -17,7 +17,49 @@ data class TunnelBearProfile(
     /** Self-contained .ovpn content with inlined PEM material. */
     val content: String,
 ) {
+    /** ISO-3166 country code used for the config-row flag. */
+    val countryCode: String get() = countryCodeFromCountry(country)
+
     companion object {
+        private val isoCountriesByName: Map<String, String> by lazy {
+            java.util.Locale.getISOCountries().associate { code ->
+                normalizeCountryName(java.util.Locale("", code).getDisplayCountry(java.util.Locale.ENGLISH)) to code
+            }
+        }
+
+        private val countryAliases = mapOf(
+            "uk" to "GB",
+            "great britain" to "GB",
+            "england" to "GB",
+            "scotland" to "GB",
+            "wales" to "GB",
+            "usa" to "US",
+            "united states of america" to "US",
+            "south korea" to "KR",
+            "north korea" to "KP",
+            "korea south" to "KR",
+            "korea north" to "KP",
+            "holland" to "NL",
+            "the netherlands" to "NL",
+            "uae" to "AE",
+            "moldova" to "MD",
+            "czech republic" to "CZ",
+            "ivory coast" to "CI",
+        )
+
+        /** Maps profile country names to stable ISO codes without guessing from the VPN hostname. */
+        fun countryCodeFromCountry(country: String): String {
+            val key = normalizeCountryName(country)
+            return countryAliases[key] ?: isoCountriesByName[key].orEmpty()
+        }
+
+        private fun normalizeCountryName(country: String): String =
+            java.text.Normalizer.normalize(country.trim().lowercase(java.util.Locale.ROOT), java.text.Normalizer.Form.NFD)
+                .replace(Regex("\\p{Mn}+"), "")
+                .replace('&', ' ')
+                .replace(Regex("[^a-z0-9]+"), " ")
+                .trim()
+
         /** Extracts a display country from a profile file name. */
         fun countryFromFileName(fileName: String): String {
             val base = fileName

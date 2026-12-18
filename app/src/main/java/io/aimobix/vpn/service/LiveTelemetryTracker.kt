@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -47,8 +48,8 @@ data class TelemetrySnapshot(
  *    / `getUidTxBytes`), accurately reflecting every real spike, cruise, and drop to `0 KB/s`.
  *  - Measures real live RTT ping via lightweight HTTPS HEAD (`cp.cloudflare.com/generate_204`),
  *    falling back to TCP `1.1.1.1:443` connect RTT (`-1` on genuine timeout).
- *  - Invokes [onStallDetected] when a connected method repeatedly fails live probes so
- *    [io.aimobix.vpn.engine.core.DnsFailoverManager] can check active DNS & failover automatically.
+ *  - Invokes [onStallDetected] when a connected method repeatedly fails live probes so the
+ *    service can run method-specific recovery (Lantern DNS failover or a same-engine reconnect).
  */
 object LiveTelemetryTracker {
 
@@ -189,6 +190,23 @@ object LiveTelemetryTracker {
             }
         }.getOrDefault(false)
         return if (tcpOk) (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L) else -1L
+    }
+
+    /** Fresh HTTPS canary used before an automatic tunnel restart; TCP connect alone is not proof of data flow. */
+    suspend fun probeTunnelDataPath(): Boolean = withContext(Dispatchers.IO) {
+        for (url in listOf("https://cp.cloudflare.com/generate_204", "https://www.gstatic.com/generate_204")) {
+            val healthy = runCatching {
+                val request = Request.Builder()
+                    .url(url)
+                    .head()
+                    .header("Cache-Control", "no-cache")
+                    .header("Connection", "close")
+                    .build()
+                probeClient.newCall(request).execute().use { response -> response.code in 200..299 }
+            }.getOrDefault(false)
+            if (healthy) return@withContext true
+        }
+        false
     }
 
     fun formatRate(bytesPerSec: Long): String = when {

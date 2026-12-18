@@ -68,7 +68,7 @@ class AimobixApp : Application() {
         // self-heals any previously failed/missed apply so the home-screen icon can never
         // stay stuck on a random/old color while the in-app theme already changed.
         io.aimobix.vpn.ui.theme.AppIconSwitcher.applyIconForPalette(this, initialPalette)
-        publicIpService = PublicIpService()
+        publicIpService = PublicIpService(this)
         engineUpdateRepository = EngineUpdateRepository(this, preferencesStore)
 
         val current = preferencesStore.settings.value

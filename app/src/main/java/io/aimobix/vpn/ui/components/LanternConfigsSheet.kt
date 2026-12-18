@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.animateItem
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -890,17 +891,19 @@ fun LanternConfigsSheet(
                                 )
                             }
 
-                            // "Other" header only when Lantern groups share the sheet —
-                            // TunnelBear-only lists render flat with no categorization.
-                            if (lanternGroups.isNotEmpty() && nonLanternNodes.isNotEmpty()) {
-                                item(key = "other_header") {
-                                    Text(
-                                        text = "${copy.configsOtherSection} (${nonLanternNodes.size})",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = AimobixColors.AmberGold.copy(alpha = 0.88f),
-                                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp),
-                                    )
+                            // A TunnelBear-only sheet has no Lantern group, but its OpenVPN
+                            // profiles must still be listed as ordinary independently selectable rows.
+                            if (nonLanternNodes.isNotEmpty()) {
+                                if (lanternGroups.isNotEmpty()) {
+                                    item(key = "other_header") {
+                                        Text(
+                                            text = "${copy.configsOtherSection} (${nonLanternNodes.size})",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = AimobixColors.AmberGold.copy(alpha = 0.88f),
+                                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp),
+                                        )
+                                    }
                                 }
                                 items(nonLanternNodes, key = { "other_${it.tag}" }) { node ->
                                     val title = when {
@@ -913,28 +916,32 @@ fun LanternConfigsSheet(
                                         node.type.takeIf { it.isNotBlank() }?.uppercase(),
                                         node.serverHost.takeIf { it.isNotBlank() },
                                     ).joinToString(" • ").ifBlank { node.tag }
-                                    ServerConfigRow(
-                                        flag = LanternServers.countryFlag(node.countryCode),
-                                        title = title,
-                                        subtitle = sub,
-                                        // Real protocol label beside every non-Lantern
-                                        // config (TunnelBear: "OpenVPN") — no grouping.
-                                        protocolBadge = node.protocolBadge,
-                                        protocolKind = "",
-                                        status = node.status,
-                                        delayMs = node.delayMs,
-                                        selected = !isAutoSelected && node.tag == selectedTag,
-                                        pulseAlpha = pulseAlpha,
-                                        copy = copy,
-                                        isAutoRow = false,
-                                        nodeCount = 0,
-                                        expanded = false,
-                                        onToggleExpand = null,
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSelectConfig(node.tag)
-                                        },
-                                    )
+                                    Column(modifier = Modifier.animateItem()) {
+                                        ServerConfigRow(
+                                            flag = LanternServers.countryFlag(node.countryCode),
+                                            title = title,
+                                            subtitle = sub,
+                                            // Real protocol label beside every non-Lantern
+                                            // config (TunnelBear: "OpenVPN") — no grouping.
+                                            protocolBadge = node.protocolBadge,
+                                            protocolKind = "",
+                                            status = node.status,
+                                            delayMs = node.delayMs,
+                                            selected = !isAutoSelected && node.tag == selectedTag,
+                                            pulseAlpha = pulseAlpha,
+                                            copy = copy,
+                                            isAutoRow = false,
+                                            nodeCount = 0,
+                                            expanded = false,
+                                            onToggleExpand = null,
+                                            onTestSingle = onTestSingle?.let { test -> { test(node.tag) } },
+                                            isSingleTesting = node.isTesting || node.tag in testingTags,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSelectConfig(node.tag)
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -63,6 +63,7 @@ import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.lantern.LanternServers
 import io.aimobix.vpn.engine.dnsscanner.DnsScannerEngine
 import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
 import io.aimobix.vpn.engine.proton.ProtonApiClient
@@ -131,9 +132,12 @@ fun AimobixRoot(
     // other method (Lantern warm-up, Proton push) can never leak into this sheet.
     val configsByMethod by VpnStateBus.serverConfigsByMethod.collectAsState()
     val serverConfigs = configsByMethod[settings.selectedMethodId] ?: emptyList()
-    val isTestingConfigs by VpnStateBus.isTestingConfigs.collectAsState()
-    val testingServerTags by VpnStateBus.testingServerTags.collectAsState()
-    val selectedConfigTag by VpnStateBus.selectedConfigTag.collectAsState()
+    val testingConfigsByMethod by VpnStateBus.testingConfigsByMethod.collectAsState()
+    val isTestingConfigs = testingConfigsByMethod[settings.selectedMethodId] == true
+    val testingServerTagsByMethod by VpnStateBus.testingServerTagsByMethod.collectAsState()
+    val testingServerTags = testingServerTagsByMethod[settings.selectedMethodId].orEmpty()
+    val selectedConfigTagsByMethod by VpnStateBus.selectedConfigTagsByMethod.collectAsState()
+    val selectedConfigTag = selectedConfigTagsByMethod[settings.selectedMethodId] ?: LanternServers.AUTO_TAG
     val ipSignal by VpnStateBus.ipRefreshSignal.collectAsState()
     val manifest by engineUpdateRepository.manifest.collectAsState()
     val protonState by ProtonStore.uiState.collectAsState()
@@ -208,6 +212,7 @@ fun AimobixRoot(
             )
         )
     }
+    var ipRefreshJob by remember { mutableStateOf<Job?>(null) }
 
     val importConfigLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -240,20 +245,29 @@ fun AimobixRoot(
     }
 
     fun refreshIpNow(settleDelayMs: Long = 0L) {
-        scope.launch {
+        // A slow lookup from the previous engine must never overwrite the newer tunnel's result.
+        ipRefreshJob?.cancel()
+        ipRefreshJob = scope.launch {
             ipInfo = ipInfo.copy(isRefreshing = true, errorMessage = null)
             if (settleDelayMs > 0L) delay(settleDelayMs)
-            val fresh = publicIpService.fetchCurrentIp()
-            ipInfo = if (fresh.ip.isNotBlank() || fresh.ipV4.isNotBlank() || fresh.ipV6.isNotBlank()) {
-                val primary = fresh.ip.ifBlank { fresh.ipV4.ifBlank { fresh.ipV6 } }
-                preferencesStore.saveLastIp(primary, fresh.countryCode, fresh.countryName, fresh.city)
-                AppLog.info(
-                    LogCategory.NET,
-                    "Public IP updated -> $primary (${fresh.countryCode}) | v4=${fresh.ipV4} (${fresh.v4CountryCode}) v6=${fresh.ipV6} (${fresh.v6CountryCode})",
-                )
-                fresh.copy(ip = primary)
-            } else {
-                ipInfo.copy(isRefreshing = false, errorMessage = fresh.errorMessage)
+            try {
+                val fresh = publicIpService.fetchCurrentIp()
+                ipInfo = if (fresh.ip.isNotBlank() || fresh.ipV4.isNotBlank() || fresh.ipV6.isNotBlank()) {
+                    val primary = fresh.ip.ifBlank { fresh.ipV4.ifBlank { fresh.ipV6 } }
+                    preferencesStore.saveLastIp(primary, fresh.countryCode, fresh.countryName, fresh.city)
+                    AppLog.info(
+                        LogCategory.NET,
+                        "Public IP updated -> $primary (${fresh.countryCode}) | v4=${fresh.ipV4} (${fresh.v4CountryCode}) v6=${fresh.ipV6} (${fresh.v6CountryCode})",
+                    )
+                    fresh.copy(ip = primary)
+                } else {
+                    ipInfo.copy(isRefreshing = false, errorMessage = fresh.errorMessage)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                AppLog.warn(LogCategory.NET, "Public IP lookup failed: ${error.message}")
+                ipInfo = ipInfo.copy(isRefreshing = false, errorMessage = error.message)
             }
         }
     }
@@ -347,7 +361,6 @@ fun AimobixRoot(
 
     LaunchedEffect(Unit) {
         ProtonStore.init(context)
-        refreshIpNow()
     }
 
     LaunchedEffect(isConnected) {
@@ -370,6 +383,7 @@ fun AimobixRoot(
         } else {
             DnsScannerEngine.ensureInitialized(context)
         }
+        refreshIpNow(settleDelayMs = 350L)
     }
 
     LaunchedEffect(ipSignal) {
@@ -437,12 +451,18 @@ fun AimobixRoot(
                         } else HomeScreen(
                             vpnState = vpnState,
                             ipInfo = ipInfo,
+                            ipMethodName = if (vpnState.phase == ConnectionPhase.CONNECTED) {
+                                MethodRegistry.descriptorFor(vpnState.activeMethodId).localizedName(settings.language)
+                            } else if (settings.language.isRtl) {
+                                "بدون VPN"
+                            } else {
+                                "No VPN"
+                            },
                             activeMethod = activeMethod,
                             configCount = serverConfigs.size,
                             isTestingConfigs = isTestingConfigs,
                             protonState = protonState,
                             telemetry = telemetry,
-                            language = settings.language,
                             copy = copy,
                             onConnectToggle = {
                                 showReconnectNotice = false

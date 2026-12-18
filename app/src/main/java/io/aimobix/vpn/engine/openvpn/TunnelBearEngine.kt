@@ -22,6 +22,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
 
@@ -162,10 +163,14 @@ class TunnelBearEngine : VpnMethodEngine {
                     ),
                 )
             } else if (!stopping && wasEstablished) {
-                // Established session died on its own (server drop / core exit):
-                // surface it so the service leaves the CONNECTED state.
-                VpnStateBus.setError(
-                    lastCoreError.ifBlank { "OpenVPN session ended unexpectedly (code $code)" },
+                // Established session died on its own (server drop / core exit): notify the
+                // service so it can probe the data path and reconnect this same OpenVPN engine.
+                val reason = lastCoreError.ifBlank { "OpenVPN session ended unexpectedly (code $code)" }
+                VpnStateBus.setError(reason)
+                io.aimobix.vpn.service.AimobixVpnService.requestTunnelRecovery(
+                    ctx,
+                    ID,
+                    "OpenVPN session ended unexpectedly",
                 )
             }
         }
@@ -225,11 +230,19 @@ class TunnelBearEngine : VpnMethodEngine {
         }
         val selected = store.selectedTag()
         val profiles = store.profiles()
-        val items = profiles.map { profile -> toItem(profile, selected) }
-        // Publish immediately (list is usable at once), then fill in REAL pings.
-        VpnStateBus.updateServerConfigs(items, selected.ifBlank { null }, methodId = ID)
+        val previousByTag = VpnStateBus.configsSnapshot(ID).associateBy { it.tag }
+        val items = profiles.map { profile -> toItem(profile, selected, previousByTag[profile.tag]) }
+        // Publish the usable list immediately. New/unmeasured rows show a spinner while
+        // each real endpoint probe is running; completed rows are published one-by-one.
+        VpnStateBus.updateServerConfigs(
+            items.map { it.copy(isTesting = true) },
+            selected.ifBlank { null },
+            methodId = ID,
+        )
         AppLog.info(LogCategory.SERVER, "TunnelBear configs published: ${items.size}")
-        val probed = probeRealPings(items, profiles.associate { it.tag to it.content })
+        val probed = probeRealPings(items, profiles.associate { it.tag to it.content }) { result ->
+            VpnStateBus.updateServerConfig(ID, result)
+        }
         VpnStateBus.updateServerConfigs(probed, selected.ifBlank { null }, methodId = ID)
         return probed
     }
@@ -242,13 +255,21 @@ class TunnelBearEngine : VpnMethodEngine {
         val selected = store.selectedTag()
         val profiles = store.profiles()
         if (profiles.isEmpty()) return
-        val items = profiles.map { profile -> toItem(profile, selected) }
-        VpnStateBus.setTestingConfigs(true)
+        val previousByTag = VpnStateBus.configsSnapshot(ID).associateBy { it.tag }
+        val items = profiles.map { profile -> toItem(profile, selected, previousByTag[profile.tag]) }
+        VpnStateBus.setTestingConfigs(true, ID)
+        VpnStateBus.updateServerConfigs(
+            items.map { it.copy(isTesting = true) },
+            selected.ifBlank { null },
+            methodId = ID,
+        )
         try {
-            val probed = probeRealPings(items, profiles.associate { it.tag to it.content })
+            val probed = probeRealPings(items, profiles.associate { it.tag to it.content }) { result ->
+                VpnStateBus.updateServerConfig(ID, result)
+            }
             VpnStateBus.updateServerConfigs(probed, selected.ifBlank { null }, methodId = ID)
         } finally {
-            VpnStateBus.setTestingConfigs(false)
+            VpnStateBus.setTestingConfigs(false, ID)
         }
     }
 
@@ -258,25 +279,33 @@ class TunnelBearEngine : VpnMethodEngine {
         val store = TunnelBearStore(ctx)
         val profile = store.profileFor(tag) ?: return
         val selected = store.selectedTag()
-        val items = store.profiles().map { item -> toItem(item, selected) }
-        VpnStateBus.setSingleServerTesting(tag, true)
+        val previousByTag = VpnStateBus.configsSnapshot(ID).associateBy { it.tag }
+        val items = store.profiles().map { item -> toItem(item, selected, previousByTag[item.tag]) }
+        VpnStateBus.setSingleServerTesting(tag, true, ID)
         try {
             val probedOne = probeItem(items.firstOrNull { it.tag == tag } ?: return, profile.content)
             val merged = items.map { if (it.tag == tag) probedOne else it }
             VpnStateBus.updateServerConfigs(merged, selected.ifBlank { null }, methodId = ID)
         } finally {
-            VpnStateBus.setSingleServerTesting(tag, false)
+            VpnStateBus.setSingleServerTesting(tag, false, ID)
         }
     }
 
-    private fun toItem(profile: TunnelBearProfile, selectedTag: String): ServerConfigItem {
+    private fun toItem(
+        profile: TunnelBearProfile,
+        selectedTag: String,
+        previous: ServerConfigItem? = null,
+    ): ServerConfigItem {
         val remote = parseRemote(profile.content)
         return ServerConfigItem(
             tag = profile.tag,
             type = "openvpn",
             country = profile.country,
+            countryCode = profile.countryCode,
             city = "",
             serverHost = remote?.first ?: "",
+            delayMs = previous?.delayMs ?: 0,
+            consecutiveFailures = previous?.consecutiveFailures ?: 0,
             isSelected = profile.tag == selectedTag,
             isLantern = false,
             isConnectableInApp = true,
@@ -301,15 +330,17 @@ class TunnelBearEngine : VpnMethodEngine {
     private suspend fun probeRealPings(
         items: List<ServerConfigItem>,
         contentByTag: Map<String, String>,
+        onResult: (ServerConfigItem) -> Unit,
     ): List<ServerConfigItem> = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val gate = kotlinx.coroutines.sync.Semaphore(24)
         items.map { item ->
             async {
-                gate.acquire()
-                try {
-                    probeItem(item, contentByTag[item.tag].orEmpty())
-                } finally {
-                    gate.release()
+                gate.withPermit {
+                    val result = probeItem(item, contentByTag[item.tag].orEmpty())
+                    // Publish from the individual worker as soon as its endpoint finishes;
+                    // the UI does not wait for the slowest server in this batch.
+                    onResult(result)
+                    result
                 }
             }
         }.awaitAll()
@@ -317,7 +348,7 @@ class TunnelBearEngine : VpnMethodEngine {
 
     private fun probeItem(item: ServerConfigItem, content: String): ServerConfigItem {
         val remote = parseRemote(content)
-            ?: return item.copy(delayMs = 0, consecutiveFailures = 1)
+            ?: return item.copy(delayMs = 0, consecutiveFailures = 1, isTesting = false)
         val (host, port) = remote
         return try {
             val t0 = System.nanoTime()
@@ -325,9 +356,9 @@ class TunnelBearEngine : VpnMethodEngine {
                 socket.connect(java.net.InetSocketAddress(host, port), 1_500)
             }
             val rttMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceIn(1, 1_500)
-            item.copy(delayMs = rttMs, consecutiveFailures = 0)
+            item.copy(delayMs = rttMs, consecutiveFailures = 0, isTesting = false)
         } catch (_: Exception) {
-            item.copy(delayMs = 0, consecutiveFailures = 1)
+            item.copy(delayMs = 0, consecutiveFailures = 1, isTesting = false)
         }
     }
 
@@ -335,7 +366,7 @@ class TunnelBearEngine : VpnMethodEngine {
         val ctx = appContext ?: io.aimobix.vpn.AimobixApp.appContextOrNull ?: return
         appContext = ctx
         TunnelBearStore(ctx).selectTag(tag)
-        VpnStateBus.setSelectedConfigTag(tag)
+        VpnStateBus.setSelectedConfigTag(tag, ID)
     }
 
     companion object {
