@@ -10,6 +10,7 @@ on:
       - "settings.gradle.kts"
       - "engine/**"
       - "scripts/build-lantern-aar.sh"
+      - "scripts/fetch-openvpn-deps.sh"
       - ".github/workflows/ci-build.yml"
   pull_request:
     branches: [main]
@@ -62,7 +63,26 @@ jobs:
       - name: Set up Android SDK & NDK
         uses: android-actions/setup-android@v3
         with:
-          packages: "platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358"
+          packages: "platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1"
+
+      - name: Restore cached OpenVPN3 dependencies
+        id: ovpn-deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/openvpn-deps
+          key: openvpn-deps-${{ hashFiles('scripts/fetch-openvpn-deps.sh') }}
+
+      - name: Fetch pinned OpenVPN3 dependencies (TunnelBear method)
+        run: |
+          chmod +x scripts/fetch-openvpn-deps.sh
+          ./scripts/fetch-openvpn-deps.sh
+
+      - name: Save OpenVPN3 dependencies cache
+        if: steps.ovpn-deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/openvpn-deps
+          key: openvpn-deps-${{ hashFiles('scripts/fetch-openvpn-deps.sh') }}
 
       - name: Restore cached liblantern.aar
         id: lantern-cache

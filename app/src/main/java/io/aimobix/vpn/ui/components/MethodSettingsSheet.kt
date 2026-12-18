@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
+import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.proton.ProtonEngine
 import io.aimobix.vpn.engine.proton.ProtonUiState
 import io.aimobix.vpn.model.AppLanguage
@@ -251,7 +252,7 @@ fun MethodSettingsSheet(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (!isProton) {
+                    if (activeMethod.id == LanternEngine.ID) {
                         // Lantern-specific method settings (Split Tunnel lives in global Settings!)
                         MethodToggleCard(
                             title = copy.smartRouting,
@@ -269,7 +270,7 @@ fun MethodSettingsSheet(
                                 .background(Color.White.copy(alpha = 0.05f))
                                 .padding(12.dp),
                         )
-                    } else {
+                    } else if (isProton) {
                         // Proton-specific Method Settings (100% genuinely wired — zero cosmetic toggles)
                         val isFa = language == AppLanguage.FA
                         val ctx = LocalContext.current
@@ -662,6 +663,25 @@ fun MethodSettingsSheet(
                                 onClick = onLogoutProton,
                             )
                         }
+                    } else {
+                        // TunnelBear (OpenVPN): no method-specific toggles. Everything
+                        // this method honors (DNS mode, split tunnel, MTU) is applied
+                        // from global Settings; unsupported options are locked there
+                        // through MethodCapabilities — never shown as working toggles.
+                        Text(
+                            text = if (language == AppLanguage.FA) {
+                                "این روش کلید خاص خودش را ندارد؛ همهٔ گزینه‌های پشتیبانی‌شده از تنظیمات سراسری برنامه اعمال می‌شوند."
+                            } else {
+                                "This method has no extra toggles — every supported option is applied from the app's global Settings."
+                            },
+                            fontSize = 11.sp,
+                            color = AimobixColors.TextSecondary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.05f))
+                                .padding(12.dp),
+                        )
                     }
                 }
             }

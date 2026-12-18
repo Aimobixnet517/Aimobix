@@ -10,15 +10,23 @@ import android.content.pm.PackageManager
  */
 object AppIconSwitcher {
 
-    private val ICON_ALIAS_MAP = mapOf(
-        "amber" to "io.aimobix.vpn.LauncherAmber",
-        "emerald" to "io.aimobix.vpn.LauncherEmerald",
-        "ocean" to "io.aimobix.vpn.LauncherOcean",
-        "violet" to "io.aimobix.vpn.LauncherViolet",
-        "rose" to "io.aimobix.vpn.LauncherRose",
-        "sunset" to "io.aimobix.vpn.LauncherSunset",
-        "mono" to "io.aimobix.vpn.LauncherMono",
-    )
+    private val ICON_ALIAS_MAP = buildMap {
+        put("amber", "io.aimobix.vpn.LauncherAmber")
+        put("emerald", "io.aimobix.vpn.LauncherEmerald")
+        put("ocean", "io.aimobix.vpn.LauncherOcean")
+        put("violet", "io.aimobix.vpn.LauncherViolet")
+        put("rose", "io.aimobix.vpn.LauncherRose")
+        put("sunset", "io.aimobix.vpn.LauncherSunset")
+        put("mono", "io.aimobix.vpn.LauncherMono")
+        // Dense 15° hue grid (hue000..hue345): every custom color maps within 7.5°
+        // of the chosen hue so the launcher icon always matches the picked color.
+        var h = 0
+        while (h < 360) {
+            val nnn = "%03d".format(h)
+            put("hue$nnn", "io.aimobix.vpn.LauncherHue$nnn")
+            h += 15
+        }
+    }
 
     fun applyIconForPalette(context: Context, palette: AimobixThemePalette) {
         val targetKey = if (palette.iconKey in ICON_ALIAS_MAP) palette.iconKey else "amber"

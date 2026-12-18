@@ -60,12 +60,13 @@ class AimobixApp : Application() {
 
         preferencesStore = PreferencesStore(this)
         // Promote any theme queued via "بعداً" on the previous run BEFORE any UI or splash draws!
-        val activatedPending = preferencesStore.consumePendingThemeIfAny()
+        preferencesStore.consumePendingThemeIfAny()
         val initialPalette = io.aimobix.vpn.ui.theme.AimobixThemePalettes.resolve(preferencesStore.settings.value)
         io.aimobix.vpn.ui.theme.AimobixColors.applyPalette(initialPalette)
-        if (activatedPending) {
-            io.aimobix.vpn.ui.theme.AppIconSwitcher.applyIconForPalette(this, initialPalette)
-        }
+        // ALWAYS reconcile the launcher icon on cold start (idempotent, state-checked):
+        // self-heals any previously failed/missed apply so the home-screen icon can never
+        // stay stuck on a random/old color while the in-app theme already changed.
+        io.aimobix.vpn.ui.theme.AppIconSwitcher.applyIconForPalette(this, initialPalette)
         publicIpService = PublicIpService()
         engineUpdateRepository = EngineUpdateRepository(this, preferencesStore)
 

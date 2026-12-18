@@ -226,6 +226,16 @@ class ProtonStealthRelay(
     @Volatile private var raceNarrowing = false
     @Volatile private var stepSinceMs = 0L
     @Volatile private var stepGotHandshake = false
+
+    /**
+     * Set when the race narrows down to exactly ONE remaining racer; cleared whenever the
+     * race has 2+ racers or a fresh wave starts. Used to log the solo transition exactly
+     * once and to keep the solo-state consistent across drops/narrowing steps.
+     */
+    @Volatile private var soloStuckSinceMs = 0L
+
+    /** First WG initiation offered to racers of the current wave (0 = none yet). */
+    @Volatile private var raceInitOfferedMs = 0L
     @Volatile private var lastRaceAtMs = 0L
     @Volatile private var everWon = false
 
@@ -306,6 +316,9 @@ class ProtonStealthRelay(
             false,
         )
         thread(name = "prt-relay-up", isDaemon = true) { pumpUp() }
+        // Independent liveness watchdog: detects dead racers & never-answered waves even when
+        // no packets are flowing through pumpUp, forcing fresh dial waves to recover fast.
+        thread(name = "prt-relay-watchdog", isDaemon = true) { pumpWatchdog() }
         // Start dialing immediately in parallel so TLS Stealth is warm when WG sends its first packet!
         startDialWave()
     }
@@ -318,12 +331,14 @@ class ProtonStealthRelay(
             if (lastRaceAtMs > 0L && now - lastRaceAtMs < RACE_GAP_MS) return
             lastRaceAtMs = now
             raceFirstSendMs = 0L
+            raceInitOfferedMs = 0L
             raceAnswered = false
             raceAnsweredAtMs = 0L
             raceNarrowing = false
             stepSinceMs = now
             stepGotHandshake = false
             leftOut.clear()
+            soloStuckSinceMs = 0L
             dialStarted = true
             avoided = avoidUntil.filterValues { it > now }.keys
         }
@@ -505,6 +520,7 @@ class ProtonStealthRelay(
                     return@synchronized emptyList()
                 }
                 if (raceFirstSendMs == 0L) raceFirstSendMs = now
+                if (isInit && raceInitOfferedMs == 0L) raceInitOfferedMs = now
                 // Active race narrowing (ported from mlmvpn ProtonStealth):
                 // drop the quickest lane when it carries no real data back (one-way filter blackhole)
                 // so slower TLS/IPv6 Stealth lanes receive the next initiation & answer!
@@ -538,17 +554,127 @@ class ProtonStealthRelay(
     /** Under [lock]. Drops the quickest remaining lane(s) from the current race wave. */
     private fun leaveOutQuickestLocked(now: Long) {
         val inRace = activeRacers.filter { it !in leftOut }
+        if (inRace.isEmpty()) return
+        if (inRace.size == 1) {
+            // ONE LANE LEFT — keep it as the sole racer. The old code cleared `leftOut` in
+            // this branch, putting every eliminated lane straight back into the race: the wave
+            // then oscillated forever (narrow -> reset -> narrow ...) and no winner was ever
+            // declared while the tunnel stayed dead. Never reset a solo race; the watchdog
+            // escalates to a fresh dial wave if the lone racer proves silent.
+            if (soloStuckSinceMs == 0L) {
+                soloStuckSinceMs = now
+                onLog("Relay narrowed to single lane [${inRace.first().lane.id}] — awaiting data", false)
+            }
+            return
+        }
         val quickest = inRace.minOfOrNull { it.setupMs } ?: return
         val out = inRace.filter { it.setupMs == quickest }
-        if (out.isEmpty() || out.size == inRace.size) {
+        if (out.size == inRace.size) {
+            // Every remaining racer tied on setup time — nobody can be eliminated this step,
+            // so restart the narrowing cycle (only happens with 2+ lanes, never a solo lane).
             leftOut.clear()
+            soloStuckSinceMs = 0L
         } else {
             leftOut.addAll(out)
+            soloStuckSinceMs = if (inRace.size - out.size == 1) now else 0L
         }
         stepSinceMs = now
         stepGotHandshake = false
         val remaining = activeRacers.filter { it !in leftOut }.joinToString(",") { it.lane.id }
         onLog("Relay narrowing stuck race -> trying [$remaining]", false)
+    }
+
+    /**
+     * Liveness watchdog (Vc96). Runs on its own 1 Hz tick so recovery never depends on
+     * packets still arriving through [pumpUp]:
+     *
+     *  1. A racer that sent real WireGuard data and got nothing back within [STALL_MS] is
+     *     dropped as stalled (was previously only checked for a declared WINNER — dead
+     *     racers could sit in the race forever).
+     *  2. A racer that sent a WG initiation and saw no handshake reply within [STALE_MS]
+     *     is dropped as stalled (covers a hung TLS stream that never errors out).
+     *  3. A whole wave that is actively sending yet NEVER received any handshake answer
+     *     within [UNANSWERED_RESTART_MS] is torn down and re-dialed from scratch — this is
+     *     exactly the "narrowing stuck race" 7.5-minute freeze from the field log.
+     */
+    private fun pumpWatchdog() {
+        while (!closed.get()) {
+            try {
+                Thread.sleep(WATCHDOG_TICK_MS)
+            } catch (_: InterruptedException) {
+                return
+            }
+            try {
+                if (winner != null || closed.get()) continue
+                val now = SystemClock.elapsedRealtime()
+                var stalled: List<Path> = emptyList()
+                var redialReason: String? = null
+                var inspect = false
+                synchronized(lock) {
+                    if (!closed.get() && winner == null) {
+                        inspect = true
+                        stalled = activeRacers.filter { path ->
+                            path !in leftOut && (path.isStalled(now) || path.isSilentSinceHandshake(now))
+                        }
+                        val initOffered = raceInitOfferedMs
+                        if (
+                            stalled.isEmpty() &&
+                            raceAnsweredAtMs == 0L &&
+                            initOffered > 0L &&
+                            now - initOffered >= UNANSWERED_RESTART_MS
+                        ) {
+                            redialReason = "wave never answered (${now - initOffered}ms after first init)"
+                        }
+                    }
+                }
+                if (!inspect) continue
+                stalled.forEach { path ->
+                    // Re-check under the current clock right before acting: the path may have
+                    // just delivered data (winner declared) in the gap since the snapshot.
+                    val fresh = SystemClock.elapsedRealtime()
+                    val stillDead = synchronized(lock) {
+                        !path.dropped && path !== winner && path !in leftOut &&
+                            (path.isStalled(fresh) || path.isSilentSinceHandshake(fresh))
+                    }
+                    if (stillDead) {
+                        val why = if (path.isStalled(fresh)) "data-stall" else "silent-after-handshake"
+                        onLog("Relay racer ${path.lane.id} dead ($why) — dropping for fresh dial", false)
+                        dropPath(path, why, stalled = true)
+                    }
+                }
+                redialReason?.let { forceFullRedial(it) }
+            } catch (_: Throwable) {
+                // Never let the watchdog die: any transient error just costs one tick.
+            }
+        }
+    }
+
+    /**
+     * Tears down the entire current race wave and immediately dials a fresh one. Used when a
+     * wave can no longer converge on its own (never answered, or stuck on a lone silent lane).
+     */
+    private fun forceFullRedial(reason: String) {
+        val stale: List<Path>
+        synchronized(lock) {
+            if (closed.get() || winner != null) return
+            stale = activeRacers.toList() + listOfNotNull(spare)
+            activeRacers.clear()
+            leftOut.clear()
+            spare = null
+            raceFirstSendMs = 0L
+            raceInitOfferedMs = 0L
+            raceAnswered = false
+            raceAnsweredAtMs = 0L
+            raceNarrowing = false
+            stepSinceMs = 0L
+            stepGotHandshake = false
+            soloStuckSinceMs = 0L
+            lastRaceAtMs = 0L
+        }
+        stale.forEach { it.dropped = true; it.close() }
+        if (closed.get()) return
+        onLog("Relay race restart ($reason) -> fresh dial wave", true)
+        startDialWave()
     }
 
     private fun pumpTlsDown(path: Path, stream: InputStream) {
@@ -630,6 +756,7 @@ class ProtonStealthRelay(
             activeRacers.clear()
             activeRacers.add(path)
             leftOut.clear()
+            soloStuckSinceMs = 0L
         }
         losers.forEach { it.dropped = true; it.close() }
         val stamp = "${path.lane.id}|${System.currentTimeMillis()}"
@@ -725,6 +852,16 @@ class ProtonStealthRelay(
             if (spare === path) spare = null
             activeRacers.remove(path)
             leftOut.remove(path)
+            if (winner == null) {
+                // Keep the solo-racer timestamp invariant: set exactly when one racer
+                // remains, cleared otherwise, so the watchdog's solo timing never goes stale.
+                val remaining = activeRacers.count { it !in leftOut }
+                soloStuckSinceMs = if (remaining == 1) {
+                    if (soloStuckSinceMs == 0L) SystemClock.elapsedRealtime() else soloStuckSinceMs
+                } else {
+                    0L
+                }
+            }
             if (stalled && spareTakeover == null) {
                 avoidUntil[path.lane.id] = SystemClock.elapsedRealtime() + AVOID_TTL_MS
             }
@@ -754,6 +891,7 @@ class ProtonStealthRelay(
             }.distinct()
             activeRacers.clear()
             leftOut.clear()
+            soloStuckSinceMs = 0L
             winner = null
             spare = null
             recentUp.clear()
@@ -792,6 +930,12 @@ class ProtonStealthRelay(
         private const val RACE_GAP_MS = 1_200L
         private const val STUCK_MS = 2_400L
         private const val TURN_MS = 2_800L
+        // Race-recovery escalation (Vc96): a wave that never gets a handshake answer, or a
+        // racer carrying real data with nothing coming back, must be torn down and re-dialed
+        // instead of oscillating forever (the old `narrowing stuck race` loop left the tunnel
+        // dead for minutes while the UI still showed "connected").
+        private const val UNANSWERED_RESTART_MS = 12_000L
+        private const val WATCHDOG_TICK_MS = 1_000L
         // Tightened per mlmvpn field measurements so frozen streams recover 2x faster with zero dips.
         private const val STALE_MS = 4_000L
         private const val STALL_MS = 5_000L

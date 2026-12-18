@@ -37,6 +37,27 @@ object SpeedConfigProfile {
     const val RELATIVE_SWITCH_MIN_GAIN_MS = 250L
     const val PROTON_MOBILE_SAFE_MTU = 1280
 
+    // ── Throughput-aware relay optimization (Vc96) ──────────────────────────────────────
+    // Good RTT does NOT imply good speed: a congested free relay can answer pings in 80ms
+    // while delivering well under 1Mbps. These thresholds drive real byte probes + the
+    // sustained-slow-traffic guardian so Lantern auto-switches to a genuinely faster relay.
+    const val THROUGHPUT_PROBE_BYTES = 3_000_000          // connect-time down probe (3MB)
+    const val THROUGHPUT_TRIAL_BYTES = 1_500_000          // per-candidate down probe (1.5MB)
+    const val UPLOAD_PROBE_BYTES = 768_000                // connect-time up probe (768KB)
+    const val THROUGHPUT_PROBE_MAX_MS = 6_000L            // hard cap per probe (slow link = partial read still yields a rate)
+    const val MIN_GOOD_DOWN_BPS = 2_500_000L              // 2.5 Mbps down — below this we optimize
+    const val MIN_GOOD_UP_BPS = 800_000L                  // 800 kbps up — below this we optimize
+    const val SPEED_OPT_MIN_COOLDOWN_MS = 120_000L        // ≥2 min between connect-driven optimizations
+    const val SPEED_OPT_GUARDIAN_COOLDOWN_MS = 1_800_000L // ≥30 min between guardian-driven optimizations
+    const val SPEED_PROBE_MIN_INTERVAL_MS = 60_000L       // ≥60 s between connect-time throughput probes (reconnect flaps)
+    const val SPEED_TRIAL_CANDIDATES = 3                  // top-N latency candidates to trial per optimization
+    const val SPEED_TRIAL_EXCELLENT_BPS = 10_000_000L     // stop trialing early at ≥10 Mbps
+    // Guardian sampling (observes the USER'S OWN traffic — zero extra bytes):
+    // a 25s window with real-but-frustrating traffic counts as one "slow" sample.
+    const val SLOW_SAMPLE_MIN_BYTES = 64_000L             // ≥2.6KB/s = actual usage, not idle
+    const val SLOW_SAMPLE_MAX_BYTES = 2_500_000L          // ≤100KB/s (≈800kbps) = frustratingly slow
+    const val SLOW_SAMPLE_TRIGGER = 8                     // 8 consecutive windows ≈ 3.3 min of slow-but-active
+
     val FALLBACK_DNS: List<String> = listOf("1.1.1.1", "8.8.8.8")
     val ADGUARD_DNS_IPV4: List<String> = listOf("94.140.14.14", "94.140.15.15")
     val PROBE_HOSTS: List<String> = listOf("www.cloudflare.com", "1.1.1.1")

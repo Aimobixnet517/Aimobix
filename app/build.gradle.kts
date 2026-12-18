@@ -77,6 +77,17 @@ android {
         )
     }
 
+    // TunnelBear OpenVPN method: native OpenVPN3 core (fetched by scripts/fetch-openvpn-deps.sh).
+    // NDK/CMake versions match the CI toolchain (android-actions/setup-android packages).
+    ndkVersion = "28.2.13676358"
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     // Lean per-ABI split APKs (no bloated Universal APK bundling both arm64 + armv7 libgojni.so).
     // Each user downloads only their CPU ABI (~30 MB instead of ~61 MB).
     splits {

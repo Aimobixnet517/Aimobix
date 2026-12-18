@@ -29,3 +29,7 @@ app/libs/*.aar
 Thumbs.db
 __pycache__/
 *.pyc
+
+# Pinned OpenVPN3 deps for the TunnelBear method (fetched by scripts/fetch-openvpn-deps.sh)
+third_party/
+.cache/

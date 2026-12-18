@@ -168,13 +168,18 @@ fun AimobixRoot(
             preferencesStore.setThemeImmediate(themeId = chosen.id)
         }
         AimobixColors.applyPalette(chosen)
+        // Apply the launcher icon SYNCHRONOUSLY BEFORE finishing: if the activity is torn
+        // down first, the process can be killed before the component state lands and the
+        // icon silently stays on the previous/random color. One binder call (~ms) is safe
+        // here — this action closes the app anyway.
+        runCatching { AppIconSwitcher.applyIconForPalette(appCtx, chosen) }
+            .onFailure { AppLog.warn(LogCategory.APP, "Icon apply failed: ${it.message}") }
         (context as? Activity)?.let { act ->
             runCatching { act.finishAndRemoveTask() }
                 .onFailure { runCatching { act.finishAffinity() } }
         }
         Thread({
-            runCatching { AppIconSwitcher.applyIconForPalette(appCtx, chosen) }
-            runCatching { Thread.sleep(350L) }
+            runCatching { Thread.sleep(400L) }
             exitProcess(0)
         }, "aimobix-theme-apply").start()
     }
@@ -471,6 +476,7 @@ fun AimobixRoot(
                                 methodSettingsOpen = false
                                 protonAccountOpen = true
                             },
+                            onOpenMethods = { methodsOpen = true },
                             onGitHubClick = { onOpenExternalUrl(AimobixLinks.GITHUB_URL) },
                             onTelegramClick = { onOpenExternalUrl(AimobixLinks.TELEGRAM_URL) },
                             onYouTubeClick = { youtubeChooserOpen = true },

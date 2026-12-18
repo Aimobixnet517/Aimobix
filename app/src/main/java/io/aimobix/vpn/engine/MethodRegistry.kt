@@ -4,6 +4,7 @@ import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.engine.core.VpnMethodEngine
 import io.aimobix.vpn.engine.dnsscanner.DnsScannerEngine
 import io.aimobix.vpn.engine.lantern.LanternEngine
+import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
 import io.aimobix.vpn.engine.proton.ProtonEngine
 
 /**
@@ -15,6 +16,7 @@ object MethodRegistry {
     private val engines: List<VpnMethodEngine> = listOf(
         LanternEngine(),
         ProtonEngine(),
+        TunnelBearEngine(),
         DnsScannerEngine(),
         // Future methods plug in here seamlessly without modifying UI screens.
     )

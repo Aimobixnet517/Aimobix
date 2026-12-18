@@ -14,7 +14,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.model.AppSettings
-import kotlin.math.abs
 
 /**
  * Curated & custom dynamic theme palette applied globally across:
@@ -166,25 +165,23 @@ object AimobixThemePalettes {
         return Presets.firstOrNull { it.id == settings.themeId } ?: Amber
     }
 
-    /** Picks the closest matching launcher icon alias for any custom HSV color. */
+    /**
+     * Picks the closest matching launcher icon alias for any custom HSV color.
+     *
+     * Custom colors resolve against the dense 15° hue grid (`hue000`..`hue345`) so the
+     * launcher icon always lands within 7.5° of the user's exact chosen hue — never a
+     * jarringly different color family (the old 6-anchor map sent e.g. yellow-green to
+     * the orange icon, which felt random). Desaturated / monochrome picks use `mono`.
+     */
     fun nearestIconKey(color: Color, isMono: Boolean): String {
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(color.toArgb(), hsv)
         val hue = hsv[0]
         val sat = hsv[1]
         if (isMono || sat < 0.20f) return "mono"
-        val anchors = listOf(
-            "rose" to 350f,
-            "sunset" to 326f,
-            "violet" to 268f,
-            "ocean" to 204f,
-            "emerald" to 156f,
-            "amber" to 38f,
-        )
-        return anchors.minByOrNull { (_, targetHue) ->
-            val d = abs(hue - targetHue)
-            minOf(d, 360f - d)
-        }?.first ?: "amber"
+        // Round to the nearest 15° grid step (circular: 357° -> 000°, 352° -> 345°).
+        val grid = (Math.round(hue / 15f) * 15) % 360
+        return "hue%03d".format(grid)
     }
 
     fun lighten(color: Color, amount: Float): Color {

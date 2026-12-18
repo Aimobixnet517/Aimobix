@@ -1,0 +1,207 @@
+package io.aimobix.vpn.engine.openvpn
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/**
+ * Unit tests for the TunnelBear OpenVPN method: .ovpn self-containment
+ * parsing, zip bundle handling, and the credential-response classifier
+ * (the network layer itself is exercised only through these pure functions).
+ */
+class TunnelBearOpenVpnTest {
+
+    private val caPem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
+    private val keyPem = "-----BEGIN PRIVATE KEY-----\nMIIK\n-----END PRIVATE KEY-----"
+    private val certPem = "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----"
+
+    private fun sampleOvpn(): String = """
+        client
+        dev tun
+        proto udp
+        remote de.lazerpenguin.com 443
+        remote-cert-tls server
+        cipher AES-256-GCM
+        auth SHA256
+        auth-user-pass
+        ca CACertificate.crt
+        cert UserCertificate.crt
+        key PrivateKey.key
+        redirect-gateway def1
+        """.trimIndent()
+
+    // ------------------------------------------------------- inlining
+
+    @Test
+    fun `inlineCompanionFiles embeds ca cert and key as pem blocks`() {
+        val out = TunnelBearProfileParser.inlineCompanionFiles(
+            sampleOvpn(),
+            mapOf(
+                "CACertificate.crt" to caPem,
+                "UserCertificate.crt" to certPem,
+                "PrivateKey.key" to keyPem,
+            ),
+        )
+        assertTrue(out.contains("<ca>\n$caPem\n</ca>"))
+        assertTrue(out.contains("<cert>\n$certPem\n</cert>"))
+        assertTrue(out.contains("<key>\n$keyPem\n</key>"))
+        assertFalse(out.contains("ca CACertificate.crt"))
+        assertFalse(out.contains("key PrivateKey.key"))
+        // Untouched directives remain intact.
+        assertTrue(out.contains("remote de.lazerpenguin.com 443"))
+        assertTrue(out.contains("auth-user-pass"))
+    }
+
+    @Test
+    fun `inlineCompanionFiles keeps profiles without companion directives untouched`() {
+        val plain = "client\ndev tun\nremote x.example 443\nauth-user-pass\n"
+        val out = TunnelBearProfileParser.inlineCompanionFiles(plain, emptyMap())
+        assertEquals(plain, out)
+    }
+
+    @Test
+    fun `inlineCompanionFiles fails loudly when a companion file is missing`() {
+        val thrown = assertThrows(IllegalArgumentException::class.java) {
+            TunnelBearProfileParser.inlineCompanionFiles(sampleOvpn(), mapOf("CACertificate.crt" to caPem))
+        }
+        assertTrue(thrown.message!!.contains("UserCertificate.crt"))
+        assertTrue(thrown.message!!.contains("PrivateKey.key"))
+    }
+
+    // ------------------------------------------------------- zip parsing
+
+    @Test
+    fun `parseZipEntries builds self-contained profiles and skips companions`() {
+        val entries = mapOf(
+            "TunnelBear Germany.ovpn" to sampleOvpn(),
+            "TunnelBear France.ovpn" to sampleOvpn().replace("de.", "fr."),
+            "CACertificate.crt" to caPem,
+            "UserCertificate.crt" to certPem,
+            "PrivateKey.key" to keyPem,
+            "README.txt" to "ignore me",
+        )
+        val profiles = TunnelBearProfileParser.parseZipEntries(entries)
+        assertEquals(2, profiles.size)
+        // Sorted by country name.
+        assertEquals("france", profiles[0].tag)
+        assertEquals("France", profiles[0].country)
+        assertEquals("germany", profiles[1].tag)
+        assertEquals("Germany", profiles[1].country)
+        assertTrue(profiles[1].content.contains("<ca>"))
+        assertTrue(profiles[1].content.contains("fr.lazerpenguin.com").not())
+        assertTrue(profiles[1].content.contains("de.lazerpenguin.com"))
+    }
+
+    @Test
+    fun `parseZipEntries skips profiles with missing companions instead of shipping broken configs`() {
+        val entries = mapOf(
+            "TunnelBear Broken.ovpn" to sampleOvpn(),  // companions absent
+            "TunnelBear Good.ovpn" to "client\nauth-user-pass\n",
+        )
+        val profiles = TunnelBearProfileParser.parseZipEntries(entries)
+        assertEquals(1, profiles.size)
+        assertEquals("good", profiles[0].tag)
+    }
+
+    @Test
+    fun `countryFromFileName handles ovpn and ovpn-txt suffixes`() {
+        assertEquals("Taiwan", TunnelBearProfile.countryFromFileName("TunnelBear Taiwan.ovpn.txt"))
+        assertEquals("Latvia", TunnelBearProfile.countryFromFileName("TunnelBear Latvia.ovpn"))
+        assertEquals("germany", TunnelBearProfile.tagFromFileName("TunnelBear Germany.ovpn"))
+        assertEquals("new-zealand", TunnelBearProfile.tagFromFileName("TunnelBear New Zealand.ovpn"))
+    }
+
+    @Test
+    fun `readZip extracts text entries from a real zip archive`() {
+        val bytes = ByteArrayOutputStream().use { buffer ->
+            ZipOutputStream(buffer).use { zip ->
+                zip.putNextEntry(ZipEntry("TunnelBear Test.ovpn"))
+                zip.write("client\n".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("CACertificate.crt"))
+                zip.write(caPem.toByteArray())
+                zip.closeEntry()
+            }
+            buffer.toByteArray()
+        }
+        val entries = TunnelBearApiClient.readZip(bytes)
+        assertEquals(setOf("TunnelBear Test.ovpn", "CACertificate.crt"), entries.keys)
+        assertEquals("client\n", entries["TunnelBear Test.ovpn"])
+        assertEquals(caPem, entries["CACertificate.crt"])
+    }
+
+    // ------------------------------------------------------- credential classifier
+
+    @Test
+    fun `classifyLoginResponse detects success payload with user object`() {
+        val response = """{"user":{"email":"a@b.c","uuid":"123"},"bearType":"free","fullVersionUntil":""}"""
+        assertEquals(
+            TunnelBearApiClient.CredentialResult.VALID,
+            TunnelBearApiClient.classifyLoginResponse(response),
+        )
+    }
+
+    @Test
+    fun `classifyLoginResponse detects explicit rejection`() {
+        assertEquals(
+            TunnelBearApiClient.CredentialResult.INVALID,
+            TunnelBearApiClient.classifyLoginResponse("""{"message":"Access denied"}"""),
+        )
+        assertEquals(
+            TunnelBearApiClient.CredentialResult.INVALID,
+            TunnelBearApiClient.classifyLoginResponse("Access denied"),
+        )
+    }
+
+    @Test
+    fun `classifyLoginResponse detects two-factor prompts as its own outcome`() {
+        assertEquals(
+            TunnelBearApiClient.CredentialResult.TWO_FACTOR,
+            TunnelBearApiClient.classifyLoginResponse("""{"message":"Enter your verification code"}"""),
+        )
+        assertEquals(
+            TunnelBearApiClient.CredentialResult.TWO_FACTOR,
+            TunnelBearApiClient.classifyLoginResponse("""{"twoFactor":true}"""),
+        )
+    }
+
+    @Test
+    fun `classifyLoginResponse never guesses validity from unknown payloads`() {
+        assertEquals(
+            TunnelBearApiClient.CredentialResult.UNKNOWN,
+            TunnelBearApiClient.classifyLoginResponse(""),
+        )
+        assertEquals(
+            TunnelBearApiClient.CredentialResult.UNKNOWN,
+            TunnelBearApiClient.classifyLoginResponse("<html>challenge page</html>"),
+        )
+        assertEquals(
+            TunnelBearApiClient.CredentialResult.UNKNOWN,
+            TunnelBearApiClient.classifyLoginResponse("""{"result":"PASS"}"""),
+        )
+    }
+
+    // ------------------------------------------------------- registry wiring
+
+    @Test
+    fun `TunnelBear method is registered as an available vpn tunnel`() {
+        val descriptor = io.aimobix.vpn.engine.MethodRegistry.descriptorFor(
+            io.aimobix.vpn.engine.openvpn.TunnelBearEngine.ID,
+        )
+        assertEquals("tunnelbear", descriptor.id)
+        assertTrue(descriptor.isAvailable)
+        assertFalse(descriptor.isComingSoon)
+
+        val capabilities = io.aimobix.vpn.engine.MethodRegistry
+            .engineFor(descriptor.id).capabilities
+        assertTrue(capabilities.isVpnTunnel)
+        assertFalse(capabilities.supportsEncryptedDns) // gated in Settings
+        assertFalse(capabilities.supportsCustomAdBlockList) // gated in Settings
+        assertTrue(capabilities.supportsSplitTunnel)
+    }
+}

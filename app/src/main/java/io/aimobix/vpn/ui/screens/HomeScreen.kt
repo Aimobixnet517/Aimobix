@@ -62,8 +62,10 @@ import io.aimobix.vpn.ui.components.ConnectButton
 import io.aimobix.vpn.ui.components.GitHubGlassIcon
 import io.aimobix.vpn.ui.components.LiveTelemetryChart
 import io.aimobix.vpn.ui.components.TelegramGlassIcon
+import io.aimobix.vpn.ui.components.TunnelBearLoginPanel
 import io.aimobix.vpn.ui.components.YouTubeGlassIcon
 import io.aimobix.vpn.ui.components.glassSurface
+import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
 
@@ -92,6 +94,7 @@ fun HomeScreen(
     onOpenMethodSettings: () -> Unit,
     onOpenProtonAuth: () -> Unit,
     onOpenProtonAccount: () -> Unit,
+    onOpenMethods: () -> Unit,
     onGitHubClick: () -> Unit,
     onTelegramClick: () -> Unit,
     onYouTubeClick: () -> Unit,
@@ -265,6 +268,15 @@ fun HomeScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+
+            // TunnelBear (OpenVPN) account & config panel — this method's home tab.
+            if (activeMethod.id == TunnelBearEngine.ID) {
+                Spacer(modifier = Modifier.height(12.dp))
+                TunnelBearLoginPanel(
+                    copy = copy,
+                    onOpenMethods = onOpenMethods,
+                )
             }
 
             // Method tabs placed directly beneath the IP / auth button: Configs + Method Settings

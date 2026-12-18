@@ -39,6 +39,7 @@ internal class TunnelHealthWatchdog(
     private val onUnexpectedDisconnect: (reason: String) -> Unit,
     private val onRequestConfigRefresh: () -> Unit,
     private val onLinkStateChanged: (online: Boolean) -> Unit,
+    private val onSlowThroughput: () -> Unit = {},
 ) {
     private var scope: CoroutineScope? = null
     private var loopJob: Job? = null
@@ -68,11 +69,16 @@ internal class TunnelHealthWatchdog(
     @Volatile
     private var probeCounter: Int = 0
 
+    /** Consecutive 25s windows with real-but-slow traffic (see SLOW_SAMPLE_* constants). */
+    @Volatile
+    private var slowSampleCount: Int = 0
+
     fun start() {
         stop()
         val newScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         scope = newScope
         consecutiveFailures = 0
+        slowSampleCount = 0
         lastReportedOnline = hasPhysicalRoute()
 
         loopJob = newScope.launch {
@@ -117,6 +123,21 @@ internal class TunnelHealthWatchdog(
                     0L
                 }
                 if (currentBytes >= 0L) lastTotalBytes = currentBytes
+
+                // Sustained-but-slow throughput guardian (Vc96): observes the user's OWN
+                // traffic rate (zero extra bytes) — real activity at a frustrating rate for
+                // minutes on end means the picked relay is congested, not idle or stalled.
+                if (byteDelta in SpeedConfigProfile.SLOW_SAMPLE_MIN_BYTES..SpeedConfigProfile.SLOW_SAMPLE_MAX_BYTES) {
+                    slowSampleCount++
+                    if (slowSampleCount >= SpeedConfigProfile.SLOW_SAMPLE_TRIGGER) {
+                        slowSampleCount = 0
+                        val kbps = byteDelta * 8 / (SpeedConfigProfile.HEALTH_CHECK_INTERVAL_MS / 1000L) / 1000L
+                        AppLog.warn(LogCategory.SPEED, "Sustained slow throughput (~${kbps}kbps) — requesting relay optimization")
+                        runCatching { onSlowThroughput() }
+                    }
+                } else {
+                    slowSampleCount = 0
+                }
 
                 val rttMs = probeTunnelRttMs()
                 if (rttMs >= 0L) {

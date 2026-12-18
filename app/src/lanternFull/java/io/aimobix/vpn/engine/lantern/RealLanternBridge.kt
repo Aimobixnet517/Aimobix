@@ -52,8 +52,10 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import io.aimobix.vpn.engine.core.AdBlockRuleServer
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.core.IranBypassProfile
@@ -140,11 +142,27 @@ private class RealLanternBridge : LanternBridge {
     @Volatile
     private var lastUrlTestMs: Long = 0L
 
+    /** Last time a throughput-driven relay optimization ran (cooldown gate). */
+    @Volatile
+    private var lastSpeedOptAtMs: Long = 0L
+
+    /** Last time the connect-time throughput probe ran (reconnect-flap gate). */
+    @Volatile
+    private var lastSpeedProbeAtMs: Long = 0L
+
     private val restartInFlight = AtomicBoolean(false)
     private val recoveryMutex = Mutex()
     private val startupProbeClient = OkHttpClient.Builder()
         .connectTimeout(3_500, TimeUnit.MILLISECONDS)
         .readTimeout(3_500, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+
+    /** Dedicated client for byte-throughput probes: generous per-read timeout, no retries. */
+    private val throughputClient = OkHttpClient.Builder()
+        .connectTimeout(5_000, TimeUnit.MILLISECONDS)
+        .readTimeout(8_000, TimeUnit.MILLISECONDS)
+        .writeTimeout(8_000, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .build()
 
@@ -906,6 +924,153 @@ private class RealLanternBridge : LanternBridge {
     override fun selectedServerTag(): String = preferredServerTag
 
     /**
+     * Downloads up to [bytes] from a fast CDN through the ACTIVE tunnel and returns the
+     * observed throughput in bits/second (0 = probe failed). Tries a second endpoint so one
+     * blocked CDN never blinds the speed logic; a hard time cap keeps slow links from
+     * hanging the probe (a partial read still yields a correct average rate).
+     */
+    private suspend fun probeDownloadThroughputBps(bytes: Int): Long = withContext(Dispatchers.IO) {
+        val urls = listOf(
+            "https://speed.cloudflare.com/__down?bytes=$bytes",
+            "https://proof.ovh.net/files/10Mb.dat",
+        )
+        for (url in urls) {
+            val t0 = SystemClock.elapsedRealtime()
+            var read = 0L
+            val ok = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
+                throughputClient.newCall(req).execute().use { resp ->
+                    if (resp.code !in 200..299) return@use false
+                    val stream = resp.body?.byteStream() ?: return@use false
+                    val buf = ByteArray(32 * 1024)
+                    while (read < bytes) {
+                        if (SystemClock.elapsedRealtime() - t0 >= SpeedConfigProfile.THROUGHPUT_PROBE_MAX_MS) break
+                        val n = stream.read(buf)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    true
+                }
+            }.getOrDefault(false)
+            if (ok && read > 0L) {
+                val elapsed = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+                return@withContext read * 8_000L / elapsed
+            }
+        }
+        0L
+    }
+
+    /** Uploads [bytes] through the ACTIVE tunnel and returns observed bits/second (0 = failed). */
+    private suspend fun probeUploadThroughputBps(bytes: Int): Long = withContext(Dispatchers.IO) {
+        val payload = ByteArray(bytes) { 0x5A }
+        val t0 = SystemClock.elapsedRealtime()
+        val ok = runCatching {
+            val req = Request.Builder()
+                .url("https://speed.cloudflare.com/__up")
+                .post(payload.toRequestBody("application/octet-stream".toMediaType()))
+                .build()
+            throughputClient.newCall(req).execute().use { resp -> resp.code in 200..299 }
+        }.getOrDefault(false)
+        if (!ok) return@withContext 0L
+        val elapsed = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+        bytes * 8_000L / elapsed
+    }
+
+    /**
+     * Throughput-driven relay re-optimization (Vc96): trials the top latency candidates with
+     * REAL byte probes and keeps whichever relay actually delivers the most speed. The old
+     * RTT-only logic happily kept a congested free node that pinged in 80ms while downloading
+     * at a crawl — this measures what the user actually feels. Respects pinned (non-AUTO)
+     * server choices and enforces [minCooldownMs] between runs.
+     */
+    private suspend fun optimizeSpeedRelay(
+        vpnService: VpnService,
+        reason: String,
+        minCooldownMs: Long,
+        baselineDownBps: Long = -1L,
+    ) {
+        if (preferredServerTag != LanternServers.AUTO_TAG) return
+        if (!userWantsConnected || activeVpnService !== vpnService) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastSpeedOptAtMs < minCooldownMs) return
+        lastSpeedOptAtMs = now
+
+        val currentTag = runCatching { Mobile.getSelectedServer() }.getOrNull().orEmpty().trim()
+        if (currentTag.isBlank() || currentTag == LanternServers.AUTO_TAG) return
+
+        val baseDown = if (baselineDownBps >= 0L) {
+            baselineDownBps
+        } else {
+            probeDownloadThroughputBps(SpeedConfigProfile.THROUGHPUT_TRIAL_BYTES)
+        }
+        if (baseDown >= SpeedConfigProfile.MIN_GOOD_DOWN_BPS) {
+            AppLog.info(LogCategory.SPEED, "Relay already fast (${baseDown / 1000}kbps) — skip optimize ($reason)")
+            return
+        }
+
+        val candidates = refreshServerConfigs(fetchRemote = false)
+            .filter {
+                it.delayMs in 1..1_500 && it.consecutiveFailures == 0 &&
+                    it.tag != currentTag && it.tag != LanternServers.AUTO_TAG
+            }
+            .sortedBy { it.delayMs }
+            .take(SpeedConfigProfile.SPEED_TRIAL_CANDIDATES)
+        if (candidates.isEmpty()) {
+            AppLog.warn(LogCategory.SPEED, "No speed candidates to trial ($reason)")
+            return
+        }
+
+        AppLog.info(
+            LogCategory.SPEED,
+            "Speed optimizing ($reason): base=${baseDown / 1000}kbps, trialing ${candidates.size} relay(s)…",
+        )
+        var bestTag = currentTag
+        var bestBps = baseDown
+        for (c in candidates) {
+            if (!userWantsConnected || activeVpnService !== vpnService) return
+            if (!runCatching { Mobile.connectToServer(c.tag) }.isSuccess) continue
+            delay(450L)
+            if (!userWantsConnected || activeVpnService !== vpnService) return
+            val bps = probeDownloadThroughputBps(SpeedConfigProfile.THROUGHPUT_TRIAL_BYTES)
+            AppLog.info(
+                LogCategory.SPEED,
+                "  trial ${c.city.ifBlank { c.country.ifBlank { c.tag } }} -> ${bps / 1000}kbps",
+            )
+            if (bps > bestBps) {
+                bestBps = bps
+                bestTag = c.tag
+            }
+            if (bestBps >= SpeedConfigProfile.SPEED_TRIAL_EXCELLENT_BPS) break
+        }
+
+        // Land on the winner (≥30% gain required) — otherwise revert to the original relay.
+        val target = if (bestBps >= baseDown * 13 / 10) bestTag else currentTag
+        val live = runCatching { Mobile.getSelectedServer() }.getOrNull().orEmpty().trim()
+        if (target != live) {
+            runCatching { Mobile.connectToServer(target) }
+            delay(350L)
+            runCatching { DefaultNetworkMonitor.forceRepublishCurrentInterface() }
+            val loc = runCatching { Mobile.getAutoLocation() }.getOrNull()
+                ?.let { LanternServers.formatLocationText(it) }
+                .orEmpty()
+            if (loc.isNotBlank()) {
+                cachedLocation = loc
+                VpnStateBus.updateLocation(loc)
+            }
+        }
+        val finalBps = if (target == bestTag && bestTag != currentTag) bestBps else baseDown
+        AppLog.info(
+            LogCategory.SPEED,
+            "Speed optimize done ($reason): ${if (target != currentTag) "switched relay" else "kept current"} " +
+                "down≈${finalBps / 1000}kbps (base ${baseDown / 1000}kbps)",
+        )
+    }
+
+    /**
      * Stabilizes Connect #1 automatically so the user never has to disconnect & reconnect
      * just to get fast, low-delay voice/video performance:
      *  - Probes real HTTPS 204 RTT through the brand-new tunnel.
@@ -920,6 +1085,33 @@ private class RealLanternBridge : LanternBridge {
         if (!runCatching { Mobile.isVPNConnected() }.getOrDefault(false)) return
 
         val initialRtt = probeStartupRttMs()
+
+        // THROUGHPUT check first (Vc96): a fast ping on a congested relay still downloads at
+        // a crawl. Probe REAL bytes once per connect (reconnect-flap gated) and re-optimize
+        // when either direction is below the good threshold. Failed probes (0) gracefully
+        // fall through to the original RTT-only logic below.
+        val probeNow = SystemClock.elapsedRealtime()
+        if (probeNow - lastSpeedProbeAtMs >= SpeedConfigProfile.SPEED_PROBE_MIN_INTERVAL_MS) {
+            lastSpeedProbeAtMs = probeNow
+            val downBps = probeDownloadThroughputBps(SpeedConfigProfile.THROUGHPUT_PROBE_BYTES)
+            val upBps = probeUploadThroughputBps(SpeedConfigProfile.UPLOAD_PROBE_BYTES)
+            AppLog.info(
+                LogCategory.SPEED,
+                "Connect #1 throughput: down=${downBps / 1000}kbps up=${upBps / 1000}kbps rtt=${initialRtt}ms",
+            )
+            val downSlow = downBps in 1L until SpeedConfigProfile.MIN_GOOD_DOWN_BPS
+            val upSlow = upBps in 1L until SpeedConfigProfile.MIN_GOOD_UP_BPS
+            if (downSlow || upSlow) {
+                optimizeSpeedRelay(
+                    vpnService = vpnService,
+                    reason = "connect-throughput",
+                    minCooldownMs = SpeedConfigProfile.SPEED_OPT_MIN_COOLDOWN_MS,
+                    baselineDownBps = downBps,
+                )
+                return
+            }
+        }
+
         if (initialRtt in 1..SpeedConfigProfile.FAST_STARTUP_RTT_THRESHOLD_MS) {
             AppLog.info(LogCategory.SPEED, "Connect #1 fast & healthy (${initialRtt}ms)")
             return
@@ -1115,6 +1307,17 @@ private class RealLanternBridge : LanternBridge {
             },
             onLinkStateChanged = { online ->
                 onStatus(if (online) "Connected" else "Waiting for network…")
+            },
+            onSlowThroughput = {
+                // Guardian observed sustained real-but-slow traffic (zero extra probe bytes)
+                // — re-run the throughput trial to land on a genuinely faster relay.
+                bgScope.launch {
+                    optimizeSpeedRelay(
+                        vpnService = vpnService,
+                        reason = "guardian-slow",
+                        minCooldownMs = SpeedConfigProfile.SPEED_OPT_GUARDIAN_COOLDOWN_MS,
+                    )
+                }
             },
         )
         watchdog = wd
