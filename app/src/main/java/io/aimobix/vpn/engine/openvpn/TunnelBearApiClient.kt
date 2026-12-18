@@ -122,7 +122,8 @@ object TunnelBearApiClient {
         }
         if (lower.contains("one-time") || lower.contains("one time") ||
             lower.contains("2fa") || lower.contains("two-factor") ||
-            lower.contains("two factor") || lower.contains("verification code")
+            lower.contains("two factor") || lower.contains("twofactor") ||
+            lower.contains("verification code")
         ) {
             return CredentialResult.TWO_FACTOR
         }
