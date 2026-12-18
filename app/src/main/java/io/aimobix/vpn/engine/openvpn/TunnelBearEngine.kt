@@ -297,7 +297,7 @@ class TunnelBearEngine : VpnMethodEngine {
     ): List<ServerConfigItem> = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val gate = kotlinx.coroutines.sync.Semaphore(24)
         items.map { item ->
-            kotlinx.coroutines.async {
+            async {
                 gate.acquire()
                 try {
                     probeItem(item, contentByTag[item.tag].orEmpty())
