@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -213,6 +214,37 @@ fun HomeScreen(
             )
 
             Spacer(modifier = Modifier.height(10.dp))
+
+            if (vpnState.phase == ConnectionPhase.CONNECTING && vpnState.statusDetail.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    CircularProgressIndicator(
+                        color = AimobixColors.AmberGold,
+                        strokeWidth = 1.8.dp,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    AnimatedContent(
+                        targetState = vpnState.statusDetail,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                        label = "connectProgressDetail",
+                    ) { detail ->
+                        Text(
+                            text = detail,
+                            fontSize = 10.5.sp,
+                            color = AimobixColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
 
             // Dual-stack public IP readout: 🇩🇪 195.242.214.115  IPv4 • Proton
             //                               🇮🇷 2a02:4540:…       IPv6 • Proton

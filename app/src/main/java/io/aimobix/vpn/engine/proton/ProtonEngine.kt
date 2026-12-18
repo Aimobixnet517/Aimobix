@@ -79,6 +79,12 @@ class ProtonEngine : VpnMethodEngine {
     private var activeServer: ProtonServer? = null
 
     @Volatile
+    private var activeServerTag: String = ""
+
+    @Volatile
+    private var connectingServerTag: String = ""
+
+    @Volatile
     private var receiverRegistered: Boolean = false
 
     @Volatile
@@ -103,9 +109,15 @@ class ProtonEngine : VpnMethodEngine {
                     if (workingPort > 0) {
                         ProtonStore.setLastWorkingWgPort(workingPort)
                     }
-                    val workingTag = intent.getStringExtra(ProtonTunnelService.EXTRA_WORKING_TAG).orEmpty()
+                    val workingTag = intent.getStringExtra(ProtonTunnelService.EXTRA_WORKING_TAG)
+                        .orEmpty()
+                        .ifBlank { connectingServerTag }
                     if (workingTag.isNotBlank()) {
+                        activeServerTag = workingTag
+                        connectingServerTag = ""
+                        activeServer = ProtonStore.getServers().firstOrNull { it.tag == workingTag } ?: activeServer
                         ProtonStore.setLastWorkingWgTag(workingTag)
+                        VpnStateBus.updateActiveConfigTag(workingTag)
                     }
                     if (location.isNotBlank()) {
                         activeLocation = location
@@ -116,6 +128,10 @@ class ProtonEngine : VpnMethodEngine {
                     AppLog.info(LogCategory.PROTON, "Proton tunnel VERIFIED UP ($detail)")
                 }
                 ProtonTunnelService.STATE_ERROR -> {
+                    activeServerTag = ""
+                    connectingServerTag = ""
+                    activeServer = null
+                    VpnStateBus.updateActiveConfigTag("")
                     val msg = error.ifBlank { "Proton WireGuard error" }
                     AppLog.error(LogCategory.PROTON, "Proton tunnel error: $msg")
                     val pending = pendingConnect
@@ -143,6 +159,10 @@ class ProtonEngine : VpnMethodEngine {
                     val wasUp = tunnelUp
                     tunnelUp = false
                     activeLocation = ""
+                    activeServerTag = ""
+                    connectingServerTag = ""
+                    activeServer = null
+                    VpnStateBus.updateActiveConfigTag("")
                     val pending = pendingConnect
                     if (pending != null && !pending.isCompleted) {
                         pending.complete(Result.failure(IllegalStateException("Proton tunnel stopped")))
@@ -252,6 +272,10 @@ class ProtonEngine : VpnMethodEngine {
 
             val deferred = CompletableDeferred<Result<String>>()
             pendingConnect = deferred
+            connectingServerTag = target.tag
+            activeServerTag = ""
+            activeServer = null
+            VpnStateBus.updateActiveConfigTag("")
 
             ConnectTrace.record(
                 "Proton :proton verify start -> ${candidates.size} candidates (primary=${target.name} mtu=$mtu cert=${session.certRegistered})"
@@ -277,7 +301,10 @@ class ProtonEngine : VpnMethodEngine {
                     throw outcome.exceptionOrNull() ?: IllegalStateException("Proton connection failed")
                 }
                 else -> {
-                    activeServer = target
+                    activeServerTag = activeServerTag.ifBlank { target.tag }
+                    activeServer = servers.firstOrNull { it.tag == activeServerTag } ?: target
+                    VpnStateBus.updateActiveConfigTag(activeServerTag)
+                    connectingServerTag = ""
                     tunnelUp = true
                     if (activeLocation.isBlank()) activeLocation = initialLoc
                     VpnStateBus.updateLocation(activeLocation)
@@ -307,6 +334,7 @@ class ProtonEngine : VpnMethodEngine {
                     port = primary.ports.firstOrNull() ?: 51820,
                     wgConf = conf,
                     useRelay = false,
+                    tag = primary.tag,
                 )
             )
         }
@@ -393,7 +421,10 @@ class ProtonEngine : VpnMethodEngine {
             val wasUp = tunnelUp
             tunnelUp = false
             activeLocation = ""
+            activeServerTag = ""
+            connectingServerTag = ""
             activeServer = null
+            VpnStateBus.updateActiveConfigTag("")
             appContext?.let { ctx ->
                 ProtonTunnelService.stop(ctx)
                 if (wasUp) delay(150L)
@@ -460,21 +491,30 @@ class ProtonEngine : VpnMethodEngine {
             VpnStateBus.setTestingConfigs(true, ID)
             try {
                 val list = ProtonStore.getServers()
-                val filterKey = protocolFilter.lowercase().trim().ifBlank { "all" }
+                val filterKey = protocolFilter.trim().lowercase(java.util.Locale.ROOT).ifBlank { "all" }
                 val targetCount = if (filterKey == "all") list.size else list.count { it.protocol.key == filterKey }
                 AppLog.info(LogCategory.PROTON, "Testing $targetCount Proton configs [$filterKey] (multi-layer TLS+frag RTT)…")
+                fun visibleItems(servers: List<ProtonServer>, selectedTag: String): List<ServerConfigItem> {
+                    val ps = liveProtonSettings()
+                    val anyV6 = servers.any { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
+                    return servers.filter { server ->
+                        server.isCustomImported || (
+                            (!ps.freeOnly || server.tier == 0) &&
+                                (!ps.hideHighLoad || server.loadPercent <= 80) &&
+                                (!ps.ipv6Only || !anyV6 || server.entryIpv6.isNotBlank())
+                            )
+                    }.map { server ->
+                        server.toConfigItem(
+                            selectedTag = selectedTag,
+                            isTesting = matchesProtonProbeFilter(server, filterKey),
+                        )
+                    }
+                }
+                val initialSelected = ProtonStore.getSelectedTag()
+                VpnStateBus.updateServerConfigs(visibleItems(list, initialSelected), initialSelected, methodId = ID)
                 ProtonApiClient.probeServersLatency(list, filterKey, context = appContext) { updated ->
                     val selected = ProtonStore.getSelectedTag()
-                    val ps = liveProtonSettings()
-                    val anyV6 = updated.any { it.protocol == ProtonProtocol.WIREGUARD && it.entryIpv6.isNotBlank() }
-                    val items = updated.filter { s ->
-                        s.isCustomImported || (
-                            (!ps.freeOnly || s.tier == 0) &&
-                                (!ps.hideHighLoad || s.loadPercent <= 80) &&
-                                (!ps.ipv6Only || !anyV6 || s.entryIpv6.isNotBlank())
-                            )
-                    }.map { it.toConfigItem(selected, isTesting = true) }
-                    VpnStateBus.updateServerConfigs(items, selected, methodId = ID)
+                    VpnStateBus.updateServerConfigs(visibleItems(updated, selected), selected, methodId = ID)
                 }
             } finally {
                 VpnStateBus.setTestingConfigs(false, ID)
@@ -518,8 +558,10 @@ class ProtonEngine : VpnMethodEngine {
                 if (target != null) {
                     val mtu = computeMtu(ctx, currentPolicy.protonSettings)
                     val cands = buildCandidates(target, ProtonStore.getServers(), false, ProtonStore.getSession(), currentPolicy, mtu, ctx.packageName)
+                    connectingServerTag = target.tag
+                    activeServerTag = ""
+                    VpnStateBus.updateActiveConfigTag("")
                     ProtonTunnelService.startWithCandidates(ctx, cands, cands.first().location, "Switching to ${cands.first().label}…", reload = true)
-                    activeServer = target
                     activeLocation = cands.first().location
                     VpnStateBus.updateLocation(cands.first().location)
                 }

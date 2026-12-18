@@ -13,7 +13,8 @@ import java.util.zip.ZipInputStream
 /**
  * Network layer for the TunnelBear method:
  *  - [isSiteReachable]  pre-login reachability check (filtered-site reminder)
- *  - [verifyCredentials] credential validation against TunnelBear's web login API
+ *  - [verifyCredentials] optional credential validation against TunnelBear's web login API
+ *    (kept for account diagnostics; the connect path uses OpenVPN auth directly to avoid delay)
  *  - [downloadConfigs]   official OpenVPN config bundle fetch + parse
  *
  * All calls are suspend functions on IO; nothing here touches the TUN.

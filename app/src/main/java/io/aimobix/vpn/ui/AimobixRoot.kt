@@ -620,6 +620,10 @@ fun AimobixRoot(
                 testingTags = testingServerTags,
                 copy = copy,
                 isProtonMode = isProtonSelected,
+                activeConfigTag = if (
+                    isProtonSelected && vpnState.phase == ConnectionPhase.CONNECTED &&
+                        vpnState.activeMethodId == ProtonEngine.ID
+                ) vpnState.activeConfigTag else "",
                 onSelectConfig = { tag ->
                     AimobixVpnService.selectServer(context, settings.selectedMethodId, tag)
                     if (isConnected && settings.autoRefreshIp) {

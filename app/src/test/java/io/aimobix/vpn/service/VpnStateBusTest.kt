@@ -9,6 +9,18 @@ import org.junit.Test
 class VpnStateBusTest {
 
     @Test
+    fun `active config tag survives connect publication and clears on disconnect`() {
+        VpnStateBus.setConnecting("proton", "Starting…")
+        VpnStateBus.updateActiveConfigTag("proton_NL-FREE-129")
+        VpnStateBus.setConnected("proton", "Netherlands")
+
+        assertEquals("proton_NL-FREE-129", VpnStateBus.state.value.activeConfigTag)
+
+        VpnStateBus.setDisconnected()
+        assertEquals("", VpnStateBus.state.value.activeConfigTag)
+    }
+
+    @Test
     fun `config selection and test state stay within their engine`() {
         val methodA = "unit-engine-a-${System.nanoTime()}"
         val methodB = "unit-engine-b-${System.nanoTime()}"

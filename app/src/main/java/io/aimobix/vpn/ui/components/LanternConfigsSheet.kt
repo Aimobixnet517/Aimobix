@@ -2,6 +2,7 @@ package io.aimobix.vpn.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -80,6 +81,7 @@ import io.aimobix.vpn.model.ServerLocationGroup
 import io.aimobix.vpn.model.ServerProbeStatus
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -98,6 +100,7 @@ fun LanternConfigsSheet(
     testingTags: Set<String> = emptySet(),
     copy: AimobixCopy,
     isProtonMode: Boolean = false,
+    activeConfigTag: String = "",
     onSelectConfig: (String) -> Unit,
     onManualUpdate: (String) -> Unit,
     onTestAll: ((String) -> Unit)? = null,
@@ -111,6 +114,7 @@ fun LanternConfigsSheet(
     val dragOffsetY = remember { Animatable(0f) }
     val dismissThresholdPx = with(density) { 100.dp.toPx() }
     val expandedLocations = remember { mutableStateMapOf<String, Boolean>() }
+    val animatedConfigRows = remember { mutableStateMapOf<String, Boolean>() }
 
     var searchQuery by remember { mutableStateOf("") }
     // Default Proton tab strictly to WireGuard (in-app native engine) so tapping Test ONLY pings the active tab (never all 339!)
@@ -123,7 +127,10 @@ fun LanternConfigsSheet(
     }
 
     LaunchedEffect(visible) {
-        if (visible) dragOffsetY.snapTo(0f)
+        if (visible) {
+            dragOffsetY.snapTo(0f)
+            animatedConfigRows.clear()
+        }
     }
 
     // Lantern grouped view
@@ -148,12 +155,21 @@ fun LanternConfigsSheet(
                 item.country.lowercase().contains(q) ||
                 item.countryCode.lowercase().contains(q) ||
                 item.city.lowercase().contains(q) ||
+                item.serverName.lowercase().contains(q) ||
                 item.tag.lowercase().contains(q) ||
                 item.serverHost.lowercase().contains(q) ||
                 item.protocolBadge.lowercase().contains(q)
             protoOk && searchOk
         }
     }
+    val activeProtonConfig = remember(configs, activeConfigTag) {
+        if (activeConfigTag.isBlank()) null else configs.firstOrNull { it.tag == activeConfigTag }
+    }
+    val protonRowOrder = remember(protonFiltered) {
+        protonFiltered.mapIndexed { index, item -> item.tag to index }.toMap()
+    }
+    val isAutoProbeRunning = isTesting &&
+        (!isProtonMode || protoFilter == "all" || protoFilter == ProtonProtocol.WIREGUARD.key)
 
     val infinite = rememberInfiniteTransition(label = "configsTestAnim")
     val spin by infinite.animateFloat(
@@ -498,6 +514,45 @@ fun LanternConfigsSheet(
                         }
                     }
 
+                    if (activeConfigTag.isNotBlank()) {
+                        val activeName = activeProtonConfig?.serverName?.takeIf { it.isNotBlank() }
+                            ?: activeProtonConfig?.city?.takeIf { it.isNotBlank() }
+                            ?: activeConfigTag.removePrefix("proton_")
+                        val activeMeta = listOfNotNull(
+                            activeProtonConfig?.country?.takeIf { it.isNotBlank() },
+                            activeProtonConfig?.protocolBadge?.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AimobixColors.ConnectedGreen.copy(alpha = 0.12f))
+                                .border(0.8.dp, AimobixColors.ConnectedGreen.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${copy.active}: $activeName",
+                                    fontSize = 10.8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AimobixColors.ConnectedGreen,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (activeMeta.isNotBlank()) {
+                                    Text(
+                                        text = activeMeta,
+                                        fontSize = 9.4.sp,
+                                        color = AimobixColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(6.dp))
                     val tabFailedAll = !isTesting &&
                         protonFiltered.isNotEmpty() &&
@@ -531,10 +586,13 @@ fun LanternConfigsSheet(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 val isAutoSelected = selectedTag.isBlank() || selectedTag == LanternServers.AUTO_TAG
-                val fastestProton = remember(protonFiltered, isProtonMode) {
+                val fastestProton = remember(configs, isProtonMode) {
                     if (!isProtonMode) null
-                    else protonFiltered
-                        .filter { it.delayMs > 0 && it.status != ServerProbeStatus.FAILED }
+                    else configs
+                        .filter {
+                            it.protocolKind == ProtonProtocol.WIREGUARD.key &&
+                                it.delayMs > 0 && it.status != ServerProbeStatus.FAILED
+                        }
                         .minByOrNull { it.delayMs }
                 }
                 ServerConfigRow(
@@ -553,7 +611,7 @@ fun LanternConfigsSheet(
                     } else copy.configsAutoDesc,
                     protocolBadge = if (isProtonMode) "WireGuard" else "",
                     protocolKind = if (isProtonMode) ProtonProtocol.WIREGUARD.key else "",
-                    status = if (isTesting) ServerProbeStatus.TESTING else ServerProbeStatus.ONLINE_FAST,
+                    status = if (isAutoProbeRunning) ServerProbeStatus.TESTING else ServerProbeStatus.ONLINE_FAST,
                     delayMs = 0,
                     selected = isAutoSelected,
                     pulseAlpha = pulseAlpha,
@@ -587,7 +645,7 @@ fun LanternConfigsSheet(
                     } else {
                         // Classify & sort strictly: working pinged servers FIRST (lowest RTT -> highest),
                         // then untested, then failed — matching Auto Mode's exact connection order.
-                        val countryGroups = remember(protonFiltered) {
+                        val countryGroups = remember(protonFiltered, activeConfigTag) {
                             protonFiltered
                                 .groupBy { item ->
                                     item.country
@@ -619,7 +677,8 @@ fun LanternConfigsSheet(
                                         else -> 1
                                     }
                                     val cc = sortedNodes.firstOrNull { it.countryCode.isNotBlank() }?.countryCode.orEmpty()
-                                    val hasSelected = !isAutoSelected && sortedNodes.any { it.tag == selectedTag }
+                                    val hasSelected = (!isAutoSelected && sortedNodes.any { it.tag == selectedTag }) ||
+                                        sortedNodes.any { it.tag == activeConfigTag }
                                     Triple(bucket, bestPing, countryName) to (Triple(countryName, cc, sortedNodes) to hasSelected)
                                 }
                                 .sortedWith(
@@ -813,36 +872,44 @@ fun LanternConfigsSheet(
                                                     modifier = Modifier.padding(start = 6.dp),
                                                 )
                                                 protoNodes.forEach { node ->
-                                                    val rowTesting = isTesting || node.isTesting || node.tag in testingTags
-                                                    ServerConfigRow(
-                                                        flag = LanternServers.countryFlag(node.countryCode),
-                                                        title = countryName,
-                                                        subtitle = "",
-                                                        protocolBadge = node.protocolBadge,
-                                                        protocolKind = node.protocolKind,
-                                                        status = if (rowTesting) ServerProbeStatus.TESTING else node.status,
-                                                        delayMs = node.delayMs,
-                                                        selected = !isAutoSelected && node.tag == selectedTag,
-                                                        pulseAlpha = pulseAlpha,
-                                                        copy = copy,
-                                                        isAutoRow = false,
-                                                        isProtonRow = true,
-                                                        nodeCount = 0,
-                                                        expanded = false,
-                                                        onToggleExpand = null,
-                                                        onTestSingle = if (onTestSingle != null) ({ onTestSingle(node.tag) }) else null,
-                                                        isSingleTesting = rowTesting,
-                                                        onExportOvpn = null,
-                                                        onLongClick = if (onExportOvpn != null) ({
-                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            onExportOvpn(node.tag)
-                                                        }) else null,
-                                                        onClick = {
-                                                            // Always select on tap (including OpenVPN UDP & TCP)!
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            onSelectConfig(node.tag)
-                                                        },
-                                                    )
+                                                    val rowTesting = node.isTesting || node.tag in testingTags
+                                                    val serverLabel = node.serverName.ifBlank { node.city.ifBlank { node.tag } }
+                                                    ConfigRowEntrance(
+                                                        tag = node.tag,
+                                                        order = protonRowOrder[node.tag] ?: 0,
+                                                        appearedRows = animatedConfigRows,
+                                                    ) {
+                                                        ServerConfigRow(
+                                                            flag = LanternServers.countryFlag(node.countryCode),
+                                                            title = countryName,
+                                                            subtitle = serverLabel,
+                                                            protocolBadge = node.protocolBadge,
+                                                            protocolKind = node.protocolKind,
+                                                            status = if (rowTesting) ServerProbeStatus.TESTING else node.status,
+                                                            delayMs = node.delayMs,
+                                                            selected = !isAutoSelected && node.tag == selectedTag,
+                                                            active = node.tag == activeConfigTag,
+                                                            pulseAlpha = pulseAlpha,
+                                                            copy = copy,
+                                                            isAutoRow = false,
+                                                            isProtonRow = true,
+                                                            nodeCount = 0,
+                                                            expanded = false,
+                                                            onToggleExpand = null,
+                                                            onTestSingle = if (onTestSingle != null) ({ onTestSingle(node.tag) }) else null,
+                                                            isSingleTesting = rowTesting,
+                                                            onExportOvpn = null,
+                                                            onLongClick = if (onExportOvpn != null) ({
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                onExportOvpn(node.tag)
+                                                            }) else null,
+                                                            onClick = {
+                                                                // Always select on tap (including OpenVPN UDP & TCP)!
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                onSelectConfig(node.tag)
+                                                            },
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1050,6 +1117,32 @@ private fun LocationGroupItem(
     }
 }
 
+@Composable
+private fun ConfigRowEntrance(
+    tag: String,
+    order: Int,
+    appearedRows: MutableMap<String, Boolean>,
+    content: @Composable () -> Unit,
+) {
+    val isVisible = appearedRows[tag] == true
+    LaunchedEffect(tag, isVisible) {
+        if (!isVisible) {
+            delay(order.coerceIn(0, 12) * 18L)
+            appearedRows[tag] = true
+        }
+    }
+    AnimatedVisibility(
+        visible = isVisible,
+        enter = fadeIn(tween(220)) + slideInVertically(
+            animationSpec = tween(260, easing = FastOutSlowInEasing),
+            initialOffsetY = { fullHeight -> fullHeight / 6 },
+        ),
+        label = "configRowEntrance",
+    ) {
+        content()
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ServerConfigRow(
@@ -1061,6 +1154,7 @@ private fun ServerConfigRow(
     status: ServerProbeStatus,
     delayMs: Int,
     selected: Boolean,
+    active: Boolean = false,
     pulseAlpha: Float,
     copy: AimobixCopy,
     isAutoRow: Boolean,
@@ -1075,7 +1169,7 @@ private fun ServerConfigRow(
     onClick: () -> Unit,
 ) {
     val accent = when {
-        selected -> AimobixColors.ConnectedGreen
+        selected || active -> AimobixColors.ConnectedGreen
         status == ServerProbeStatus.ONLINE_FAST -> AimobixColors.ConnectedGreen
         status == ServerProbeStatus.ONLINE_SLOW -> AimobixColors.AmberGold
         status == ServerProbeStatus.TESTING -> AimobixColors.AmberMid
@@ -1101,16 +1195,17 @@ private fun ServerConfigRow(
 
     Column(
         modifier = Modifier
+            .animateContentSize(tween(180, easing = FastOutSlowInEasing))
             .fillMaxWidth()
             .glassSurface(
                 shape = RoundedCornerShape(16.dp),
-                topAlpha = if (selected) 0.16f else 0.08f,
-                bottomAlpha = if (selected) 0.06f else 0.02f,
-                borderTopAlpha = if (selected) 0.48f else 0.20f,
+                topAlpha = if (selected || active) 0.16f else 0.08f,
+                bottomAlpha = if (selected || active) 0.06f else 0.02f,
+                borderTopAlpha = if (selected || active) 0.48f else 0.20f,
                 borderBottomAlpha = 0.08f,
-                accentTint = if (selected) AimobixColors.ConnectedGreen else Color(0xFF8AB4FF),
-                borderWidth = if (selected) 1.2.dp else 0.85.dp,
-                tintColor = if (selected) Color(0xFF0A241A) else Color(0xFF141826),
+                accentTint = if (selected || active) AimobixColors.ConnectedGreen else Color(0xFF8AB4FF),
+                borderWidth = if (selected || active) 1.2.dp else 0.85.dp,
+                tintColor = if (selected || active) Color(0xFF0A241A) else Color(0xFF141826),
                 tintAlpha = 0.90f,
             )
             .combinedClickable(
@@ -1165,6 +1260,20 @@ private fun ServerConfigRow(
                                     .clip(RoundedCornerShape(percent = 50))
                                     .background(protoColor.copy(alpha = 0.16f))
                                     .border(0.6.dp, protoColor.copy(alpha = 0.44f), RoundedCornerShape(percent = 50))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (active) {
+                            Text(
+                                text = copy.active,
+                                fontSize = 8.2.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AimobixColors.ConnectedGreen,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .background(AimobixColors.ConnectedGreen.copy(alpha = 0.16f))
+                                    .border(0.6.dp, AimobixColors.ConnectedGreen.copy(alpha = 0.42f), RoundedCornerShape(percent = 50))
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }

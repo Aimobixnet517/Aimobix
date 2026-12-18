@@ -122,10 +122,22 @@ data class ProtonServer(
             protocolBadge = if (protocol == ProtonProtocol.WIREGUARD && entryIpv6.isNotBlank()) "${protocol.badge} • IPv6" else protocol.badge,
             protocolKind = protocol.key,
             logicalId = logicalId,
+            serverName = name,
             isConnectableInApp = protocol.isConnectableInApp,
             canExportOvpn = true,
         )
 }
+
+/** Strict protocol filter shared by the live probe path, progress UI, and unit tests. */
+internal fun matchesProtonProbeFilter(server: ProtonServer, protocolFilter: String): Boolean {
+    val filterKey = protocolFilter.trim().lowercase(Locale.ROOT)
+    return filterKey.isBlank() || filterKey == "all" || server.protocol.key == filterKey
+}
+
+internal fun selectProtonProbeTargets(
+    allServers: List<ProtonServer>,
+    protocolFilter: String,
+): List<ProtonServer> = allServers.filter { matchesProtonProbeFilter(it, protocolFilter) }
 
 data class ProtonAccountSummary(
     val id: String,

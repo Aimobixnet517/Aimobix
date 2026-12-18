@@ -1,6 +1,8 @@
 package io.aimobix.vpn.engine.openvpn
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import io.aimobix.vpn.engine.core.DnsConfigHelper
 import io.aimobix.vpn.engine.core.MethodCapabilities
@@ -102,23 +104,12 @@ class TunnelBearEngine : VpnMethodEngine {
         val (email, password) = store.credentials()
             ?: throw IllegalStateException("TunnelBear account is not saved. Enter your email and password first.")
 
-        // Saving an account is deliberately offline. Validate only at the user's
-        // connect request, then let OpenVPN's own auth remain authoritative if the
-        // web endpoint is unavailable or returns an inconclusive challenge response.
-        when (TunnelBearApiClient.verifyCredentials(email, password)) {
-            TunnelBearApiClient.CredentialResult.VALID -> {
-                VpnStateBus.updateDetail("TunnelBear credentials verified; starting OpenVPN…")
-                AppLog.info(LogCategory.VPN, "TunnelBear credential pre-check accepted; starting OpenVPN")
-            }
-            TunnelBearApiClient.CredentialResult.INVALID ->
-                throw IllegalStateException("TunnelBear rejected the saved email/password. Check the credentials and try again.")
-            TunnelBearApiClient.CredentialResult.TWO_FACTOR ->
-                throw IllegalStateException("TunnelBear requires a verification code. Sign in through the account page, then retry.")
-            TunnelBearApiClient.CredentialResult.UNKNOWN -> {
-                VpnStateBus.updateDetail("TunnelBear pre-check inconclusive; checking credentials with the VPN server…")
-                AppLog.warn(LogCategory.VPN, "TunnelBear credential pre-check was inconclusive; continuing with native VPN authentication")
-            }
-        }
+        // Do not block every Connect tap on TunnelBear's web-login pre-check: it can
+        // spend 8–15 seconds on a Cloudflare challenge and an UNKNOWN response does
+        // not validate OpenVPN credentials. Start the real tunnel immediately; the
+        // OpenVPN core reports AUTH_FAILED explicitly if the account is rejected.
+        VpnStateBus.updateDetail("Starting TunnelBear tunnel…")
+        AppLog.info(LogCategory.VPN, "TunnelBear starting OpenVPN directly (web credential pre-check skipped)")
 
         val profiles = store.profiles()
         if (profiles.isEmpty()) throw IllegalStateException("TunnelBear configs are not downloaded yet.")
@@ -445,7 +436,29 @@ private class TunnelBearTunnelCallback(
     }
 
     override fun tunSetMtu(mtu: Int): Boolean {
-        if (mtu in 576..9000) state.mtu = mtu
+        if (mtu in 576..9000) {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            val network = cm?.activeNetwork
+            val caps = network?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+            val link = network?.let { runCatching { cm.getLinkProperties(it) }.getOrNull() }
+            val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true
+            val linkMtu = link?.mtu?.takeIf { it in SpeedConfigProfile.MIN_VALID_MTU..9000 } ?: 1500
+            val hasIpv6 = link?.linkAddresses?.any {
+                it.address is java.net.Inet6Address && !it.address.isLinkLocalAddress
+            } ?: false
+            val networkSafeMtu = SpeedConfigProfile.resolveAutoMtu(
+                requestedMtu = mtu,
+                physicalLinkMtu = linkMtu,
+                isCellular = isCellular,
+                hasIpv6 = hasIpv6,
+            )
+            state.mtu = minOf(mtu, networkSafeMtu).coerceIn(576, 9000)
+            AppLog.info(
+                LogCategory.MTU,
+                "OpenVPN TUN MTU requested=$mtu effective=${state.mtu} cellular=$isCellular ipv6=$hasIpv6 link=$linkMtu",
+            )
+        }
         return true
     }
 
@@ -510,10 +523,21 @@ private class TunnelBearTunnelCallback(
     override fun socketProtect(fd: Int): Boolean = runCatching { vpnService.protect(fd) }.getOrDefault(false)
 
     override fun onEvent(name: String, error: Boolean, fatal: Boolean, info: String) {
+        val event = name.uppercase(java.util.Locale.ROOT)
+        val authRejected = event.contains("AUTH_FAILED") ||
+            info.contains("AUTH_FAILED", ignoreCase = true) ||
+            info.contains("authentication failed", ignoreCase = true)
         when {
-            name.equals("CONNECTED", ignoreCase = true) && !error -> {
+            event == "CONNECTED" && !error -> {
                 AppLog.info(LogCategory.VPN, "OpenVPN event CONNECTED ($profileCountry)")
+                VpnStateBus.updateDetail("TunnelBear connected; securing the tunnel…")
                 onConnected()
+            }
+            authRejected -> {
+                val message = "TunnelBear rejected the saved credentials. Check the account email and password."
+                AppLog.warn(LogCategory.VPN, "OpenVPN authentication rejected by TunnelBear")
+                VpnStateBus.updateDetail(message)
+                onCoreError(message)
             }
             fatal -> {
                 val message = "OpenVPN: $name${if (info.isNotBlank()) " — $info" else ""}"
@@ -523,7 +547,17 @@ private class TunnelBearTunnelCallback(
             error -> {
                 AppLog.warn(LogCategory.VPN, "OpenVPN error event: $name $info")
             }
-            else -> AppLog.info(LogCategory.VPN, "OpenVPN event: $name $info")
+            else -> {
+                val progress = when (event) {
+                    "RESOLVE" -> "Resolving TunnelBear server…"
+                    "WAIT", "CONNECTING", "RECONNECTING" -> "Connecting to TunnelBear server…"
+                    "AUTH", "AUTH_PENDING" -> "Authenticating with TunnelBear…"
+                    "GET_CONFIG", "ASSIGN_IP", "ADD_ROUTES" -> "Preparing TunnelBear tunnel…"
+                    else -> ""
+                }
+                if (progress.isNotBlank()) VpnStateBus.updateDetail(progress)
+                AppLog.info(LogCategory.VPN, "OpenVPN event: $name $info")
+            }
         }
     }
 

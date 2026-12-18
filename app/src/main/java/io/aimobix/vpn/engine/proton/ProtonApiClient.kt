@@ -750,12 +750,8 @@ object ProtonApiClient {
         onBatchUpdated: (List<ProtonServer>) -> Unit,
     ): List<ProtonServer> = withContext(Dispatchers.IO) {
         if (allServers.isEmpty()) return@withContext emptyList()
-        val filterKey = protocolFilter.lowercase().trim()
-        val targets = if (filterKey.isBlank() || filterKey == "all") {
-            allServers
-        } else {
-            allServers.filter { it.protocol.key == filterKey }
-        }
+        val filterKey = protocolFilter.trim().lowercase(java.util.Locale.ROOT)
+        val targets = selectProtonProbeTargets(allServers, filterKey)
         if (targets.isEmpty()) return@withContext allServers
 
         val physicalNet: Network? = context?.let { runCatching { ProtonStealthRelay.findPhysicalNetwork(it) }.getOrNull() }

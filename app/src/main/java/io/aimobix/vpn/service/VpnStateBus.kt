@@ -65,6 +65,7 @@ object VpnStateBus {
             it.copy(
                 phase = ConnectionPhase.CONNECTING,
                 activeMethodId = methodId,
+                activeConfigTag = "",
                 statusDetail = detail.ifBlank { it.statusDetail },
                 errorMessage = null,
             )
@@ -100,6 +101,7 @@ object VpnStateBus {
                 phase = ConnectionPhase.DISCONNECTED,
                 connectedAtEpochMs = null,
                 serverLocation = "",
+                activeConfigTag = "",
                 statusDetail = "",
                 errorMessage = null,
                 lastPingMs = 0L,
@@ -113,6 +115,7 @@ object VpnStateBus {
             it.copy(
                 phase = ConnectionPhase.ERROR,
                 connectedAtEpochMs = null,
+                activeConfigTag = "",
                 statusDetail = "",
                 errorMessage = message,
                 lastPingMs = 0L,
@@ -126,6 +129,11 @@ object VpnStateBus {
 
     fun updateLocation(location: String) {
         _state.update { it.copy(serverLocation = location) }
+    }
+
+    /** Publishes the exact Proton config that actually completed tunnel verification. */
+    fun updateActiveConfigTag(tag: String) {
+        _state.update { it.copy(activeConfigTag = tag) }
     }
 
     fun updateAutoMtu(mtu: Int) {
