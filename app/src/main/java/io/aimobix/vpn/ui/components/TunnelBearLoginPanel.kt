@@ -1,7 +1,5 @@
 package io.aimobix.vpn.ui.components
 
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,7 +50,7 @@ private enum class TbStatus { IDLE, CHECKING, SAVED, ERROR }
  * save), and config download status.
  *
  * Flow rules implemented here:
- *  - browser button → 100 GB reminder dialog → open tunnelbear.com
+ *  - browser button → 100 GB reminder dialog → in-app WebView (never leaves the app)
  *  - save button → site reachability first; filtered → VPN-methods picker or
  *    cancel; reachable → verify credentials against TunnelBear before saving
  */
@@ -75,6 +73,7 @@ fun TunnelBearLoginPanel(
     var showRemind by remember { mutableStateOf(false) }
     var showBlocked by remember { mutableStateOf(false) }
     var pendingBrowserOpen by remember { mutableStateOf(false) }
+    var showTbWebLogin by remember { mutableStateOf(false) }
 
     val hasAccount = store.hasCredentials()
 
@@ -345,13 +344,9 @@ fun TunnelBearLoginPanel(
                 showRemind = false
                 if (pendingBrowserOpen) {
                     pendingBrowserOpen = false
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(TunnelBearApiClient.SITE_URL)),
-                        )
-                    }.onFailure {
-                        toast(it.message ?: copy.tbVerifyUnknown)
-                    }
+                    // Open the web sign-in INSIDE the app (in-app WebView) —
+                    // never bounce the user out to the external browser.
+                    showTbWebLogin = true
                 }
             },
             dismissLabel = copy.cancel,
@@ -374,6 +369,16 @@ fun TunnelBearLoginPanel(
             },
             dismissLabel = copy.cancel,
             onDismiss = { showBlocked = false },
+        )
+    }
+
+    // ---- in-app web sign-in: the TunnelBear site opens INSIDE the app -----
+    if (showTbWebLogin) {
+        TunnelBearWebLoginDialog(
+            url = TunnelBearApiClient.SITE_URL,
+            copy = copy,
+            onContinue = { showTbWebLogin = false },
+            onClose = { showTbWebLogin = false },
         )
     }
 }

@@ -467,7 +467,7 @@ class ProtonEngine : VpnMethodEngine {
                                 (!ps.ipv6Only || !anyV6 || s.entryIpv6.isNotBlank())
                             )
                     }.map { it.toConfigItem(selected, isTesting = true) }
-                    VpnStateBus.updateServerConfigs(items, selected)
+                    VpnStateBus.updateServerConfigs(items, selected, methodId = ID)
                 }
             } finally {
                 VpnStateBus.setTestingConfigs(false)
@@ -583,7 +583,7 @@ class ProtonEngine : VpnMethodEngine {
         val items = filtered.map {
             it.toConfigItem(selected, isTesting || it.tag in singleBusy)
         }
-        VpnStateBus.updateServerConfigs(items, selected)
+        VpnStateBus.updateServerConfigs(items, selected, methodId = ID)
         return items
     }
 

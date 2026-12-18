@@ -125,10 +125,24 @@ fun HomeScreen(
         label = "bareIpColor",
     )
 
-    val bareIpText = when {
-        ipInfo.isRefreshing -> "…"
-        ipInfo.ip.isNotBlank() -> ipInfo.ip
-        else -> "—"
+    // Dual-stack rows: real IPv4 + real IPv6, each with country flag, protocol
+    // label and the active VPN method. Falls back to the primary address when
+    // a family lookup failed (offline / single-stack networks).
+    val methodName = if (language == AppLanguage.FA) activeMethod.nameFa else activeMethod.nameEn
+    val ipRows = remember(ipInfo) {
+        buildList {
+            if (ipInfo.ipV4.isNotBlank()) add(Triple(ipInfo.v4CountryCode, ipInfo.ipV4, "IPv4"))
+            if (ipInfo.ipV6.isNotBlank()) add(Triple(ipInfo.v6CountryCode, ipInfo.ipV6, "IPv6"))
+            if (isEmpty() && ipInfo.ip.isNotBlank()) {
+                add(
+                    Triple(
+                        ipInfo.countryCode,
+                        ipInfo.ip,
+                        if (ipInfo.ip.contains(':')) "IPv6" else "IPv4",
+                    ),
+                )
+            }
+        }
     }
 
     Box(
@@ -188,30 +202,68 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Bare public IP readout directly beneath the glass medallion
-            AnimatedContent(
-                targetState = bareIpText,
-                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
-                label = "bareIpAnim",
-            ) { displayIp ->
-                Text(
-                    text = displayIp,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 1.sp,
-                    color = ipColor,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+            // Dual-stack public IP readout: 🇩🇪 195.242.214.115  IPv4 • Proton
+            //                               🇮🇷 2a02:4540:…       IPv6 • Proton
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRefreshIp()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                if (ipInfo.isRefreshing && ipRows.isEmpty()) {
+                    Text(
+                        text = "…",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        color = ipColor,
+                        textAlign = TextAlign.Center,
+                    )
+                } else if (ipRows.isEmpty()) {
+                    Text(
+                        text = "—",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        color = ipColor,
+                        textAlign = TextAlign.Center,
+                    )
+                } else {
+                    ipRows.forEach { (cc, addr, proto) ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onRefreshIp()
+                            Text(
+                                text = io.aimobix.vpn.engine.core.SpeedConfigProfile.countryFlagEmoji(cc),
+                                fontSize = 14.sp,
+                            )
+                            Text(
+                                text = addr,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 0.5.sp,
+                                color = ipColor,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = "$proto • $methodName",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.TextSecondary.copy(alpha = 0.92f),
+                                textAlign = TextAlign.Center,
+                            )
                         }
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                )
+                    }
+                }
             }
 
             // Proton VPN (or any WebView-auth method) in-app Sign In / Up button

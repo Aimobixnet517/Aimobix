@@ -38,6 +38,7 @@ class AimobixApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        appContextRef = this
         val processName = currentProcessName(this)
         val inProtonProcess = processName.endsWith(":proton")
 
@@ -105,6 +106,18 @@ class AimobixApp : Application() {
     }
 
     companion object {
+        /**
+         * Process-wide application context. Engines that receive a refresh/test
+         * dispatch from the VPN service BEFORE any warmUp()/start() ran (e.g.
+         * opening the configs sheet right after app launch) use this as fallback
+         * so they can still load & publish their own server list.
+         */
+        @Volatile
+        private var appContextRef: Context? = null
+
+        val appContextOrNull: Context?
+            get() = appContextRef
+
         fun currentProcessName(context: Context): String {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 runCatching { Application.getProcessName() }.getOrNull()?.let {

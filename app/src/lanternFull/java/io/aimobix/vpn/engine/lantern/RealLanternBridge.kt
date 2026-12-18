@@ -838,7 +838,7 @@ private class RealLanternBridge : LanternBridge {
             selectedTag = activeSelected,
             isTesting = VpnStateBus.isTestingConfigs.value,
         )
-        VpnStateBus.updateServerConfigs(parsed, activeSelected)
+        VpnStateBus.updateServerConfigs(parsed, activeSelected, methodId = LanternEngine.ID)
         if (fetchRemote) {
             val locations = LanternServers.groupByLocation(parsed).size
             AppLog.info(LogCategory.SERVER, "Loaded $locations location(s), ${parsed.size} total server(s) from Lantern")
@@ -876,7 +876,7 @@ private class RealLanternBridge : LanternBridge {
                         delay(SERVER_TEST_POLL_INTERVAL_MS)
                         refreshServerConfigs(fetchRemote = false)
                     }
-                    val snap = VpnStateBus.serverConfigs.value
+                    val snap = VpnStateBus.configsSnapshot(LanternEngine.ID)
                     val online = snap.count { it.delayMs > 0 && it.consecutiveFailures == 0 }
                     val best = snap.filter { it.delayMs > 0 && it.consecutiveFailures == 0 }.minByOrNull { it.delayMs }
                     AppLog.info(

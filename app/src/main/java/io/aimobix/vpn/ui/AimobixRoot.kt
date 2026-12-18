@@ -127,7 +127,10 @@ fun AimobixRoot(
     val settings by preferencesStore.settings.collectAsState()
     val vpnState by VpnStateBus.state.collectAsState()
     val telemetry by LiveTelemetryTracker.snapshot.collectAsState()
-    val serverConfigs by VpnStateBus.serverConfigs.collectAsState()
+    // Read ONLY the selected method's snapshot — a background publish from any
+    // other method (Lantern warm-up, Proton push) can never leak into this sheet.
+    val configsByMethod by VpnStateBus.serverConfigsByMethod.collectAsState()
+    val serverConfigs = configsByMethod[settings.selectedMethodId] ?: emptyList()
     val isTestingConfigs by VpnStateBus.isTestingConfigs.collectAsState()
     val testingServerTags by VpnStateBus.testingServerTags.collectAsState()
     val selectedConfigTag by VpnStateBus.selectedConfigTag.collectAsState()
@@ -241,10 +244,14 @@ fun AimobixRoot(
             ipInfo = ipInfo.copy(isRefreshing = true, errorMessage = null)
             if (settleDelayMs > 0L) delay(settleDelayMs)
             val fresh = publicIpService.fetchCurrentIp()
-            ipInfo = if (fresh.ip.isNotBlank()) {
-                preferencesStore.saveLastIp(fresh.ip, fresh.countryCode, fresh.countryName, fresh.city)
-                AppLog.info(LogCategory.NET, "Public IP updated -> ${fresh.ip} (${fresh.countryCode})")
-                fresh
+            ipInfo = if (fresh.ip.isNotBlank() || fresh.ipV4.isNotBlank() || fresh.ipV6.isNotBlank()) {
+                val primary = fresh.ip.ifBlank { fresh.ipV4.ifBlank { fresh.ipV6 } }
+                preferencesStore.saveLastIp(primary, fresh.countryCode, fresh.countryName, fresh.city)
+                AppLog.info(
+                    LogCategory.NET,
+                    "Public IP updated -> $primary (${fresh.countryCode}) | v4=${fresh.ipV4} (${fresh.v4CountryCode}) v6=${fresh.ipV6} (${fresh.v6CountryCode})",
+                )
+                fresh.copy(ip = primary)
             } else {
                 ipInfo.copy(isRefreshing = false, errorMessage = fresh.errorMessage)
             }

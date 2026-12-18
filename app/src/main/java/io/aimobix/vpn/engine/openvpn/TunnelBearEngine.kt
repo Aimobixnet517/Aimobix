@@ -109,7 +109,7 @@ class TunnelBearEngine : VpnMethodEngine {
         val tag = if (storedTag.isNotBlank() && store.profileFor(storedTag) != null) {
             storedTag
         } else {
-            val fastestTag = VpnStateBus.serverConfigs.value
+            val fastestTag = VpnStateBus.configsSnapshot(ID)
                 .filter { it.delayMs > 0 && it.consecutiveFailures == 0 }
                 .minByOrNull { it.delayMs }
                 ?.tag
@@ -198,16 +198,20 @@ class TunnelBearEngine : VpnMethodEngine {
         fetchRemote: Boolean,
         protocolFilter: String,
     ): List<ServerConfigItem> {
-        val ctx = appContext
+        // warmUp()/start() may never have run for this method (service dispatches
+        // refresh straight to the engine) — fall back to the process-wide context
+        // so the sheet still gets THIS method's configs instead of stale data.
+        val ctx = appContext ?: io.aimobix.vpn.AimobixApp.appContextOrNull
         if (ctx == null) {
-            VpnStateBus.updateServerConfigs(emptyList())
+            VpnStateBus.updateServerConfigs(emptyList(), methodId = ID)
             return emptyList()
         }
+        appContext = ctx
         val store = TunnelBearStore(ctx)
         if (!store.hasCredentials()) {
             // UX contract: before the account is registered/saved inside the app,
             // the configs sheet must show NOTHING (never another method's list).
-            VpnStateBus.updateServerConfigs(emptyList())
+            VpnStateBus.updateServerConfigs(emptyList(), methodId = ID)
             return emptyList()
         }
         if (fetchRemote || !store.hasProfiles()) {
@@ -223,14 +227,16 @@ class TunnelBearEngine : VpnMethodEngine {
         val profiles = store.profiles()
         val items = profiles.map { profile -> toItem(profile, selected) }
         // Publish immediately (list is usable at once), then fill in REAL pings.
-        VpnStateBus.updateServerConfigs(items, selected.ifBlank { null })
+        VpnStateBus.updateServerConfigs(items, selected.ifBlank { null }, methodId = ID)
+        AppLog.info(LogCategory.SERVER, "TunnelBear configs published: ${items.size}")
         val probed = probeRealPings(items, profiles.associate { it.tag to it.content })
-        VpnStateBus.updateServerConfigs(probed, selected.ifBlank { null })
+        VpnStateBus.updateServerConfigs(probed, selected.ifBlank { null }, methodId = ID)
         return probed
     }
 
     override suspend fun testServerConfigs(protocolFilter: String) {
-        val ctx = appContext ?: return
+        val ctx = appContext ?: io.aimobix.vpn.AimobixApp.appContextOrNull ?: return
+        appContext = ctx
         val store = TunnelBearStore(ctx)
         if (!store.hasCredentials()) return
         val selected = store.selectedTag()
@@ -240,14 +246,15 @@ class TunnelBearEngine : VpnMethodEngine {
         VpnStateBus.setTestingConfigs(true)
         try {
             val probed = probeRealPings(items, profiles.associate { it.tag to it.content })
-            VpnStateBus.updateServerConfigs(probed, selected.ifBlank { null })
+            VpnStateBus.updateServerConfigs(probed, selected.ifBlank { null }, methodId = ID)
         } finally {
             VpnStateBus.setTestingConfigs(false)
         }
     }
 
     override suspend fun testSingleServerConfig(tag: String) {
-        val ctx = appContext ?: return
+        val ctx = appContext ?: io.aimobix.vpn.AimobixApp.appContextOrNull ?: return
+        appContext = ctx
         val store = TunnelBearStore(ctx)
         val profile = store.profileFor(tag) ?: return
         val selected = store.selectedTag()
@@ -256,7 +263,7 @@ class TunnelBearEngine : VpnMethodEngine {
         try {
             val probedOne = probeItem(items.firstOrNull { it.tag == tag } ?: return, profile.content)
             val merged = items.map { if (it.tag == tag) probedOne else it }
-            VpnStateBus.updateServerConfigs(merged, selected.ifBlank { null })
+            VpnStateBus.updateServerConfigs(merged, selected.ifBlank { null }, methodId = ID)
         } finally {
             VpnStateBus.setSingleServerTesting(tag, false)
         }
@@ -325,7 +332,8 @@ class TunnelBearEngine : VpnMethodEngine {
     }
 
     override suspend fun selectServerConfig(tag: String) {
-        val ctx = appContext ?: return
+        val ctx = appContext ?: io.aimobix.vpn.AimobixApp.appContextOrNull ?: return
+        appContext = ctx
         TunnelBearStore(ctx).selectTag(tag)
         VpnStateBus.setSelectedConfigTag(tag)
     }

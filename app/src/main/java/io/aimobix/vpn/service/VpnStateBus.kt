@@ -28,6 +28,10 @@ object VpnStateBus {
     private val _serverConfigs = MutableStateFlow<List<ServerConfigItem>>(emptyList())
     val serverConfigs: StateFlow<List<ServerConfigItem>> = _serverConfigs.asStateFlow()
 
+    /** Per-method snapshots — the UI reads ONLY the entry of the selected method. */
+    private val _configsByMethod = MutableStateFlow<Map<String, List<ServerConfigItem>>>(emptyMap())
+    val serverConfigsByMethod: StateFlow<Map<String, List<ServerConfigItem>>> = _configsByMethod.asStateFlow()
+
     private val _isTestingConfigs = MutableStateFlow(false)
     val isTestingConfigs: StateFlow<Boolean> = _isTestingConfigs.asStateFlow()
 
@@ -122,22 +126,45 @@ object VpnStateBus {
         _state.update { it.copy(lastPingMs = pingMs) }
     }
 
-    fun updateServerConfigs(configs: List<ServerConfigItem>, selectedTag: String? = null) {
+    /**
+     * Publishes a method's server list. [methodId] scopes the publish into
+     * [serverConfigsByMethod] so a background refresh from ANOTHER method
+     * (e.g. Lantern warming up at app start) can never leak its list into
+     * the sheet of the method the user is actually looking at.
+     */
+    fun updateServerConfigs(
+        configs: List<ServerConfigItem>,
+        selectedTag: String? = null,
+        methodId: String? = null,
+    ) {
         _serverConfigs.value = configs
+        if (!methodId.isNullOrBlank()) {
+            _configsByMethod.update { it + (methodId to configs) }
+        }
         if (!selectedTag.isNullOrBlank()) {
             _selectedConfigTag.value = selectedTag
         }
     }
 
+    /** Last published snapshot for one specific method (empty if never published). */
+    fun configsSnapshot(methodId: String): List<ServerConfigItem> =
+        _configsByMethod.value[methodId] ?: emptyList()
+
     fun setTestingConfigs(testing: Boolean) {
         _isTestingConfigs.value = testing
         _serverConfigs.update { list -> list.map { it.copy(isTesting = testing) } }
+        _configsByMethod.update { m ->
+            m.mapValues { (_, list) -> list.map { it.copy(isTesting = testing) } }
+        }
     }
 
     fun setSelectedConfigTag(tag: String) {
         val clean = tag.ifBlank { LanternServers.AUTO_TAG }
         _selectedConfigTag.value = clean
         _serverConfigs.update { list -> list.map { it.copy(isSelected = it.tag == clean) } }
+        _configsByMethod.update { m ->
+            m.mapValues { (_, list) -> list.map { it.copy(isSelected = it.tag == clean) } }
+        }
     }
 
     fun setSingleServerTesting(tag: String, testing: Boolean) {
@@ -146,6 +173,11 @@ object VpnStateBus {
         }
         _serverConfigs.update { list ->
             list.map { if (it.tag == tag) it.copy(isTesting = testing) else it }
+        }
+        _configsByMethod.update { m ->
+            m.mapValues { (_, list) ->
+                list.map { if (it.tag == tag) it.copy(isTesting = testing) else it }
+            }
         }
     }
 }

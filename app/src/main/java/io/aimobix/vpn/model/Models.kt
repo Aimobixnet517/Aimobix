@@ -127,6 +127,14 @@ data class IpInfo(
     val countryCode: String = "",
     val countryName: String = "",
     val city: String = "",
+    // Dual-stack public endpoints (each resolved over its OWN address family
+    // so both rows are real, independently verified addresses).
+    val ipV4: String = "",
+    val ipV6: String = "",
+    val v4CountryCode: String = "",
+    val v6CountryCode: String = "",
+    val v4CountryName: String = "",
+    val v6CountryName: String = "",
     val latencyMs: Long = 0L,
     val updatedAtEpochMs: Long = 0L,
     val isRefreshing: Boolean = false,

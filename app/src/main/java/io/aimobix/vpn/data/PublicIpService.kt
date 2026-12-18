@@ -8,18 +8,24 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionSpec
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Fast parallel HTTPS public-IP resolver.
- * Races multiple independent endpoints concurrently (inspired by `myip` & `GetMyIPLocation`)
- * and returns the first valid, globally routable IP immediately (cancelling slower stragglers)
- * instead of stalling 6–24 seconds on a blocked sequential provider.
+ * Fast parallel public-IP resolver with FULL dual-stack support.
+ *
+ *  - [fetchCurrentIp] races several providers for the primary address AND, in
+ *    parallel, resolves the IPv4 and the IPv6 public address separately by
+ *    forcing each lookup onto its own address family (DNS filtered to A or
+ *    AAAA records only) — so the IP tab can show a real IPv4 row and a real
+ *    IPv6 row, each with its own country/flag.
  */
 class PublicIpService {
 
@@ -32,20 +38,52 @@ class PublicIpService {
         .build()
 
     suspend fun fetchCurrentIp(): IpInfo = withContext(Dispatchers.IO) {
-        val providers: List<Pair<String, () -> IpInfo>> = listOf(
-            "cf-ip" to ::fetchFromCloudflareIpTrace,
-            "cf-host" to ::fetchFromCloudflareHostTrace,
-            "ip-sb" to ::fetchFromIpSb,
-            "ipwho" to ::fetchFromIpWhoIs,
-            "ipify64" to ::fetchFromIpify,
-        )
-
-        var lastError: String? = null
         supervisorScope {
+            val primaryJob = async(Dispatchers.IO) { racePrimary() }
+            val v4Job = async(Dispatchers.IO) { runCatching { raceFamily(4) }.getOrNull() }
+            val v6Job = async(Dispatchers.IO) { runCatching { raceFamily(6) }.getOrNull() }
+
+            val base = primaryJob.await()
+            val v4 = v4Job.await()?.takeIf { isFamilyIp(it.ip, 4) }
+            val v6 = v6Job.await()?.takeIf { isFamilyIp(it.ip, 6) }
+            val primaryIsV6 = base.ip.contains(':')
+
+            val v4Addr = v4?.ip ?: base.ip.takeIf { !primaryIsV6 && it.isNotBlank() }.orEmpty()
+            val v4cc = v4?.countryCode
+                ?: base.countryCode.takeIf { v4Addr == base.ip && v4Addr.isNotBlank() }.orEmpty()
+            val v4name = v4?.countryName
+                ?: base.countryName.takeIf { v4Addr == base.ip && v4Addr.isNotBlank() }.orEmpty()
+
+            val v6Addr = v6?.ip ?: base.ip.takeIf { primaryIsV6 && it.isNotBlank() }.orEmpty()
+            val v6cc = v6?.countryCode
+                ?: base.countryCode.takeIf { v6Addr == base.ip && v6Addr.isNotBlank() }.orEmpty()
+            val v6name = v6?.countryName
+                ?: base.countryName.takeIf { v6Addr == base.ip && v6Addr.isNotBlank() }.orEmpty()
+
+            base.copy(
+                ipV4 = v4Addr,
+                ipV6 = v6Addr,
+                v4CountryCode = v4cc,
+                v6CountryCode = v6cc,
+                v4CountryName = v4name,
+                v6CountryName = v6name,
+            )
+        }
+    }
+
+    /** Races the general providers for the primary (whichever family answers first). */
+    private suspend fun racePrimary(): IpInfo {
+        val providers: List<Pair<String, () -> IpInfo>> = listOf(
+            "cf-ip" to { fetchFromCloudflareIpTrace(client) },
+            "cf-host" to { fetchFromCloudflareHostTrace(client) },
+            "ip-sb" to { fetchFromIpSb(client) },
+            "ipwho" to { fetchFromIpWhoIs(client) },
+            "ipify64" to { fetchFromIpify("https://api64.ipify.org?format=json", client) },
+        )
+        var lastError: String? = null
+        return supervisorScope {
             val jobs = providers.map { (name, fn) ->
-                async(Dispatchers.IO) {
-                    name to runCatching { fn() }
-                }
+                async(Dispatchers.IO) { name to runCatching { fn() } }
             }
             val remaining = jobs.toMutableList()
             while (remaining.isNotEmpty()) {
@@ -72,13 +110,75 @@ class PublicIpService {
         }
     }
 
-    private fun fetchFromCloudflareIpTrace(): IpInfo = parseCloudflareTrace("https://1.1.1.1/cdn-cgi/trace")
+    /**
+     * Resolves the public address of ONE address family: every provider request
+     * is forced onto A records (family 4) or AAAA records (family 6) only, so
+     * the returned IP is genuinely v4 / genuinely v6 even on dual-stack networks.
+     */
+    private suspend fun raceFamily(family: Int): IpInfo {
+        val forced = forcedFamilyClient(family)
+        val providers: List<Pair<String, () -> IpInfo>> = if (family == 4) {
+            listOf(
+                "cf4" to { parseCloudflareTrace("https://1.1.1.1/cdn-cgi/trace", forced) },
+                "who4" to { fetchFromIpWhoIs(forced) },
+                "ipify4" to { fetchFromIpify("https://api.ipify.org?format=json", forced) },
+            )
+        } else {
+            listOf(
+                "who6" to { fetchFromIpWhoIs(forced) },
+                "ipify6" to { fetchFromIpify("https://api6.ipify.org?format=json", forced) },
+                "cf6" to { parseCloudflareTrace("https://one.one.one.one/cdn-cgi/trace", forced) },
+            )
+        }
+        var lastError: String? = null
+        supervisorScope {
+            val jobs = providers.map { (name, fn) ->
+                async(Dispatchers.IO) { name to runCatching { fn() } }
+            }
+            val remaining = jobs.toMutableList()
+            while (remaining.isNotEmpty()) {
+                val (completedJob, outcome) = select {
+                    remaining.forEach { d ->
+                        d.onAwait { res -> d to res }
+                    }
+                }
+                remaining.remove(completedJob)
+                val (_, result) = outcome
+                result.onSuccess { info ->
+                    if (isPublicIpString(info.ip) && isFamilyIp(info.ip, family)) {
+                        remaining.forEach { it.cancel() }
+                        return@supervisorScope info
+                    }
+                }.onFailure { t ->
+                    lastError = t.message ?: t.javaClass.simpleName
+                }
+            }
+        }
+        error(lastError ?: "Unable to resolve IPv$family")
+    }
 
-    private fun fetchFromCloudflareHostTrace(): IpInfo = parseCloudflareTrace("https://one.one.one.one/cdn-cgi/trace")
+    /** Client whose DNS resolves hosts to ONE address family only. */
+    private fun forcedFamilyClient(family: Int): OkHttpClient =
+        client.newBuilder()
+            .dns(
+                Dns { host ->
+                    InetAddress.getAllByName(host)
+                        .filter { if (family == 4) it is Inet4Address else it is Inet6Address }
+                        .toList()
+                        .ifEmpty { error("no IPv$family address for $host") }
+                },
+            )
+            .build()
 
-    private fun parseCloudflareTrace(url: String): IpInfo {
+    private fun fetchFromCloudflareIpTrace(http: OkHttpClient): IpInfo =
+        parseCloudflareTrace("https://1.1.1.1/cdn-cgi/trace", http)
+
+    private fun fetchFromCloudflareHostTrace(http: OkHttpClient): IpInfo =
+        parseCloudflareTrace("https://one.one.one.one/cdn-cgi/trace", http)
+
+    private fun parseCloudflareTrace(url: String, http: OkHttpClient = client): IpInfo {
         val start = SystemClock.elapsedRealtime()
-        val body = getString(url)
+        val body = getString(url, http)
         val latency = SystemClock.elapsedRealtime() - start
         val map = body.lineSequence()
             .mapNotNull { line ->
@@ -99,9 +199,9 @@ class PublicIpService {
         )
     }
 
-    private fun fetchFromIpSb(): IpInfo {
+    private fun fetchFromIpSb(http: OkHttpClient = client): IpInfo {
         val start = SystemClock.elapsedRealtime()
-        val body = getString("https://api.ip.sb/geoip")
+        val body = getString("https://api.ip.sb/geoip", http)
         val latency = SystemClock.elapsedRealtime() - start
         val json = JSONObject(body)
         return IpInfo(
@@ -114,9 +214,9 @@ class PublicIpService {
         )
     }
 
-    private fun fetchFromIpWhoIs(): IpInfo {
+    private fun fetchFromIpWhoIs(http: OkHttpClient = client): IpInfo {
         val start = SystemClock.elapsedRealtime()
-        val body = getString("https://ipwho.is/")
+        val body = getString("https://ipwho.is/", http)
         val latency = SystemClock.elapsedRealtime() - start
         val json = JSONObject(body)
         if (!json.optBoolean("success", true)) {
@@ -132,9 +232,9 @@ class PublicIpService {
         )
     }
 
-    private fun fetchFromIpify(): IpInfo {
+    private fun fetchFromIpify(url: String, http: OkHttpClient = client): IpInfo {
         val start = SystemClock.elapsedRealtime()
-        val body = getString("https://api64.ipify.org?format=json")
+        val body = getString(url, http)
         val latency = SystemClock.elapsedRealtime() - start
         val json = JSONObject(body)
         return IpInfo(
@@ -144,13 +244,13 @@ class PublicIpService {
         )
     }
 
-    private fun getString(url: String): String {
+    private fun getString(url: String, http: OkHttpClient = client): String {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "Aimobix/1.0.0")
             .header("Cache-Control", "no-cache")
             .build()
-        client.newCall(request).execute().use { response ->
+        http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 error("HTTP ${response.code}")
             }
@@ -178,6 +278,11 @@ class PublicIpService {
                 !addr.isMulticastAddress
         }.getOrDefault(false)
     }
+
+    private fun isFamilyIp(raw: String, family: Int): Boolean = runCatching {
+        val addr = InetAddress.getByName(raw.trim())
+        if (family == 4) addr is Inet4Address else addr is Inet6Address
+    }.getOrDefault(false)
 
     private companion object {
         const val MAX_BODY_BYTES = 8_192
