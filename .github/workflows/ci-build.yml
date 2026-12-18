@@ -256,11 +256,17 @@ jobs:
                       print(f"::error title=JUnit::{msg.replace('%','%25').replace(chr(10),' ')[:350]}")
           text = open("/tmp/gradle.log", encoding="utf-8", errors="replace").read()
           lines = text.splitlines()
+          # CMake diagnostics live in indented continuation lines; capture the whole
+          # error block so annotations carry the actual cause, not just the wrapper.
+          cmake_block = []
+          for i, l in enumerate(lines):
+              if "CMake Error" in l:
+                  cmake_block.extend(lines[i:i + 5])
           err_lines = [
               l.strip() for l in lines
               if re.match(r'^e:\s', l.strip())
               or any(k in l for k in ["Caused by:", "Received status code", "Read timed out", "ConnectException", "UnknownHostException", "Unresolved reference", "overrides nothing", "is not abstract", "Execution failed", "Manifest merger", "Could not get resource"])
-          ]
+          ] + [l.strip() for l in cmake_block if l.strip()]
           if not err_lines:
               err_lines = [l.strip() for l in lines if any(k in l for k in ["Could not resolve", "ERROR:", "FAILURE:"])]
           dedup = list(dict.fromkeys(err_lines))
@@ -272,7 +278,9 @@ jobs:
           print(f"::error title=Gradle Summary::{summary[:380]}")
           # Emit up to 8 chunks, keeping non-DefaultNetworkMonitor errors visible too
           interesting = [l for l in dedup if "DefaultNetworkMonitor.kt" not in l and "LanternPlatformAdapter.kt" not in l]
-          sample = list(dict.fromkeys(interesting[:12] + dedup[:8] + dedup[-6:]))
+          # CMake error detail first so it is never dropped by the annotation caps.
+          cmake_lines = [l for l in dedup if "CMake" in l or "cmake" in l]
+          sample = list(dict.fromkeys(cmake_lines + interesting[:12] + dedup[:8] + dedup[-6:]))
           chunk, cur = [], 0
           for s in sample:
               short = s.replace("file:///home/runner/work/Aimobix/Aimobix/", "").replace("%", "%25").replace("\r", "")[:180]
