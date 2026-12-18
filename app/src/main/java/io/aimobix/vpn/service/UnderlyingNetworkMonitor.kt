@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import io.aimobix.vpn.model.LogCategory
 
 /**
  * Watches only the physical Internet network below Aimobix's VPN. `activeNetwork` can be the
