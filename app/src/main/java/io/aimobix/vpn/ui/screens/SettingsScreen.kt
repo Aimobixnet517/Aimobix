@@ -503,7 +503,7 @@ fun SettingsScreen(
                 !adBlockSupported && caps.hasBuiltInAdFilter ->
                     if (settings.language == AppLanguage.FA) "قفل · NetShield" else "Locked · NetShield"
                 !adBlockSupported ->
-                    if (settings.language == AppLanguage.FA) "غیرفعال" else "Unsupported"
+                    if (settings.language == AppLanguage.FA) "پشتیبانی نمی‌شود" else "Unsupported"
                 settings.blockAds -> String.format(Locale.US, "%,d", adStatus.totalDomains)
                 else -> if (settings.language == AppLanguage.FA) "خاموش" else "Off"
             },
@@ -521,11 +521,11 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (settings.language == AppLanguage.FA) {
-                            "🔒 لیست فیلتر تبلیغات Aimobix در متود $activeMethodLabel اجرا نمی‌شود. برای مسدودسازی تبلیغات، گزینه NetShield را در تنظیمات همین متود فعال کنید."
-                        } else {
-                            "🔒 Aimobix's domain AdBlock list is not supported on $activeMethodLabel. Enable NetShield inside $activeMethodLabel settings instead."
-                        },
+                        text = String.format(
+                            Locale.US,
+                            if (caps.hasBuiltInAdFilter) copy.adBlockNetShieldHint else copy.adBlockUnsupportedHint,
+                            activeMethodLabel,
+                        ),
                         fontSize = 10.5.sp,
                         lineHeight = 15.sp,
                         color = AimobixColors.AmberGold,

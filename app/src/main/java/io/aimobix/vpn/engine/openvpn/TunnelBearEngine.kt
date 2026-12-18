@@ -37,6 +37,33 @@ import java.net.InetAddress
  * VpnService.Builder through [TunnelBearTunnelCallback] (address/route/DNS
  * accumulation → single establish()).
  */
+internal fun isTunnelBearCertificateFailure(name: String, info: String): Boolean =
+    name.contains("CERT_VERIFY_FAIL", ignoreCase = true) ||
+        info.contains("X509 - Certificate verification failed", ignoreCase = true)
+
+internal fun formatTunnelBearOpenVpnFailure(name: String, info: String): String {
+    if (isTunnelBearCertificateFailure(name, info)) {
+        return "TunnelBear server certificate could not be verified. Check the device date/time and refresh the VPN profiles. " +
+            "Connection was blocked for security; this is not an account-password failure."
+    }
+    return "OpenVPN: $name${if (info.isNotBlank()) " — $info" else ""}"
+}
+
+internal fun tunnelBearConnectionCandidates(
+    profiles: List<TunnelBearProfile>,
+    preferredTag: String,
+    latencyOrder: List<String>,
+    maxCandidates: Int = 3,
+): List<TunnelBearProfile> {
+    if (maxCandidates <= 0) return emptyList()
+    val byTag = profiles.associateBy { it.tag }
+    return buildList {
+        byTag[preferredTag]?.let(::add)
+        latencyOrder.forEach { tag -> byTag[tag]?.let(::add) }
+        profiles.forEach(::add)
+    }.distinctBy { it.tag }.take(maxCandidates)
+}
+
 class TunnelBearEngine : VpnMethodEngine {
 
     override val descriptor = VpnMethodDescriptor(
@@ -76,6 +103,9 @@ class TunnelBearEngine : VpnMethodEngine {
 
     @Volatile
     private var lastCoreError: String = ""
+
+    @Volatile
+    private var lastCertificateVerifyFailure: Boolean = false
 
     @Volatile
     private var stopping: Boolean = false
@@ -133,80 +163,182 @@ class TunnelBearEngine : VpnMethodEngine {
             throw IllegalStateException("TunnelBear config bundle contains no usable OpenVPN profiles.")
         }
         // Explicit selection wins; otherwise connect to the FASTEST real-pinged
-        // endpoint (refreshServerConfigs fills delayMs with measured TCP latency).
+        // endpoint. A certificate failure may be endpoint-specific, so we can retry
+        // a couple of other profiles without weakening certificate validation.
         val storedTag = store.selectedTag()
-        val tag = if (storedTag.isNotBlank() && store.profileFor(storedTag) != null) {
-            storedTag
-        } else {
-            val fastestTag = VpnStateBus.configsSnapshot(ID)
-                .filter { it.delayMs > 0 && it.consecutiveFailures == 0 }
-                .minByOrNull { it.delayMs }
-                ?.tag
-            fastestTag?.let { fast -> profiles.firstOrNull { it.tag == fast } }?.tag
-                ?: profiles.first().tag
-        }
-        val profile = store.profileFor(tag) ?: profiles.first()
-        store.selectTag(profile.tag)
+        val latencyOrder = VpnStateBus.configsSnapshot(ID)
+            .filter { it.delayMs > 0 && it.consecutiveFailures == 0 }
+            .sortedBy { it.delayMs }
+            .map { it.tag }
+        val preferredTag = profiles.firstOrNull { it.tag == storedTag }?.tag
+            ?: latencyOrder.firstOrNull { candidate -> profiles.any { it.tag == candidate } }
+            ?: profiles.first().tag
+        val pendingProfiles = tunnelBearConnectionCandidates(
+            profiles = profiles,
+            preferredTag = preferredTag,
+            latencyOrder = latencyOrder,
+            maxCandidates = MAX_CERT_PROFILE_ATTEMPTS,
+        ).toMutableList()
+        val attemptedProfiles = mutableSetOf<TunnelBearProfile>()
+        var profileRefreshAttempted = false
+        var attempts = 0
+        var lastCertificateFailure: Exception? = null
 
-        val builder = createBuilder()
-        val connected = CompletableDeferred<Unit>()
-        sessionSignal = connected
-        lastNativeCode = null
-        lastCoreError = ""
-        lastLocation = profile.country
-
-        val callback = TunnelBearTunnelCallback(
-            builder = builder,
-            vpnService = vpnService,
-            policy = policy,
-            context = ctx,
-            profileCountry = profile.country,
-            onConnected = {
-                established = true
-                if (!connected.isCompleted) connected.complete(Unit)
-            },
-            onCoreError = { message ->
-                lastCoreError = message
-                if (!connected.isCompleted) connected.completeExceptionally(IllegalStateException(message))
-            },
-        )
-
-        AppLog.info(LogCategory.VPN, "OpenVPN starting: country=${profile.country} (saved account)")
         stopping = false
-        established = false
-        runJob = engineScope.launch {
-            val code = try {
-                OpenVpnNative.nativeRun(profile.content, email, password, callback)
-            } catch (t: Throwable) {
-                AppLog.warn(LogCategory.VPN, "OpenVPN native failure: ${t.message}")
-                -1
+        while (pendingProfiles.isNotEmpty() && attempts < MAX_CERT_PROFILE_ATTEMPTS) {
+            if (stopping) throw kotlinx.coroutines.CancellationException("TunnelBear start was cancelled")
+            val profile = pendingProfiles.removeAt(0)
+            if (!attemptedProfiles.add(profile)) continue
+            attempts++
+
+            val builder = createBuilder()
+            val connected = CompletableDeferred<Unit>()
+            sessionSignal = connected
+            lastNativeCode = null
+            lastCoreError = ""
+            lastCertificateVerifyFailure = false
+            lastLocation = profile.country
+            established = false
+
+            val callback = TunnelBearTunnelCallback(
+                builder = builder,
+                vpnService = vpnService,
+                policy = policy,
+                context = ctx,
+                profileCountry = profile.country,
+                onConnected = {
+                    established = true
+                    if (!connected.isCompleted) connected.complete(Unit)
+                },
+                onCoreError = { message, certificateFailure ->
+                    lastCoreError = message
+                    lastCertificateVerifyFailure = certificateFailure
+                    if (!connected.isCompleted) {
+                        connected.completeExceptionally(IllegalStateException(message))
+                    }
+                },
+            )
+
+            AppLog.info(
+                LogCategory.VPN,
+                "OpenVPN starting: country=${profile.country} (attempt $attempts/$MAX_CERT_PROFILE_ATTEMPTS)",
+            )
+            val attemptJob = engineScope.launch {
+                val code = try {
+                    OpenVpnNative.nativeRun(profile.content, email, password, callback)
+                } catch (t: Throwable) {
+                    AppLog.warn(LogCategory.VPN, "OpenVPN native failure: ${t.message}")
+                    -1
+                }
+                lastNativeCode = code
+                AppLog.warn(LogCategory.VPN, "OpenVPN session ended code=$code error=$lastCoreError")
+                val wasEstablished = established
+                if (!connected.isCompleted) {
+                    connected.completeExceptionally(
+                        IllegalStateException(
+                            lastCoreError.ifBlank { "OpenVPN disconnected (code $code)" },
+                        ),
+                    )
+                } else if (!stopping && wasEstablished) {
+                    // Established session died on its own (server drop / core exit): notify the
+                    // service so it can probe the data path and reconnect this same OpenVPN engine.
+                    val reason = lastCoreError.ifBlank { "OpenVPN session ended unexpectedly (code $code)" }
+                    VpnStateBus.setError(reason)
+                    io.aimobix.vpn.service.AimobixVpnService.requestTunnelRecovery(
+                        ctx,
+                        ID,
+                        "OpenVPN session ended unexpectedly",
+                    )
+                }
             }
-            lastNativeCode = code
-            AppLog.warn(LogCategory.VPN, "OpenVPN session ended code=$code error=$lastCoreError")
-            val wasEstablished = established
-            if (!connected.isCompleted) {
-                connected.completeExceptionally(
-                    IllegalStateException(
-                        lastCoreError.ifBlank { "OpenVPN disconnected (code $code)" },
-                    ),
+            runJob = attemptJob
+
+            try {
+                // Suspend until the core reports CONNECTED (or fails). The service's
+                // overall start deadline still bounds the retry sequence.
+                connected.await()
+                store.selectTag(profile.tag)
+                VpnStateBus.setSelectedConfigTag(profile.tag, ID)
+                if (profile.tag != preferredTag) {
+                    AppLog.warn(
+                        LogCategory.VPN,
+                        "TunnelBear certificate failed on the preferred location; connected securely via ${profile.country}",
+                    )
+                }
+                AppLog.info(LogCategory.VPN, "OpenVPN connected → ${profile.country}")
+                return
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!lastCertificateVerifyFailure) throw failure
+                lastCertificateFailure = failure
+                AppLog.warn(
+                    LogCategory.VPN,
+                    "TLS certificate verification failed for TunnelBear ${profile.country}; refusing this connection",
                 )
-            } else if (!stopping && wasEstablished) {
-                // Established session died on its own (server drop / core exit): notify the
-                // service so it can probe the data path and reconnect this same OpenVPN engine.
-                val reason = lastCoreError.ifBlank { "OpenVPN session ended unexpectedly (code $code)" }
-                VpnStateBus.setError(reason)
-                io.aimobix.vpn.service.AimobixVpnService.requestTunnelRecovery(
-                    ctx,
-                    ID,
-                    "OpenVPN session ended unexpectedly",
+                val profileAgeMs = (System.currentTimeMillis() - store.downloadedAtMs()).coerceAtLeast(0L)
+                AppLog.warn(
+                    LogCategory.VPN,
+                    "TunnelBear TLS profile diagnostics (cacheAgeMs=$profileAgeMs): ${tunnelBearProfileTlsDiagnostics(profile)}",
                 )
+
+                runCatching { OpenVpnNative.nativeStop() }
+                val nativeStopped = withTimeoutOrNull(4_000L) {
+                    attemptJob.join()
+                    true
+                } ?: false
+                if (!nativeStopped) {
+                    attemptJob.cancel()
+                    throw failure
+                }
+                if (stopping) throw kotlinx.coroutines.CancellationException("TunnelBear start was cancelled")
+
+                if (!profileRefreshAttempted && attempts < MAX_CERT_PROFILE_ATTEMPTS) {
+                    profileRefreshAttempted = true
+                    VpnStateBus.updateDetail("TunnelBear certificate rejected; refreshing VPN profiles…")
+                    try {
+                        val refreshedProfiles = TunnelBearApiClient.downloadConfigs()
+                        if (refreshedProfiles.isEmpty()) {
+                            throw IllegalStateException("TunnelBear returned no usable profiles during certificate recovery")
+                        }
+                        store.saveProfiles(refreshedProfiles)
+                        val refreshedCandidates = tunnelBearConnectionCandidates(
+                            profiles = refreshedProfiles,
+                            preferredTag = preferredTag,
+                            latencyOrder = latencyOrder,
+                            maxCandidates = MAX_CERT_PROFILE_ATTEMPTS,
+                        )
+                        val newCandidates = refreshedCandidates.filterNot {
+                            it in attemptedProfiles || it in pendingProfiles
+                        }
+                        pendingProfiles.addAll(0, newCandidates)
+                        AppLog.info(
+                            LogCategory.VPN,
+                            "Refreshed TunnelBear profile bundle after certificate failure (${refreshedProfiles.size} profiles; ${newCandidates.size} new retry candidates)",
+                        )
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (refreshError: Exception) {
+                        AppLog.warn(
+                            LogCategory.VPN,
+                            "TunnelBear profile refresh after certificate failure failed: ${refreshError.message}",
+                        )
+                    }
+                }
+
+                val nextProfile = pendingProfiles.firstOrNull()
+                if (nextProfile != null && attempts < MAX_CERT_PROFILE_ATTEMPTS) {
+                    AppLog.warn(
+                        LogCategory.VPN,
+                        "Trying another TunnelBear location after certificate failure: ${nextProfile.country} (TLS validation unchanged)",
+                    )
+                    VpnStateBus.updateDetail(
+                        "TunnelBear certificate failed on ${profile.country}; trying ${nextProfile.country} with normal TLS validation…",
+                    )
+                }
             }
         }
-
-        // Suspend until the core reports CONNECTED (or fails). The service's
-        // start deadline wraps this and forces stop() on timeout.
-        connected.await()
-        AppLog.info(LogCategory.VPN, "OpenVPN connected → ${profile.country}")
+        throw lastCertificateFailure ?: IllegalStateException("No usable TunnelBear location could be connected.")
     }
 
     override suspend fun stop() {
@@ -399,6 +531,7 @@ class TunnelBearEngine : VpnMethodEngine {
 
     companion object {
         const val ID = "tunnelbear"
+        private const val MAX_CERT_PROFILE_ATTEMPTS = 3
         private val REMOTE_LINE = Regex("""(?m)^\s*remote\s+(\S+)(?:\s+(\d+))?""")
     }
 }
@@ -416,7 +549,7 @@ private class TunnelBearTunnelCallback(
     private val context: Context,
     private val profileCountry: String,
     private val onConnected: () -> Unit,
-    private val onCoreError: (String) -> Unit,
+    private val onCoreError: (message: String, certificateFailure: Boolean) -> Unit,
 ) : OpenVpnTunnelCallback {
 
     private class TunState {
@@ -556,12 +689,18 @@ private class TunnelBearTunnelCallback(
                 val message = "TunnelBear rejected the saved credentials. Check the account email and password."
                 AppLog.warn(LogCategory.VPN, "OpenVPN authentication rejected by TunnelBear")
                 VpnStateBus.updateDetail(message)
-                onCoreError(message)
+                onCoreError(message, false)
             }
             fatal -> {
-                val message = "OpenVPN: $name${if (info.isNotBlank()) " — $info" else ""}"
-                AppLog.warn(LogCategory.VPN, message)
-                onCoreError(message)
+                val technicalMessage = "OpenVPN: $name${if (info.isNotBlank()) " — $info" else ""}"
+                val certificateFailure = isTunnelBearCertificateFailure(name, info)
+                val message = formatTunnelBearOpenVpnFailure(name, info)
+                AppLog.warn(LogCategory.VPN, technicalMessage)
+                if (certificateFailure) {
+                    AppLog.warn(LogCategory.VPN, "TunnelBear TLS verification remained enabled; refusing the untrusted server certificate")
+                }
+                VpnStateBus.updateDetail(message)
+                onCoreError(message, certificateFailure)
             }
             error -> {
                 AppLog.warn(LogCategory.VPN, "OpenVPN error event: $name $info")

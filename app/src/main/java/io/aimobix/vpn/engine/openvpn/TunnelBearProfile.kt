@@ -1,6 +1,11 @@
 package io.aimobix.vpn.engine.openvpn
 
-/**
+import java.io.ByteArrayInputStream
+import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+
+/*
  * TunnelBear OpenVPN profile model + .ovpn parsing.
  *
  * The official config bundle (https://s3.amazonaws.com/tunnelbear/linux/openvpn.zip)
@@ -8,6 +13,54 @@ package io.aimobix.vpn.engine.openvpn
  * optionally UserCertificate.crt / PrivateKey.key). [inlineCompanionFiles] turns
  * a profile into a fully self-contained config string the OpenVPN3 core can
  * consume directly — no filesystem access is ever needed at connect time.
+ */
+/** Logs only public endpoint/CA metadata for TLS triage; never serializes CA PEM or client keys. */
+internal fun tunnelBearProfileTlsDiagnostics(
+    profile: TunnelBearProfile,
+    nowMs: Long = System.currentTimeMillis(),
+): String {
+    val remotes = Regex("""(?m)^\s*remote\s+(\S+)(?:\s+(\d+))?""")
+        .findAll(profile.content)
+        .map { match -> "${match.groupValues[1]}:${match.groupValues[2].ifBlank { "443" }}" }
+        .distinct()
+        .joinToString(",")
+        .ifBlank { "none" }
+    val base = "profile=${profile.tag} endpoint=$remotes deviceNowMs=$nowMs"
+    val caBlocks = Regex("""(?is)<ca>(.*?)</ca>""")
+        .findAll(profile.content)
+        .map { it.groupValues[1].trim() }
+        .toList()
+    if (caBlocks.isEmpty()) {
+        return "$base inline-ca=missing"
+    }
+
+    return try {
+        val pem = caBlocks.joinToString("\n")
+        val certificates = CertificateFactory.getInstance("X.509")
+            .generateCertificates(ByteArrayInputStream(pem.toByteArray(Charsets.US_ASCII)))
+            .filterIsInstance<X509Certificate>()
+        if (certificates.isEmpty()) {
+            "$base inline-ca=unparseable"
+        } else {
+            val details = certificates.joinToString(",") { certificate ->
+                val digest = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+                    .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+                val state = when {
+                    nowMs < certificate.notBefore.time -> "not-yet-valid"
+                    nowMs > certificate.notAfter.time -> "expired"
+                    else -> "valid"
+                }
+                "$digest:$state:${certificate.notBefore.time}-${certificate.notAfter.time}"
+            }
+            "$base inline-ca=${certificates.size}[$details]"
+        }
+    } catch (_: Exception) {
+        "$base inline-ca=unparseable"
+    }
+}
+
+/**
+ * Parsed TunnelBear profile containing normalized OpenVPN directives and inlined PEM material.
  */
 data class TunnelBearProfile(
     /** Stable tag, e.g. "germany" (from the file name). */

@@ -19,6 +19,27 @@ class TunnelBearOpenVpnTest {
     private val caPem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
     private val keyPem = "-----BEGIN PRIVATE KEY-----\nMIIK\n-----END PRIVATE KEY-----"
     private val certPem = "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----"
+    private val validCaPem = """
+        -----BEGIN CERTIFICATE-----
+        MIIDFTCCAf2gAwIBAgIUMDiXBMQ0S7RcsadfRAec8DSMrFEwDQYJKoZIhvcNAQEL
+        BQAwGjEYMBYGA1UEAwwPQWltb2JpeCBUZXN0IENBMB4XDTI2MTIxODIzNDAyNFoX
+        DTM2MTIxNTIzNDAyNFowGjEYMBYGA1UEAwwPQWltb2JpeCBUZXN0IENBMIIBIjAN
+        BgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5RqUSG53l3pSFRyWcczqrWaNH3xg
+        P6TF9wxg5OdJN5r3YA6K/PE7DW5G8w42fUD6LSdUCZSChrULlWDSPcJhGC5Tw/WO
+        UBaei488ClS0OBhLtiNoBLow5Qgttoch/30TAUuHNNqaMrObJGh9BBoOeYbEreXS
+        PwbYMkr8K/FJ1wFdxtG0ArLK766pZxgGg2pIS5oe+rVCqoMmu7BextGeKqeduelC
+        Phls5/Bpyvri7ZOnWjZoWkt0lxR/BeJst648shH8q1YE5RWLYXYdSRgXD24DKQnT
+        gHL2u5qleMoc7YeIhsoEKHg1leSTxJDoC7cs7azdW8txNMP9d9auJieJXwIDAQAB
+        o1MwUTAdBgNVHQ4EFgQUwAIwkIIqbII2Qn82994eYjbLWUYwHwYDVR0jBBgwFoAU
+        wAIwkIIqbII2Qn82994eYjbLWUYwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0B
+        AQsFAAOCAQEAsWsDjoao/dX1/D8MIJisJUwyRtA9wLA5CRQ1iwjHp5j0sb810Rwb
+        EkHzsdAycWtQz6VCMG2XWk5dn52tZTyzGjW9OC94yi/IHIL/ILrvLl4VcXSNjWgX
+        pMK08p6jPodVsd69GojNCefFA8TT5BVphwfv6IGSxaU/9s5H6gmZJ0VP3uAic2jB
+        a5IATifpCKnenBnQEl4FvmHtY3C/Y6eynj7OlDa+OS+9Vi4X4GGEQlR/oQ+tBn78
+        TX96ZDOQcvm+9s/G+t5hAxq3rzilXyq08P4FhDzhDVsIP6nR6OlCOpHZ9/82M44q
+        8T2XRl4XHoAG78lgDCDIepDGgTxU5s5SLw==
+        -----END CERTIFICATE-----
+    """.trimIndent()
 
     private fun sampleOvpn(): String = """
         client
@@ -253,6 +274,79 @@ class TunnelBearOpenVpnTest {
         assertFalse(profiles.single().content.contains("NOT_THE_CA"))
     }
 
+    @Test
+    fun `TLS diagnostics report the configured endpoints and inline CA fingerprint`() {
+        val profile = TunnelBearProfile(
+            tag = "netherlands",
+            country = "Netherlands",
+            content = """
+                client
+                remote nl.example 443
+                remote nl-backup.example
+                <ca>
+                $validCaPem
+                </ca>
+            """.trimIndent(),
+        )
+
+        val diagnostics = tunnelBearProfileTlsDiagnostics(profile, nowMs = 1_800_000_000_000L)
+        assertTrue(diagnostics.contains("profile=netherlands"))
+        assertTrue(diagnostics.contains("endpoint=nl.example:443,nl-backup.example:443"))
+        assertTrue(diagnostics.contains("inline-ca=1["))
+        assertTrue(Regex("[0-9a-f]{64}:valid:").containsMatchIn(diagnostics))
+        assertTrue(tunnelBearProfileTlsDiagnostics(profile, nowMs = 0L).contains(":not-yet-valid:"))
+        assertTrue(tunnelBearProfileTlsDiagnostics(profile, nowMs = 2_200_000_000_000L).contains(":expired:"))
+    }
+
+    @Test
+    fun `TLS diagnostics flag a malformed inline CA without logging its contents`() {
+        val profile = TunnelBearProfile(
+            tag = "broken",
+            country = "Broken",
+            content = "remote broken.example 443\n<ca>\n$caPem\n</ca>",
+        )
+        val diagnostics = tunnelBearProfileTlsDiagnostics(profile, nowMs = 1_800_000_000_000L)
+        assertTrue(diagnostics.contains("endpoint=broken.example:443"))
+        assertTrue(diagnostics.contains("inline-ca=unparseable"))
+        assertFalse(diagnostics.contains("MIIB"))
+    }
+
+    @Test
+    fun `certificate failures explain the secure block without blaming account credentials`() {
+        val message = formatTunnelBearOpenVpnFailure(
+            "CERT_VERIFY_FAIL",
+            "mbed TLS: SSL read error : X509 - Certificate verification failed",
+        )
+        assertTrue(isTunnelBearCertificateFailure("CERT_VERIFY_FAIL", "X509 - Certificate verification failed"))
+        assertFalse(isTunnelBearCertificateFailure("AUTH_FAILED", "credentials rejected"))
+        assertTrue(message.contains("server certificate could not be verified"))
+        assertTrue(message.contains("device date/time"))
+        assertTrue(message.contains("not an account-password failure"))
+        assertFalse(message.contains("CERT_VERIFY_FAIL"))
+
+        assertEquals(
+            "OpenVPN: AUTH_FAILED — credentials rejected",
+            formatTunnelBearOpenVpnFailure("AUTH_FAILED", "credentials rejected"),
+        )
+    }
+
+    @Test
+    fun `certificate failover keeps the preferred region first and caps alternatives`() {
+        val profiles = listOf(
+            TunnelBearProfile("germany", "Germany", "remote de.example 443"),
+            TunnelBearProfile("netherlands", "Netherlands", "remote nl.example 443"),
+            TunnelBearProfile("canada", "Canada", "remote ca.example 443"),
+        )
+        val candidates = tunnelBearConnectionCandidates(
+            profiles = profiles,
+            preferredTag = "netherlands",
+            latencyOrder = listOf("canada", "germany", "missing", "netherlands"),
+            maxCandidates = 3,
+        )
+        assertEquals(listOf("netherlands", "canada", "germany"), candidates.map { it.tag })
+        assertEquals(1, tunnelBearConnectionCandidates(profiles, "missing", emptyList(), maxCandidates = 1).size)
+    }
+
     // ------------------------------------------------------- credential classifier
 
     @Test
@@ -323,7 +417,8 @@ class TunnelBearOpenVpnTest {
             .engineFor(descriptor.id).capabilities
         assertTrue(capabilities.isVpnTunnel)
         assertFalse(capabilities.supportsEncryptedDns) // gated in Settings
-        assertFalse(capabilities.supportsCustomAdBlockList) // gated in Settings
+        assertFalse(capabilities.supportsCustomAdBlockList) // unsupported for OpenVPN's data path
+        assertFalse(capabilities.hasBuiltInAdFilter) // TunnelBear does not provide Proton NetShield
         assertTrue(capabilities.supportsSplitTunnel)
     }
 }
