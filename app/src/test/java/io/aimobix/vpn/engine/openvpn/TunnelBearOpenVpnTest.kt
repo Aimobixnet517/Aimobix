@@ -132,6 +132,35 @@ class TunnelBearOpenVpnTest {
     }
 
     @Test
+    fun `parseZipEntries upgrades legacy ns-cert-type for OpenVPN3`() {
+        val legacy = """
+            client
+            remote italy.example 443
+            ns-cert-type server
+        """.trimIndent()
+        val profile = TunnelBearProfileParser.parseZipEntries(
+            mapOf("TunnelBear Italy.ovpn" to legacy),
+        ).single()
+        assertTrue(profile.content.contains("remote-cert-tls server"))
+        assertFalse(profile.content.lineSequence().any { it.trim().startsWith("ns-cert-type ") })
+
+        // Previously saved profiles pass through the same compatibility upgrade when read.
+        val cachedProfile = TunnelBearProfileParser.normalizeForOpenVpn3(legacy)
+        assertTrue(cachedProfile.contains("remote-cert-tls server"))
+        assertFalse(cachedProfile.lineSequence().any { it.trim().startsWith("ns-cert-type ") })
+
+        // If a bundle contains both forms, preserve one modern peer check rather than duplicating it.
+        val both = "$legacy\nremote-cert-tls server"
+        val normalizedBoth = TunnelBearProfileParser.parseZipEntries(
+            mapOf("TunnelBear Italy.ovpn" to both),
+        ).single().content
+        assertEquals(
+            1,
+            normalizedBoth.lineSequence().count { it.trim() == "remote-cert-tls server" },
+        )
+    }
+
+    @Test
     fun `isValidProfileContent rejects binary and remote-less profiles`() {
         assertTrue(TunnelBearProfileParser.isValidProfileContent(sampleOvpn()))
         assertFalse(TunnelBearProfileParser.isValidProfileContent("\u0000\u0005\u0016\u0007junk"))

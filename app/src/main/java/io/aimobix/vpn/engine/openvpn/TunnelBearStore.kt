@@ -83,7 +83,8 @@ class TunnelBearStore(context: Context) {
             val file = profileDir.resolve("${parts[0]}.ovpn")
             if (!file.exists()) return@mapNotNull null
             runCatching {
-                TunnelBearProfile(tag = parts[0], country = parts[1], content = file.readText(Charsets.UTF_8))
+                val content = TunnelBearProfileParser.normalizeForOpenVpn3(file.readText(Charsets.UTF_8))
+                TunnelBearProfile(tag = parts[0], country = parts[1], content = content)
             }.getOrNull()
                 // Old builds persisted macOS AppleDouble junk ("._TunnelBear X.ovpn");
                 // never serve those profiles again — they crash the OpenVPN3 core.

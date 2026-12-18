@@ -129,7 +129,7 @@ object TunnelBearProfileParser {
             if (name.contains("__MACOSX")) continue
             if (baseName == ".DS_Store" || baseName.startsWith(".")) continue
             val content = try {
-                inlineCompanionFiles(raw, textEntries)
+                inlineCompanionFiles(normalizeForOpenVpn3(raw), textEntries)
             } catch (_: IllegalArgumentException) {
                 continue  // incomplete bundle entry — skip, never ship a broken profile
             }
@@ -146,6 +146,27 @@ object TunnelBearProfileParser {
     }
 
     /**
+     * OpenVPN 3 rejects the legacy `ns-cert-type` option used by some TunnelBear
+     * bundles. `remote-cert-tls` is its supported modern equivalent and preserves
+     * the peer certificate-role check instead of dropping certificate validation.
+     * Apply this to both newly downloaded and previously cached profiles.
+     */
+    fun normalizeForOpenVpn3(content: String): String {
+        val modernChecks = REMOTE_CERT_TLS.findAll(content)
+            .map { it.groupValues[1].lowercase(java.util.Locale.ROOT) }
+            .toSet()
+        val emittedChecks = mutableSetOf<String>()
+        return LEGACY_NS_CERT_TYPE.replace(content) { match ->
+            val peerType = match.groupValues[2].lowercase(java.util.Locale.ROOT)
+            if (peerType in modernChecks || !emittedChecks.add(peerType)) {
+                ""
+            } else {
+                "${match.groupValues[1]}remote-cert-tls $peerType"
+            }
+        }
+    }
+
+    /**
      * True only for a real OpenVPN text profile: no NUL/binary bytes (AppleDouble
      * junk starts with 0x00 0x05 0x16 0x07) and an actual `remote <host> [port]`
      * directive. Used both while parsing the ZIP and when re-reading profiles
@@ -158,4 +179,6 @@ object TunnelBearProfileParser {
     }
 
     private val REMOTE_DIRECTIVE = Regex("""(?m)^\s*remote\s+\S+""")
+    private val LEGACY_NS_CERT_TYPE = Regex("""(?im)^([ \t]*)ns-cert-type[ \t]+(server|client)[ \t\r]*(?:[ \t]+[;#].*)?$""")
+    private val REMOTE_CERT_TLS = Regex("""(?im)^[ \t]*remote-cert-tls[ \t]+(server|client)(?:[ \t]+.*)?$""")
 }
