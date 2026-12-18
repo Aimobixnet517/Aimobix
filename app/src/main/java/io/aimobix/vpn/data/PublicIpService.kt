@@ -161,11 +161,11 @@ class PublicIpService {
     private fun forcedFamilyClient(family: Int): OkHttpClient =
         client.newBuilder()
             .dns(
-                Dns { host ->
-                    InetAddress.getAllByName(host)
-                        .filter { if (family == 4) it is Inet4Address else it is Inet6Address }
-                        .toList()
-                        .ifEmpty { error("no IPv$family address for $host") }
+                object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        InetAddress.getAllByName(hostname)
+                            .filter { if (family == 4) it is Inet4Address else it is Inet6Address }
+                            .ifEmpty { error("no IPv$family address for $hostname") }
                 },
             )
             .build()

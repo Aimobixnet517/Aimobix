@@ -123,7 +123,6 @@ fun TunnelBearWebLoginDialog(
                             settings.allowContentAccess = true
                             settings.allowFileAccess = false
                             settings.mediaPlaybackRequiresUserGesture = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY
                             cookies.setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
