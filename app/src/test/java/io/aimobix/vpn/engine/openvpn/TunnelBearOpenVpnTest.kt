@@ -118,6 +118,9 @@ class TunnelBearOpenVpnTest {
             "__MACOSX/TunnelBear Germany.ovpn" to "_resource-fork-comment",
             "TunnelBear Germany.ovpn" to sampleOvpn(),
             "TunnelBear New Zealand.ovpn" to sampleOvpn().replace("de.", "nz."),
+            "CACertificate.crt" to caPem,
+            "UserCertificate.crt" to certPem,
+            "PrivateKey.key" to keyPem,
         )
         val profiles = TunnelBearProfileParser.parseZipEntries(entries)
         assertEquals(2, profiles.size)
