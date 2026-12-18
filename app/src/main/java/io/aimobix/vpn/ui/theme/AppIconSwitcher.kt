@@ -20,9 +20,12 @@ object AppIconSwitcher {
         put("mono", "io.aimobix.vpn.LauncherMono")
         // Dense 15° hue grid (hue000..hue345): every custom color maps within 7.5°
         // of the chosen hue so the launcher icon always matches the picked color.
+        // Locale.ROOT is CRITICAL: localized digits (Persian/Arabic system locales)
+        // would build component names that do not exist in the manifest and the
+        // switch would silently fall back / fail.
         var h = 0
         while (h < 360) {
-            val nnn = "%03d".format(h)
+            val nnn = "%03d".format(java.util.Locale.ROOT, h)
             put("hue$nnn", "io.aimobix.vpn.LauncherHue$nnn")
             h += 15
         }
@@ -35,7 +38,7 @@ object AppIconSwitcher {
         val pkg = context.packageName
 
         // Enable target alias FIRST so Android always keeps a valid launcher component.
-        runCatching {
+        val targetEnabled = runCatching {
             val targetComp = ComponentName(pkg, targetClass)
             if (pm.getComponentEnabledSetting(targetComp) != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
                 pm.setComponentEnabledSetting(
@@ -44,10 +47,11 @@ object AppIconSwitcher {
                     PackageManager.DONT_KILL_APP,
                 )
             }
-        }
+        }.isSuccess
+        var disabledCount = 0
         for ((key, className) in ICON_ALIAS_MAP) {
             if (key == targetKey) continue
-            runCatching {
+            val ok = runCatching {
                 val comp = ComponentName(pkg, className)
                 val state = pm.getComponentEnabledSetting(comp)
                 if (state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
@@ -57,7 +61,12 @@ object AppIconSwitcher {
                         PackageManager.DONT_KILL_APP,
                     )
                 }
-            }
+            }.isSuccess
+            if (ok) disabledCount++
         }
+        io.aimobix.vpn.service.AppLog.info(
+            io.aimobix.vpn.model.LogCategory.APP,
+            "Launcher icon -> $targetKey (enabled=$targetEnabled, disabled=$disabledCount/${ICON_ALIAS_MAP.size - 1})",
+        )
     }
 }

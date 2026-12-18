@@ -237,6 +237,11 @@ class ProtonStealthRelay(
     /** First WG initiation offered to racers of the current wave (0 = none yet). */
     @Volatile private var raceInitOfferedMs = 0L
     @Volatile private var lastRaceAtMs = 0L
+
+    /** Consecutive dial waves that ended with zero live paths (anti-storm backoff). */
+    @Volatile private var emptyWaveStreak: Int = 0
+    /** lastRaceAtMs value already counted into [emptyWaveStreak]. */
+    @Volatile private var countedEmptyAtMs: Long = 0L
     @Volatile private var everWon = false
 
     @Volatile private var wgPeer: SocketAddress? = null
@@ -328,7 +333,15 @@ class ProtonStealthRelay(
         val avoided: Set<String>
         synchronized(lock) {
             if (closed.get() || winner != null) return
-            if (lastRaceAtMs > 0L && now - lastRaceAtMs < RACE_GAP_MS) return
+            // While every dial keeps failing (GFW blackhole episodes) stretch the gap
+            // between waves exponentially so 4-lane × 2-attempt storms stop hammering
+            // the network — one fresh wave per8s max until a racer comes alive.
+            val gap = if (emptyWaveStreak > 0) {
+                (RACE_GAP_MS shl emptyWaveStreak.coerceAtMost(3)).coerceAtMost(EMPTY_GAP_MAX_MS)
+            } else {
+                RACE_GAP_MS
+            }
+            if (lastRaceAtMs > 0L && now - lastRaceAtMs < gap) return
             lastRaceAtMs = now
             raceFirstSendMs = 0L
             raceInitOfferedMs = 0L
@@ -370,6 +383,7 @@ class ProtonStealthRelay(
                             replay = emptyList()
                         } else {
                             activeRacers.add(path)
+                            emptyWaveStreak = 0 // a live path proves the network works again
                             accepted = true
                             val t = SystemClock.elapsedRealtime()
                             replay = recentUp.filter { t - it.first <= RECENT_MAX_AGE_MS }.map { it.second }
@@ -624,6 +638,22 @@ class ProtonStealthRelay(
                             now - initOffered >= UNANSWERED_RESTART_MS
                         ) {
                             redialReason = "wave never answered (${now - initOffered}ms after first init)"
+                        } else if (
+                            activeRacers.isEmpty() && spare == null &&
+                            lastRaceAtMs > 0L && raceAnsweredAtMs == 0L
+                        ) {
+                            // Every lane dial of the last wave failed (timeout/refused) —
+                            // pumpUp only re-dials while WireGuard still pushes packets, so
+                            // during WG backoff nothing would ever recover the relay.
+                            // Count the dead wave once (feeds the gap backoff) and force a
+                            // fresh wave after 12s of emptiness.
+                            if (countedEmptyAtMs != lastRaceAtMs && now - lastRaceAtMs >= DIAL_SETTLE_MS) {
+                                countedEmptyAtMs = lastRaceAtMs
+                                emptyWaveStreak = (emptyWaveStreak + 1).coerceAtMost(4)
+                            }
+                            if (now - lastRaceAtMs >= DIAL_FAIL_REDIAL_MS) {
+                                redialReason = "no live paths (${now - lastRaceAtMs}ms after wave) — re-dialing"
+                            }
                         }
                     }
                 }
@@ -935,6 +965,11 @@ class ProtonStealthRelay(
         // instead of oscillating forever (the old `narrowing stuck race` loop left the tunnel
         // dead for minutes while the UI still showed "connected").
         private const val UNANSWERED_RESTART_MS = 12_000L
+        // Total-dial-failure recovery: a wave whose dials ALL failed must be re-driven
+        // even when WireGuard backs off; stretched while the block persists.
+        private const val DIAL_SETTLE_MS = 8_000L
+        private const val DIAL_FAIL_REDIAL_MS = 12_000L
+        private const val EMPTY_GAP_MAX_MS = 8_000L
         private const val WATCHDOG_TICK_MS = 1_000L
         // Tightened per mlmvpn field measurements so frozen streams recover 2x faster with zero dips.
         private const val STALE_MS = 4_000L

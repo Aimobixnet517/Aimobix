@@ -18,6 +18,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -101,7 +103,19 @@ class TunnelBearEngine : VpnMethodEngine {
 
         val profiles = store.profiles()
         if (profiles.isEmpty()) throw IllegalStateException("TunnelBear configs are not downloaded yet.")
-        val tag = store.selectedTag().ifBlank { profiles.first().tag }
+        // Explicit selection wins; otherwise connect to the FASTEST real-pinged
+        // endpoint (refreshServerConfigs fills delayMs with measured TCP latency).
+        val storedTag = store.selectedTag()
+        val tag = if (storedTag.isNotBlank() && store.profileFor(storedTag) != null) {
+            storedTag
+        } else {
+            val fastestTag = VpnStateBus.serverConfigs.value
+                .filter { it.delayMs > 0 && it.consecutiveFailures == 0 }
+                .minByOrNull { it.delayMs }
+                ?.tag
+            fastestTag?.let { fast -> profiles.firstOrNull { it.tag == fast } }?.tag
+                ?: profiles.first().tag
+        }
         val profile = store.profileFor(tag) ?: profiles.first()
         store.selectTag(profile.tag)
 
@@ -184,8 +198,18 @@ class TunnelBearEngine : VpnMethodEngine {
         fetchRemote: Boolean,
         protocolFilter: String,
     ): List<ServerConfigItem> {
-        val ctx = appContext ?: return emptyList()
+        val ctx = appContext
+        if (ctx == null) {
+            VpnStateBus.updateServerConfigs(emptyList())
+            return emptyList()
+        }
         val store = TunnelBearStore(ctx)
+        if (!store.hasCredentials()) {
+            // UX contract: before the account is registered/saved inside the app,
+            // the configs sheet must show NOTHING (never another method's list).
+            VpnStateBus.updateServerConfigs(emptyList())
+            return emptyList()
+        }
         if (fetchRemote || !store.hasProfiles()) {
             runCatching {
                 val fresh = TunnelBearApiClient.downloadConfigs()
@@ -196,26 +220,119 @@ class TunnelBearEngine : VpnMethodEngine {
             }
         }
         val selected = store.selectedTag()
-        return store.profiles().map { profile ->
-            ServerConfigItem(
-                tag = profile.tag,
-                type = "openvpn",
-                country = profile.country,
-                city = "",
-                isSelected = profile.tag == selected,
-                isLantern = false,
-                isConnectableInApp = true,
-            )
+        val profiles = store.profiles()
+        val items = profiles.map { profile -> toItem(profile, selected) }
+        // Publish immediately (list is usable at once), then fill in REAL pings.
+        VpnStateBus.updateServerConfigs(items, selected.ifBlank { null })
+        val probed = probeRealPings(items, profiles.associate { it.tag to it.content })
+        VpnStateBus.updateServerConfigs(probed, selected.ifBlank { null })
+        return probed
+    }
+
+    override suspend fun testServerConfigs(protocolFilter: String) {
+        val ctx = appContext ?: return
+        val store = TunnelBearStore(ctx)
+        if (!store.hasCredentials()) return
+        val selected = store.selectedTag()
+        val profiles = store.profiles()
+        if (profiles.isEmpty()) return
+        val items = profiles.map { profile -> toItem(profile, selected) }
+        VpnStateBus.setTestingConfigs(true)
+        try {
+            val probed = probeRealPings(items, profiles.associate { it.tag to it.content })
+            VpnStateBus.updateServerConfigs(probed, selected.ifBlank { null })
+        } finally {
+            VpnStateBus.setTestingConfigs(false)
+        }
+    }
+
+    override suspend fun testSingleServerConfig(tag: String) {
+        val ctx = appContext ?: return
+        val store = TunnelBearStore(ctx)
+        val profile = store.profileFor(tag) ?: return
+        val selected = store.selectedTag()
+        val items = store.profiles().map { item -> toItem(item, selected) }
+        VpnStateBus.setSingleServerTesting(tag, true)
+        try {
+            val probedOne = probeItem(items.firstOrNull { it.tag == tag } ?: return, profile.content)
+            val merged = items.map { if (it.tag == tag) probedOne else it }
+            VpnStateBus.updateServerConfigs(merged, selected.ifBlank { null })
+        } finally {
+            VpnStateBus.setSingleServerTesting(tag, false)
+        }
+    }
+
+    private fun toItem(profile: TunnelBearProfile, selectedTag: String): ServerConfigItem {
+        val remote = parseRemote(profile.content)
+        return ServerConfigItem(
+            tag = profile.tag,
+            type = "openvpn",
+            country = profile.country,
+            city = "",
+            serverHost = remote?.first ?: "",
+            isSelected = profile.tag == selectedTag,
+            isLantern = false,
+            isConnectableInApp = true,
+            canExportOvpn = true,
+            protocolBadge = "OpenVPN",
+        )
+    }
+
+    /** First `remote <host> [port]` of a profile; TunnelBear bundles use port 443. */
+    private fun parseRemote(content: String): Pair<String, Int>? {
+        val match = REMOTE_LINE.find(content) ?: return null
+        val host = match.groupValues[1]
+        val port = match.groupValues[2].toIntOrNull() ?: 443
+        return host to port
+    }
+
+    /**
+     * REAL latency: opens an actual TCP connection to each profile's endpoint and
+     * measures the handshake — the same thing a user-facing ping shows. Failures
+     * mark the row FAILED so the sheet reflects reality (no fake values).
+     */
+    private suspend fun probeRealPings(
+        items: List<ServerConfigItem>,
+        contentByTag: Map<String, String>,
+    ): List<ServerConfigItem> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val gate = kotlinx.coroutines.sync.Semaphore(24)
+        items.map { item ->
+            kotlinx.coroutines.async {
+                gate.acquire()
+                try {
+                    probeItem(item, contentByTag[item.tag].orEmpty())
+                } finally {
+                    gate.release()
+                }
+            }
+        }.awaitAll()
+    }
+
+    private fun probeItem(item: ServerConfigItem, content: String): ServerConfigItem {
+        val remote = parseRemote(content)
+            ?: return item.copy(delayMs = 0, consecutiveFailures = 1)
+        val (host, port) = remote
+        return try {
+            val t0 = System.nanoTime()
+            java.net.Socket().use { socket ->
+                socket.connect(java.net.InetSocketAddress(host, port), 1_500)
+            }
+            val rttMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceIn(1, 1_500)
+            item.copy(delayMs = rttMs, consecutiveFailures = 0)
+        } catch (_: Exception) {
+            item.copy(delayMs = 0, consecutiveFailures = 1)
         }
     }
 
     override suspend fun selectServerConfig(tag: String) {
         val ctx = appContext ?: return
         TunnelBearStore(ctx).selectTag(tag)
+        VpnStateBus.setSelectedConfigTag(tag)
     }
 
     companion object {
         const val ID = "tunnelbear"
+        private val REMOTE_LINE = Regex("""(?m)^\s*remote\s+(\S+)(?:\s+(\d+))?""")
     }
 }
 

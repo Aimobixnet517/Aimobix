@@ -79,8 +79,9 @@ fun TunnelBearLoginPanel(
     val hasAccount = store.hasCredentials()
 
     LaunchedEffect(Unit) {
-        if (profileCount == 0 && store.downloadedAtMs() == 0L) {
-            // First visit: quietly fetch the official bundle so Connect works.
+        // Configs are only fetched once the account is saved — before
+        // registration the method must show NO configs at all.
+        if (hasAccount && profileCount == 0 && store.downloadedAtMs() == 0L) {
             downloading = true
             runCatching {
                 val fresh = TunnelBearApiClient.downloadConfigs()
@@ -126,14 +127,14 @@ fun TunnelBearLoginPanel(
             Text(
                 text = when {
                     hasAccount -> "● ${copy.tbAccountSaved}"
-                    profileCount > 0 -> "● ${copy.tbConfigsCount.format(profileCount)}"
+                    hasAccount && profileCount > 0 -> "● ${copy.tbConfigsCount.format(profileCount)}"
                     else -> "● ${copy.tbNoConfigsYet}"
                 },
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = when {
                     hasAccount -> AimobixColors.ConnectedGreen
-                    profileCount > 0 -> Color(0xFF93C5FD)
+                    hasAccount && profileCount > 0 -> Color(0xFF93C5FD)
                     else -> AimobixColors.AmberGold
                 },
                 textAlign = TextAlign.End,
@@ -234,6 +235,20 @@ fun TunnelBearLoginPanel(
                                 status = TbStatus.SAVED
                                 statusMessage = copy.tbAccountSaved
                                 toast(copy.tbAccountSaved)
+                                // Account saved → fetch the official bundle right away
+                                // so Connect and the configs sheet work immediately.
+                                runCatching {
+                                    val fresh = TunnelBearApiClient.downloadConfigs()
+                                    store.saveProfiles(fresh)
+                                    profileCount = fresh.size
+                                }
+                                runCatching {
+                                    io.aimobix.vpn.service.AimobixVpnService.refreshServers(
+                                        context = context,
+                                        methodId = io.aimobix.vpn.engine.openvpn.TunnelBearEngine.ID,
+                                        fetchRemote = false,
+                                    )
+                                }
                             }
                             TunnelBearApiClient.CredentialResult.INVALID -> {
                                 status = TbStatus.ERROR
@@ -284,6 +299,7 @@ fun TunnelBearLoginPanel(
         ) {
             Text(
                 text = when {
+                    !hasAccount -> copy.tbNoConfigsYet
                     profileCount > 0 -> copy.tbConfigsCount.format(profileCount)
                     downloading -> copy.tbChecking
                     else -> copy.tbNoConfigsYet
@@ -291,7 +307,7 @@ fun TunnelBearLoginPanel(
                 fontSize = 11.sp,
                 color = AimobixColors.TextSecondary,
             )
-            if (profileCount == 0 || downloading) {
+            if (hasAccount && (profileCount == 0 || downloading)) {
                 Text(
                     text = copy.tbDownloadConfigs,
                     fontSize = 11.sp,

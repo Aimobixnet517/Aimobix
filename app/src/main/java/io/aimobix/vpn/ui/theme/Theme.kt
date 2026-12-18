@@ -178,10 +178,13 @@ object AimobixThemePalettes {
         android.graphics.Color.colorToHSV(color.toArgb(), hsv)
         val hue = hsv[0]
         val sat = hsv[1]
-        if (isMono || sat < 0.20f) return "mono"
+        if (isMono || sat < 0.08f) return "mono"
         // Round to the nearest 15° grid step (circular: 357° -> 000°, 352° -> 345°).
+        // Locale.ROOT is CRITICAL: on Persian/Arabic system locales the default format()
+        // would emit localized digits ("hue۲۴۰") which never matches the manifest
+        // component names (ASCII) — silently falling back to the amber alias.
         val grid = (Math.round(hue / 15f) * 15) % 360
-        return "hue%03d".format(grid)
+        return "hue%03d".format(java.util.Locale.ROOT, grid)
     }
 
     fun lighten(color: Color, amount: Float): Color {

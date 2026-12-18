@@ -890,7 +890,9 @@ fun LanternConfigsSheet(
                                 )
                             }
 
-                            if (nonLanternNodes.isNotEmpty()) {
+                            // "Other" header only when Lantern groups share the sheet —
+                            // TunnelBear-only lists render flat with no categorization.
+                            if (lanternGroups.isNotEmpty() && nonLanternNodes.isNotEmpty()) {
                                 item(key = "other_header") {
                                     Text(
                                         text = "${copy.configsOtherSection} (${nonLanternNodes.size})",
@@ -915,7 +917,9 @@ fun LanternConfigsSheet(
                                         flag = LanternServers.countryFlag(node.countryCode),
                                         title = title,
                                         subtitle = sub,
-                                        protocolBadge = "",
+                                        // Real protocol label beside every non-Lantern
+                                        // config (TunnelBear: "OpenVPN") — no grouping.
+                                        protocolBadge = node.protocolBadge,
                                         protocolKind = "",
                                         status = node.status,
                                         delayMs = node.delayMs,

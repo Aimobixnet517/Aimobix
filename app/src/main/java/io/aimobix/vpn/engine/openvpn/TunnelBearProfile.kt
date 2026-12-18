@@ -73,21 +73,47 @@ object TunnelBearProfileParser {
     fun parseZipEntries(entries: Map<String, String>): List<TunnelBearProfile> {
         val textEntries = entries
         val profiles = mutableListOf<TunnelBearProfile>()
+        val seenTags = mutableSetOf<String>()
         for ((name, raw) in textEntries) {
             val lower = name.lowercase()
             if (!lower.endsWith(".ovpn") && !lower.endsWith(".ovpn.txt")) continue
             val baseName = name.substringAfterLast('/')
+            // The official macOS ZIP ships Finder junk next to the real profiles:
+            // AppleDouble "._TunnelBear X.ovpn" (binary, NOT an OpenVPN config),
+            // "__MACOSX/..." resource-fork mirrors and ".DS_Store". Accepting them
+            // made the app auto-select "._TunnelBear New Zealand" and the OpenVPN3
+            // core instantly failed eval_config (code 2) on every connect.
+            if (baseName.startsWith("._")) continue
+            if (name.contains("__MACOSX")) continue
+            if (baseName == ".DS_Store" || baseName.startsWith(".")) continue
             val content = try {
                 inlineCompanionFiles(raw, textEntries)
             } catch (_: IllegalArgumentException) {
                 continue  // incomplete bundle entry — skip, never ship a broken profile
             }
+            if (!isValidProfileContent(content)) continue
+            val tag = TunnelBearProfile.tagFromFileName(baseName)
+            if (tag.isBlank() || !seenTags.add(tag)) continue
             profiles += TunnelBearProfile(
-                tag = TunnelBearProfile.tagFromFileName(baseName),
+                tag = tag,
                 country = TunnelBearProfile.countryFromFileName(baseName),
                 content = content,
             )
         }
         return profiles.sortedBy { it.country.lowercase() }
     }
+
+    /**
+     * True only for a real OpenVPN text profile: no NUL/binary bytes (AppleDouble
+     * junk starts with 0x00 0x05 0x16 0x07) and an actual `remote <host> [port]`
+     * directive. Used both while parsing the ZIP and when re-reading profiles
+     * already persisted by older builds.
+     */
+    fun isValidProfileContent(content: String): Boolean {
+        if (content.isEmpty() || content.length > 512_000) return false
+        if (content.take(128).any { it.code == 0 }) return false
+        return REMOTE_DIRECTIVE.containsMatchIn(content)
+    }
+
+    private val REMOTE_DIRECTIVE = Regex("""(?m)^\s*remote\s+\S+""")
 }

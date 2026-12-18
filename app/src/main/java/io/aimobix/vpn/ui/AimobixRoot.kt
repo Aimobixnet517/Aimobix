@@ -64,6 +64,7 @@ import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.dnsscanner.DnsScannerEngine
+import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
 import io.aimobix.vpn.engine.proton.ProtonApiClient
 import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
 import io.aimobix.vpn.engine.proton.ProtonEngine
@@ -381,6 +382,7 @@ fun AimobixRoot(
         MethodRegistry.methods.filter { it.isAvailable && !it.isComingSoon && it.id != ProtonEngine.ID }
     }
     val isProtonSelected = activeMethod.id == ProtonEngine.ID
+    val isTunnelBearSelected = activeMethod.id == TunnelBearEngine.ID
 
     val anyOverlayOpen = methodsOpen || configsOpen || methodSettingsOpen || youtubeChooserOpen ||
         protonAuthOpen || protonAccessStep != ProtonAccessStep.IDLE
@@ -599,12 +601,16 @@ fun AimobixRoot(
                         protocolFilter = protocolFilter,
                     )
                 },
-                onTestAll = if (isProtonSelected) {
-                    { protocolFilter -> AimobixVpnService.testServers(context, ProtonEngine.ID, protocolFilter) }
-                } else null,
-                onTestSingle = if (isProtonSelected) {
-                    { tag -> AimobixVpnService.testSingleServer(context, ProtonEngine.ID, tag) }
-                } else null,
+                onTestAll = when {
+                    isProtonSelected -> { protocolFilter -> AimobixVpnService.testServers(context, ProtonEngine.ID, protocolFilter) }
+                    isTunnelBearSelected -> { protocolFilter -> AimobixVpnService.testServers(context, TunnelBearEngine.ID, protocolFilter) }
+                    else -> null
+                },
+                onTestSingle = when {
+                    isProtonSelected -> { tag -> AimobixVpnService.testSingleServer(context, ProtonEngine.ID, tag) }
+                    isTunnelBearSelected -> { tag -> AimobixVpnService.testSingleServer(context, TunnelBearEngine.ID, tag) }
+                    else -> null
+                },
                 onExportOvpn = if (isProtonSelected) {
                     { tag ->
                         val srv = ProtonStore.getServers().firstOrNull { it.tag == tag }

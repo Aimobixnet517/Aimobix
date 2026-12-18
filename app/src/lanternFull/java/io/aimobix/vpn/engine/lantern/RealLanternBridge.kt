@@ -1014,10 +1014,17 @@ private class RealLanternBridge : LanternBridge {
 
         val candidates = refreshServerConfigs(fetchRemote = false)
             .filter {
-                it.delayMs in 1..1_500 && it.consecutiveFailures == 0 &&
+                // delayMs == 0 means "never tested yet" — those are valid trials
+                // (excluding them left the list empty and optimization never ran).
+                it.consecutiveFailures == 0 && it.delayMs <= 1_500 &&
                     it.tag != currentTag && it.tag != LanternServers.AUTO_TAG
             }
-            .sortedBy { it.delayMs }
+            .sortedWith(
+                compareBy<ServerConfigItem>(
+                    { if (it.delayMs in 1..1_500) 0 else 1 }, // known-good first
+                    { if (it.delayMs in 1..1_500) it.delayMs else Int.MAX_VALUE },
+                ),
+            )
             .take(SpeedConfigProfile.SPEED_TRIAL_CANDIDATES)
         if (candidates.isEmpty()) {
             AppLog.warn(LogCategory.SPEED, "No speed candidates to trial ($reason)")

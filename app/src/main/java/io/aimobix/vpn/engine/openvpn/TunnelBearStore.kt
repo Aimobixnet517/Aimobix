@@ -85,6 +85,9 @@ class TunnelBearStore(context: Context) {
             runCatching {
                 TunnelBearProfile(tag = parts[0], country = parts[1], content = file.readText(Charsets.UTF_8))
             }.getOrNull()
+                // Old builds persisted macOS AppleDouble junk ("._TunnelBear X.ovpn");
+                // never serve those profiles again — they crash the OpenVPN3 core.
+                ?.takeIf { TunnelBearProfileParser.isValidProfileContent(it.content) }
         }
     }
 

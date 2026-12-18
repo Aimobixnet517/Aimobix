@@ -101,11 +101,38 @@ class TunnelBearOpenVpnTest {
     fun `parseZipEntries skips profiles with missing companions instead of shipping broken configs`() {
         val entries = mapOf(
             "TunnelBear Broken.ovpn" to sampleOvpn(),  // companions absent
-            "TunnelBear Good.ovpn" to "client\nauth-user-pass\n",
+            "TunnelBear Good.ovpn" to "client\nremote good.example 443\nauth-user-pass\n",
         )
         val profiles = TunnelBearProfileParser.parseZipEntries(entries)
         assertEquals(1, profiles.size)
         assertEquals("good", profiles[0].tag)
+    }
+
+    @Test
+    fun `parseZipEntries skips macOS AppleDouble and __MACOSX junk entries`() {
+        // The official macOS ZIP ships Finder junk whose names also end in .ovpn —
+        // accepting them made the app select "._TunnelBear New Zealand" and the
+        // OpenVPN3 core failed eval_config (code 2) on every connect attempt.
+        val entries = mapOf(
+            "._TunnelBear New Zealand.ovpn" to "\u0000\u0005\u0016\u0007binary-junk",
+            "__MACOSX/TunnelBear Germany.ovpn" to "_resource-fork-comment",
+            "TunnelBear Germany.ovpn" to sampleOvpn(),
+            "TunnelBear New Zealand.ovpn" to sampleOvpn().replace("de.", "nz."),
+        )
+        val profiles = TunnelBearProfileParser.parseZipEntries(entries)
+        assertEquals(2, profiles.size)
+        assertTrue(profiles.none { it.tag.startsWith("._") || it.country.startsWith("._") })
+        assertTrue(profiles.all { TunnelBearProfileParser.isValidProfileContent(it.content) })
+        // Deduped by tag: the junk twin must not shadow or duplicate the real profile.
+        assertEquals(listOf("germany", "new-zealand"), profiles.map { it.tag })
+    }
+
+    @Test
+    fun `isValidProfileContent rejects binary and remote-less profiles`() {
+        assertTrue(TunnelBearProfileParser.isValidProfileContent(sampleOvpn()))
+        assertFalse(TunnelBearProfileParser.isValidProfileContent("\u0000\u0005\u0016\u0007junk"))
+        assertFalse(TunnelBearProfileParser.isValidProfileContent("client\ndev tun\n"))
+        assertFalse(TunnelBearProfileParser.isValidProfileContent(""))
     }
 
     @Test

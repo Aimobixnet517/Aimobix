@@ -73,6 +73,10 @@ internal class TunnelHealthWatchdog(
     @Volatile
     private var slowSampleCount: Int = 0
 
+    /** Consecutive probes whose RTT exceeded [PING_CRITICAL_MS]. */
+    @Volatile
+    private var highPingCount: Int = 0
+
     fun start() {
         stop()
         val newScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -144,8 +148,29 @@ internal class TunnelHealthWatchdog(
                     consecutiveFailures = 0
                     VpnStateBus.updatePingMs(rttMs)
                     probeCounter++
-                    if (probeCounter <= 3 || probeCounter % 4 == 0) {
-                        AppLog.info(LogCategory.SPEED, "Tunnel ping: ${rttMs}ms (healthy)")
+                    val quality = when {
+                        rttMs <= PING_FAST_MS -> "fast"
+                        rttMs <= PING_SLOW_MS -> "slow"
+                        else -> "critical"
+                    }
+                    if (probeCounter <= 3 || probeCounter % 4 == 0 || rttMs > PING_SLOW_MS) {
+                        AppLog.info(LogCategory.SPEED, "Tunnel ping: ${rttMs}ms ($quality)")
+                    }
+                    // A "successful" probe at multi-second RTT is NOT healthy: after two
+                    // consecutive critical samples ask the bridge to re-optimize the relay
+                    // (its own cooldown gate prevents flapping).
+                    if (rttMs > PING_CRITICAL_MS) {
+                        highPingCount++
+                        if (highPingCount >= HIGH_PING_TRIGGER_COUNT) {
+                            highPingCount = 0
+                            AppLog.warn(
+                                LogCategory.SPEED,
+                                "Tunnel ping critical (${rttMs}ms) — requesting relay optimization",
+                            )
+                            runCatching { onSlowThroughput() }
+                        }
+                    } else {
+                        highPingCount = 0
                     }
                 } else if (byteDelta >= ACTIVE_TRAFFIC_BYPASS_BYTES) {
                     // Heavy download/upload saturated the probe socket — real bytes ARE flowing, do NOT restart!
@@ -229,5 +254,11 @@ internal class TunnelHealthWatchdog(
     companion object {
         private const val TAG = "TunnelHealthWatchdog"
         private const val ACTIVE_TRAFFIC_BYPASS_BYTES = 4_096L
+
+        /** RTT quality bands for reporting + action (real values, no "healthy" on 5s pings). */
+        private const val PING_FAST_MS = 300L
+        private const val PING_SLOW_MS = 800L
+        private const val PING_CRITICAL_MS = 1_500L
+        private const val HIGH_PING_TRIGGER_COUNT = 2
     }
 }
