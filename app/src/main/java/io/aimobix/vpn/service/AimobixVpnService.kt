@@ -763,7 +763,8 @@ class AimobixVpnService : VpnService() {
                     ProtonStore.init(context.applicationContext)
                     ProtonStore.selectConfig(tag, protocolFilter)
                 }.onFailure { error ->
-                    AppLog.warn(LogCategory.PROTON, "Could not persist Proton server selection before dispatch: ${describeThrowable(error)}")
+                    val reason = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+                    AppLog.warn(LogCategory.PROTON, "Could not persist Proton server selection before dispatch: $reason")
                 }
             }
             runCatching {
