@@ -630,6 +630,17 @@ fun AimobixRoot(
                         refreshIpNow(settleDelayMs = 850L)
                     }
                 },
+                onSelectAutoConfig = { protocolFilter ->
+                    AimobixVpnService.selectServer(
+                        context,
+                        settings.selectedMethodId,
+                        LanternServers.AUTO_TAG,
+                        protocolFilter,
+                    )
+                    if (isConnected && settings.autoRefreshIp) {
+                        refreshIpNow(settleDelayMs = 850L)
+                    }
+                },
                 onManualUpdate = { protocolFilter ->
                     AimobixVpnService.refreshServers(
                         context = context,

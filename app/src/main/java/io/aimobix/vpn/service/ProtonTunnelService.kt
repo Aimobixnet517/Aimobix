@@ -19,6 +19,7 @@ import com.wireguard.android.backend.Tunnel
 import com.wireguard.config.Config
 import io.aimobix.vpn.MainActivity
 import io.aimobix.vpn.R
+import io.aimobix.vpn.engine.proton.ProtonRelayRecoveryPolicy
 import io.aimobix.vpn.engine.proton.ProtonSession
 import io.aimobix.vpn.engine.proton.ProtonStealthRelay
 import io.aimobix.vpn.security.SecureVault
@@ -366,7 +367,13 @@ class ProtonTunnelService : VpnService() {
         }
 
         val startAt = SystemClock.elapsedRealtime()
-        val maxDeadline = startAt + if (relay != null) RELAY_DATA_WAIT_MS else HANDSHAKE_WAIT_MS
+        // For relay attempts, allow one WireGuard initiation retransmission and a reply window;
+        // the shorter deadline closed the relay as its replacement dial wave became usable.
+        val maxDeadline = startAt + if (relay != null) {
+            ProtonRelayRecoveryPolicy.RELAY_VERIFY_TIMEOUT_MS
+        } else {
+            HANDSHAKE_WAIT_MS
+        }
         var handshakeLogged = false
         var handshakeAt = 0L
         var gotRealData = false
@@ -739,7 +746,6 @@ class ProtonTunnelService : VpnService() {
         private const val ACTIVE_WG_FILE = ".active_wg.enc"
         private const val ERROR_FILE = "last_proton_error.txt"
         private const val HANDSHAKE_WAIT_MS = 3_500L
-        private const val RELAY_DATA_WAIT_MS = 6_500L
 
         private fun activeConfigFile(context: Context): File =
             File(File(context.filesDir, "proton").apply { mkdirs() }, ACTIVE_WG_FILE)

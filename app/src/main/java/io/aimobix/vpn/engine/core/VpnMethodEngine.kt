@@ -35,7 +35,7 @@ interface VpnMethodEngine {
     suspend fun refreshServerConfigs(fetchRemote: Boolean = false, protocolFilter: String = "wireguard"): List<ServerConfigItem> = emptyList()
     suspend fun testServerConfigs(protocolFilter: String = "wireguard") {}
     suspend fun testSingleServerConfig(tag: String) {}
-    suspend fun selectServerConfig(tag: String) {}
+    suspend fun selectServerConfig(tag: String, protocolFilter: String? = null) {}
     fun selectedServerTag(): String = AUTO_SERVER_TAG
 
     fun isRunning(): Boolean

@@ -1516,7 +1516,9 @@ private class RealLanternBridge : LanternBridge {
         private const val CONNECTED_POLL_ATTEMPTS = 12
         private const val CONNECTED_POLL_INTERVAL_MS = 250L
         private const val CONFIG_NUDGE_COOLDOWN_MS = 12_000L
-        private const val SERVER_TEST_POLL_COUNT = 10
-        private const val SERVER_TEST_POLL_INTERVAL_MS = 1_200L
+        // Poll the native URL-test history frequently enough to publish each server shortly
+        // after it completes, while keeping the same 12-second overall observation window.
+        private const val SERVER_TEST_POLL_COUNT = 40
+        private const val SERVER_TEST_POLL_INTERVAL_MS = 300L
     }
 }

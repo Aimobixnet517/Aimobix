@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.animateItem
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -50,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
 import io.aimobix.vpn.engine.lantern.LanternServers
 import io.aimobix.vpn.engine.proton.ProtonProtocol
+import io.aimobix.vpn.engine.proton.ProtonStore
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.ServerLocationGroup
 import io.aimobix.vpn.model.ServerProbeStatus
@@ -91,6 +94,7 @@ import kotlinx.coroutines.launch
  *    right beside each config (`WireGuard`, `OpenVPN UDP`, `OpenVPN TCP`), live protocol filter chips,
  *    search box, **Test All**, AND a **per-config `Test` button** beside every single entry!
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LanternConfigsSheet(
     visible: Boolean,
@@ -102,6 +106,7 @@ fun LanternConfigsSheet(
     isProtonMode: Boolean = false,
     activeConfigTag: String = "",
     onSelectConfig: (String) -> Unit,
+    onSelectAutoConfig: ((String) -> Unit)? = null,
     onManualUpdate: (String) -> Unit,
     onTestAll: ((String) -> Unit)? = null,
     onTestSingle: ((String) -> Unit)? = null,
@@ -115,11 +120,13 @@ fun LanternConfigsSheet(
     val dismissThresholdPx = with(density) { 100.dp.toPx() }
     val expandedLocations = remember { mutableStateMapOf<String, Boolean>() }
     val animatedConfigRows = remember { mutableStateMapOf<String, Boolean>() }
+    val protonRowPositions = remember { mutableStateMapOf<String, Int>() }
+    val lanternRowPositions = remember { mutableStateMapOf<String, Int>() }
 
     var searchQuery by remember { mutableStateOf("") }
-    // Default Proton tab strictly to WireGuard (in-app native engine) so tapping Test ONLY pings the active tab (never all 339!)
+    // Keep the Auto tab/protocol choice in sync across sheet closes and process restarts.
     var protoFilter by remember(isProtonMode) {
-        mutableStateOf(if (isProtonMode) ProtonProtocol.WIREGUARD.key else "all")
+        mutableStateOf(if (isProtonMode) ProtonStore.getSelectedProtocolFilter() else "all")
     }
 
     if (visible) {
@@ -168,8 +175,7 @@ fun LanternConfigsSheet(
     val protonRowOrder = remember(protonFiltered) {
         protonFiltered.mapIndexed { index, item -> item.tag to index }.toMap()
     }
-    val isAutoProbeRunning = isTesting &&
-        (!isProtonMode || protoFilter == "all" || protoFilter == ProtonProtocol.WIREGUARD.key)
+    val isAutoProbeRunning = isTesting
 
     val infinite = rememberInfiniteTransition(label = "configsTestAnim")
     val spin by infinite.animateFloat(
@@ -560,11 +566,11 @@ fun LanternConfigsSheet(
                     val isOvpnTab = protoFilter == ProtonProtocol.OPENVPN_UDP.key || protoFilter == ProtonProtocol.OPENVPN_TCP.key
                     val bannerText = when {
                         tabFailedAll ->
-                            if (copy.protonFilterAll == "همه") "تست مستقیم TCP مسدود است (0/${protonFiltered.size}) — روی Auto و دکمهٔ اتصال بزن تا با WireGuard واقعی تست و وصل شود، یا اول Lantern را روشن کن."
-                            else "Direct TCP test blocked (0/${protonFiltered.size}) — tap Auto & Connect to test real WireGuard directly, or enable Lantern first."
+                            if (copy.protonFilterAll == "همه") "آزمایش دسترسی TCP/TLS نتیجه‌ای نداشت (0/${protonFiltered.size})؛ این تست handshake تونل نیست و اتصال واقعی هنگام Connect تأیید می‌شود."
+                            else "No TCP/TLS reachability result (0/${protonFiltered.size}); this is not a VPN handshake. Connect verifies the actual tunnel."
                         isOvpnTab ->
-                            if (copy.protonFilterAll == "همه") "این تب مخصوص خروجی .ovpn (نگه‌داشتن طولانی) است؛ اتصال مستقیم درون برنامه از WireGuard استفاده می‌کند."
-                            else "OpenVPN rows are for .ovpn export (long-press). In-app connections run WireGuard."
+                            if (copy.protonFilterAll == "همه") "Auto در همین تب OpenVPN را آزمایش و وصل می‌کند؛ برای دریافت فایل .ovpn ردیف را نگه دارید."
+                            else "Auto tests and connects with this OpenVPN protocol; long-press a row to export its .ovpn file."
                         else -> copy.protonLongPressHint
                     }
                     Text(
@@ -586,14 +592,20 @@ fun LanternConfigsSheet(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 val isAutoSelected = selectedTag.isBlank() || selectedTag == LanternServers.AUTO_TAG
-                val fastestProton = remember(configs, isProtonMode) {
+                val fastestProton = remember(configs, isProtonMode, protoFilter) {
                     if (!isProtonMode) null
                     else configs
                         .filter {
-                            it.protocolKind == ProtonProtocol.WIREGUARD.key &&
+                            (protoFilter == "all" || it.protocolKind == protoFilter) &&
                                 it.delayMs > 0 && it.status != ServerProbeStatus.FAILED
                         }
                         .minByOrNull { it.delayMs }
+                }
+                val autoProtocolBadge = when (protoFilter) {
+                    ProtonProtocol.WIREGUARD.key -> ProtonProtocol.WIREGUARD.badge
+                    ProtonProtocol.OPENVPN_UDP.key -> ProtonProtocol.OPENVPN_UDP.badge
+                    ProtonProtocol.OPENVPN_TCP.key -> ProtonProtocol.OPENVPN_TCP.badge
+                    else -> copy.protonFilterAll
                 }
                 ServerConfigRow(
                     flag = "✨",
@@ -602,15 +614,15 @@ fun LanternConfigsSheet(
                         val isFaCopy = copy.protonFilterAll == "همه"
                         when {
                             fastestProton != null ->
-                                if (isFaCopy) "سریع‌ترین تست‌شده: ${fastestProton.country} (${fastestProton.delayMs}ms) — به ترتیب پینگ وصل می‌شود"
-                                else "Fastest: ${fastestProton.country} (${fastestProton.delayMs}ms) — connects top-down"
+                                if (isFaCopy) "سریع‌ترین در $autoProtocolBadge: ${fastestProton.country} (${fastestProton.delayMs}ms) — با همان پروتکل وصل می‌شود"
+                                else "Fastest in $autoProtocolBadge: ${fastestProton.country} (${fastestProton.delayMs}ms) — connects using that protocol"
                             else ->
-                                if (isFaCopy) "پینگ‌دارهای سالم اول نمایش داده و تست می‌شوند"
-                                else "Working pinged servers appear & connect first"
+                                if (isFaCopy) "بهترین گزینه از مجموعهٔ $autoProtocolBadge پس از تست واقعی انتخاب می‌شود"
+                                else "Auto picks the best measured server from $autoProtocolBadge; Connect verifies the VPN tunnel"
                         }
                     } else copy.configsAutoDesc,
-                    protocolBadge = if (isProtonMode) "WireGuard" else "",
-                    protocolKind = if (isProtonMode) ProtonProtocol.WIREGUARD.key else "",
+                    protocolBadge = if (isProtonMode) autoProtocolBadge else "",
+                    protocolKind = if (isProtonMode && protoFilter != "all") protoFilter else "",
                     status = if (isAutoProbeRunning) ServerProbeStatus.TESTING else ServerProbeStatus.ONLINE_FAST,
                     delayMs = 0,
                     selected = isAutoSelected,
@@ -622,7 +634,11 @@ fun LanternConfigsSheet(
                     onToggleExpand = null,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelectConfig(LanternServers.AUTO_TAG)
+                        if (isProtonMode && onSelectAutoConfig != null) {
+                            onSelectAutoConfig(protoFilter)
+                        } else {
+                            onSelectConfig(LanternServers.AUTO_TAG)
+                        }
                     },
                 )
 
@@ -723,6 +739,7 @@ fun LanternConfigsSheet(
 
                                 Column(
                                     modifier = Modifier
+                                        .animateItem()
                                         .fillMaxWidth()
                                         .glassSurface(
                                             shape = RoundedCornerShape(16.dp),
@@ -871,44 +888,49 @@ fun LanternConfigsSheet(
                                                     color = pColor,
                                                     modifier = Modifier.padding(start = 6.dp),
                                                 )
-                                                protoNodes.forEach { node ->
+                                                protoNodes.forEachIndexed { rowOrder, node ->
                                                     val rowTesting = node.isTesting || node.tag in testingTags
                                                     val serverLabel = node.serverName.ifBlank { node.city.ifBlank { node.tag } }
-                                                    ConfigRowEntrance(
-                                                        tag = node.tag,
-                                                        order = protonRowOrder[node.tag] ?: 0,
-                                                        appearedRows = animatedConfigRows,
-                                                    ) {
-                                                        ServerConfigRow(
-                                                            flag = LanternServers.countryFlag(node.countryCode),
-                                                            title = countryName,
-                                                            subtitle = serverLabel,
-                                                            protocolBadge = node.protocolBadge,
-                                                            protocolKind = node.protocolKind,
-                                                            status = if (rowTesting) ServerProbeStatus.TESTING else node.status,
-                                                            delayMs = node.delayMs,
-                                                            selected = !isAutoSelected && node.tag == selectedTag,
-                                                            active = node.tag == activeConfigTag,
-                                                            pulseAlpha = pulseAlpha,
-                                                            copy = copy,
-                                                            isAutoRow = false,
-                                                            isProtonRow = true,
-                                                            nodeCount = 0,
-                                                            expanded = false,
-                                                            onToggleExpand = null,
-                                                            onTestSingle = if (onTestSingle != null) ({ onTestSingle(node.tag) }) else null,
-                                                            isSingleTesting = rowTesting,
-                                                            onExportOvpn = null,
-                                                            onLongClick = if (onExportOvpn != null) ({
-                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                onExportOvpn(node.tag)
-                                                            }) else null,
-                                                            onClick = {
-                                                                // Always select on tap (including OpenVPN UDP & TCP)!
-                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                onSelectConfig(node.tag)
-                                                            },
-                                                        )
+                                                    val placementKey = "$protoFilter|$countryName|${proto.key}|${node.tag}"
+                                                    key(placementKey) {
+                                                        ConfigRowPlacement(placementKey, rowOrder, protonRowPositions) {
+                                                            ConfigRowEntrance(
+                                                                tag = node.tag,
+                                                                order = protonRowOrder[node.tag] ?: 0,
+                                                                appearedRows = animatedConfigRows,
+                                                            ) {
+                                                                ServerConfigRow(
+                                                                    flag = LanternServers.countryFlag(node.countryCode),
+                                                                    title = countryName,
+                                                                    subtitle = serverLabel,
+                                                                    protocolBadge = node.protocolBadge,
+                                                                    protocolKind = node.protocolKind,
+                                                                    status = if (rowTesting) ServerProbeStatus.TESTING else node.status,
+                                                                    delayMs = node.delayMs,
+                                                                    selected = !isAutoSelected && node.tag == selectedTag,
+                                                                    active = node.tag == activeConfigTag,
+                                                                    pulseAlpha = pulseAlpha,
+                                                                    copy = copy,
+                                                                    isAutoRow = false,
+                                                                    isProtonRow = true,
+                                                                    nodeCount = 0,
+                                                                    expanded = false,
+                                                                    onToggleExpand = null,
+                                                                    onTestSingle = if (onTestSingle != null) ({ onTestSingle(node.tag) }) else null,
+                                                                    isSingleTesting = rowTesting,
+                                                                    onExportOvpn = null,
+                                                                    onLongClick = if (onExportOvpn != null) ({
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                        onExportOvpn(node.tag)
+                                                                    }) else null,
+                                                                    onClick = {
+                                                                        // Always select on tap (including OpenVPN UDP & TCP)!
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        onSelectConfig(node.tag)
+                                                                    },
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -941,12 +963,14 @@ fun LanternConfigsSheet(
                         ) {
                             items(lanternGroups, key = { "loc_${it.key}" }) { group ->
                                 LocationGroupItem(
+                                    modifier = Modifier.animateItem(),
                                     group = group,
                                     selectedTag = selectedTag,
                                     isAutoSelected = isAutoSelected,
                                     expanded = expandedLocations[group.key] == true,
                                     pulseAlpha = pulseAlpha,
                                     copy = copy,
+                                    rowPositions = lanternRowPositions,
                                     onToggleExpand = {
                                         expandedLocations[group.key] = !(expandedLocations[group.key] ?: false)
                                     },
@@ -982,7 +1006,7 @@ fun LanternConfigsSheet(
                                         node.type.takeIf { it.isNotBlank() }?.uppercase(),
                                         node.serverHost.takeIf { it.isNotBlank() },
                                     ).joinToString(" • ").ifBlank { node.tag }
-                                    Column {
+                                    Column(modifier = Modifier.animateItem()) {
                                         ServerConfigRow(
                                             flag = LanternServers.countryFlag(node.countryCode),
                                             title = title,
@@ -1041,12 +1065,14 @@ private fun ProtocolFilterChip(
 
 @Composable
 private fun LocationGroupItem(
+    modifier: Modifier = Modifier,
     group: ServerLocationGroup,
     selectedTag: String,
     isAutoSelected: Boolean,
     expanded: Boolean,
     pulseAlpha: Float,
     copy: AimobixCopy,
+    rowPositions: MutableMap<String, Int>,
     onToggleExpand: () -> Unit,
     onSelectTag: (String) -> Unit,
 ) {
@@ -1063,7 +1089,10 @@ private fun LocationGroupItem(
         add(best.type.ifBlank { "Lantern" }.uppercase())
     }.joinToString(" • ")
 
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(
+        modifier = modifier.animateContentSize(tween(220, easing = FastOutSlowInEasing)),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
         ServerConfigRow(
             flag = LanternServers.countryFlag(group.countryCode),
             title = title,
@@ -1089,31 +1118,73 @@ private fun LocationGroupItem(
                     .padding(start = 18.dp, end = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                group.servers.forEach { node ->
+                group.servers.forEachIndexed { index, node ->
                     val nodeSub = listOfNotNull(
                         node.type.takeIf { it.isNotBlank() }?.uppercase(),
                         node.serverHost.takeIf { it.isNotBlank() },
                     ).joinToString(" • ").ifBlank { node.tag }
-                    ServerConfigRow(
-                        flag = "•",
-                        title = node.tag,
-                        subtitle = nodeSub,
-                        protocolBadge = "",
-                        protocolKind = "",
-                        status = node.status,
-                        delayMs = node.delayMs,
-                        selected = !isAutoSelected && node.tag == selectedTag,
-                        pulseAlpha = pulseAlpha,
-                        copy = copy,
-                        isAutoRow = false,
-                        nodeCount = 0,
-                        expanded = false,
-                        onToggleExpand = null,
-                        onClick = { onSelectTag(node.tag) },
-                    )
+                    val rowKey = "${group.key}|${node.tag}"
+                    key(rowKey) {
+                        ConfigRowPlacement(rowKey, index, rowPositions) {
+                            ServerConfigRow(
+                                flag = "•",
+                                title = node.tag,
+                                subtitle = nodeSub,
+                                protocolBadge = "",
+                                protocolKind = "",
+                                status = node.status,
+                                delayMs = node.delayMs,
+                                selected = !isAutoSelected && node.tag == selectedTag,
+                                pulseAlpha = pulseAlpha,
+                                copy = copy,
+                                isAutoRow = false,
+                                nodeCount = 0,
+                                expanded = false,
+                                onToggleExpand = null,
+                                onClick = { onSelectTag(node.tag) },
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+private const val CONFIG_ROW_ESTIMATED_STEP_DP = 73
+
+/**
+ * `LocationGroupItem` and Proton's per-country sections use Columns rather than nested
+ * scrollable lists. Preserve each keyed row's previous visual slot and animate the inverse
+ * displacement when its latency-based order changes.
+ */
+@Composable
+private fun ConfigRowPlacement(
+    rowKey: String,
+    order: Int,
+    previousOrders: MutableMap<String, Int>,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val translationY = remember(rowKey) { Animatable(0f) }
+    LaunchedEffect(rowKey, order) {
+        val previousOrder = previousOrders[rowKey]
+        previousOrders[rowKey] = order
+        if (previousOrder != null && previousOrder != order) {
+            val rowStepPx = with(density) { CONFIG_ROW_ESTIMATED_STEP_DP.dp.toPx() }
+            translationY.snapTo((previousOrder - order) * rowStepPx)
+            translationY.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(260, easing = FastOutSlowInEasing),
+            )
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { this.translationY = translationY.value },
+    ) {
+        content()
     }
 }
 

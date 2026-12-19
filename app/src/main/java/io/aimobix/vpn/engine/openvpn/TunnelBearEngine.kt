@@ -34,19 +34,30 @@ import java.net.InetAddress
  * Runs the official OpenVPN 3 C++ core through [OpenVpnNative] against a
  * self-contained TunnelBear profile, with credentials stored encrypted via
  * [io.aimobix.vpn.security.SecureVault]. The native core drives Android's
- * VpnService.Builder through [TunnelBearTunnelCallback] (address/route/DNS
+ * VpnService.Builder through [OpenVpnTunnelCallbackAdapter] (address/route/DNS
  * accumulation → single establish()).
  */
-internal fun isTunnelBearCertificateFailure(name: String, info: String): Boolean =
+internal fun isOpenVpnCertificateFailure(name: String, info: String): Boolean =
     name.contains("CERT_VERIFY_FAIL", ignoreCase = true) ||
         info.contains("X509 - Certificate verification failed", ignoreCase = true)
 
+internal fun isTunnelBearCertificateFailure(name: String, info: String): Boolean =
+    isOpenVpnCertificateFailure(name, info)
+
+internal fun formatOpenVpnFailure(providerLabel: String, name: String, info: String): String {
+    if (isOpenVpnCertificateFailure(name, info)) {
+        return "$providerLabel server certificate could not be verified. Check the device date/time and refresh the VPN profiles. " +
+            "TLS validation is never bypassed for an expired or untrusted certificate."
+    }
+    return "OpenVPN: $name${if (info.isNotBlank()) " — $info" else ""}"
+}
+
 internal fun formatTunnelBearOpenVpnFailure(name: String, info: String): String {
-    if (isTunnelBearCertificateFailure(name, info)) {
+    if (isOpenVpnCertificateFailure(name, info)) {
         return "TunnelBear server certificate could not be verified. Check the device date/time and refresh the VPN profiles. " +
             "TLS validation is never bypassed for an expired or untrusted certificate; this is not an account-password failure."
     }
-    return "OpenVPN: $name${if (info.isNotBlank()) " — $info" else ""}"
+    return formatOpenVpnFailure("TunnelBear", name, info)
 }
 
 internal fun tunnelBearConnectionCandidates(
@@ -200,12 +211,14 @@ class TunnelBearEngine : VpnMethodEngine {
             lastLocation = profile.country
             established = false
 
-            val callback = TunnelBearTunnelCallback(
+            val callback = OpenVpnTunnelCallbackAdapter(
                 builder = builder,
                 vpnService = vpnService,
                 policy = policy,
                 context = ctx,
-                profileCountry = profile.country,
+                providerLabel = "TunnelBear",
+                sessionLabel = profile.country,
+                authFailureMessage = "TunnelBear rejected the saved credentials. Check the account email and password.",
                 onConnected = {
                     established = true
                     if (!connected.isCompleted) connected.complete(Unit)
@@ -526,7 +539,7 @@ class TunnelBearEngine : VpnMethodEngine {
         }
     }
 
-    override suspend fun selectServerConfig(tag: String) {
+    override suspend fun selectServerConfig(tag: String, protocolFilter: String?) {
         val ctx = appContext ?: io.aimobix.vpn.AimobixApp.appContextOrNull ?: return
         appContext = ctx
         TunnelBearStore(ctx).selectTag(tag)
@@ -546,12 +559,14 @@ class TunnelBearEngine : VpnMethodEngine {
  * the app's DNS settings (custom IPv4/IPv6 modes) with profile-pushed DNS as
  * the automatic fallback — plus split-tunnel exclusions from the policy.
  */
-private class TunnelBearTunnelCallback(
+internal class OpenVpnTunnelCallbackAdapter(
     private val builder: VpnService.Builder,
     private val vpnService: VpnService,
     private val policy: GlobalVpnPolicy,
     private val context: Context,
-    private val profileCountry: String,
+    private val providerLabel: String,
+    private val sessionLabel: String,
+    private val authFailureMessage: String,
     private val onConnected: () -> Unit,
     private val onCoreError: (message: String, certificateFailure: Boolean) -> Unit,
 ) : OpenVpnTunnelCallback {
@@ -685,23 +700,22 @@ private class TunnelBearTunnelCallback(
             info.contains("authentication failed", ignoreCase = true)
         when {
             event == "CONNECTED" && !error -> {
-                AppLog.info(LogCategory.VPN, "OpenVPN event CONNECTED ($profileCountry)")
-                VpnStateBus.updateDetail("TunnelBear connected; securing the tunnel…")
+                AppLog.info(LogCategory.VPN, "$providerLabel OpenVPN event CONNECTED ($sessionLabel)")
+                VpnStateBus.updateDetail("$providerLabel connected; securing the tunnel…")
                 onConnected()
             }
             authRejected -> {
-                val message = "TunnelBear rejected the saved credentials. Check the account email and password."
-                AppLog.warn(LogCategory.VPN, "OpenVPN authentication rejected by TunnelBear")
-                VpnStateBus.updateDetail(message)
-                onCoreError(message, false)
+                AppLog.warn(LogCategory.VPN, "OpenVPN authentication rejected by $providerLabel")
+                VpnStateBus.updateDetail(authFailureMessage)
+                onCoreError(authFailureMessage, false)
             }
             fatal -> {
                 val technicalMessage = "OpenVPN: $name${if (info.isNotBlank()) " — $info" else ""}"
-                val certificateFailure = isTunnelBearCertificateFailure(name, info)
-                val message = formatTunnelBearOpenVpnFailure(name, info)
+                val certificateFailure = isOpenVpnCertificateFailure(name, info)
+                val message = formatOpenVpnFailure(providerLabel, name, info)
                 AppLog.warn(LogCategory.VPN, technicalMessage)
                 if (certificateFailure) {
-                    AppLog.warn(LogCategory.VPN, "TunnelBear TLS verification remained enabled; refusing the untrusted server certificate")
+                    AppLog.warn(LogCategory.VPN, "$providerLabel TLS validation remained enabled; refusing the untrusted server certificate")
                 }
                 VpnStateBus.updateDetail(message)
                 onCoreError(message, certificateFailure)
@@ -711,10 +725,10 @@ private class TunnelBearTunnelCallback(
             }
             else -> {
                 val progress = when (event) {
-                    "RESOLVE" -> "Resolving TunnelBear server…"
-                    "WAIT", "CONNECTING", "RECONNECTING" -> "Connecting to TunnelBear server…"
-                    "AUTH", "AUTH_PENDING" -> "Authenticating with TunnelBear…"
-                    "GET_CONFIG", "ASSIGN_IP", "ADD_ROUTES" -> "Preparing TunnelBear tunnel…"
+                    "RESOLVE" -> "Resolving $providerLabel server…"
+                    "WAIT", "CONNECTING", "RECONNECTING" -> "Connecting to $providerLabel server…"
+                    "AUTH", "AUTH_PENDING" -> "Authenticating with $providerLabel…"
+                    "GET_CONFIG", "ASSIGN_IP", "ADD_ROUTES" -> "Preparing $providerLabel tunnel…"
                     else -> ""
                 }
                 if (progress.isNotBlank()) VpnStateBus.updateDetail(progress)

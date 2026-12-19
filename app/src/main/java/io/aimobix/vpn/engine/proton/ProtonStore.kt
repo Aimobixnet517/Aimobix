@@ -46,6 +46,7 @@ object ProtonStore {
     private const val KEY_OVPN_CA = "ovpn_ca_pem"
     private const val KEY_OVPN_TLS_CRYPT = "ovpn_tls_crypt_pem"
     private const val KEY_SELECTED_TAG = "selected_tag"
+    private const val KEY_SELECTED_PROTOCOL_FILTER = "selected_protocol_filter"
     private const val KEY_LAST_WG_PORT = "last_wg_port"
     private const val KEY_LAST_WG_TAG = "last_wg_tag"
     private const val KEY_NEEDS_WEB_WIPE = "needs_web_wipe"
@@ -324,6 +325,31 @@ object ProtonStore {
             accountPrefs(activeStorageIdLocked())?.edit()
                 ?.putString(KEY_SELECTED_TAG, tag.ifBlank { ProtonConfigBuilder.AUTO_TAG })
                 ?.apply()
+        }
+    }
+
+    fun getSelectedProtocolFilter(): String = synchronized(lock) {
+        val stored = accountPrefs(activeStorageIdLocked())
+            ?.getString(KEY_SELECTED_PROTOCOL_FILTER, ProtonProtocol.WIREGUARD.key)
+            .orEmpty()
+        normalizeStoredProtocolFilter(stored)
+    }
+
+    fun setSelectedProtocolFilter(protocolFilter: String) {
+        val safeFilter = normalizeStoredProtocolFilter(protocolFilter)
+        synchronized(lock) {
+            accountPrefs(activeStorageIdLocked())?.edit()
+                ?.putString(KEY_SELECTED_PROTOCOL_FILTER, safeFilter)
+                ?.apply()
+        }
+    }
+
+    private fun normalizeStoredProtocolFilter(protocolFilter: String): String {
+        val normalized = protocolFilter.trim().lowercase(java.util.Locale.ROOT)
+        return if (normalized == "all" || ProtonProtocol.entries.any { it.key == normalized }) {
+            normalized
+        } else {
+            ProtonProtocol.WIREGUARD.key
         }
     }
 

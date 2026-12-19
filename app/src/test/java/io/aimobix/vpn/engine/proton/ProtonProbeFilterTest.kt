@@ -36,6 +36,24 @@ class ProtonProbeFilterTest {
     }
 
     @Test
+    fun `auto ranking follows the chosen protocol set and compares all protocols by measured latency`() {
+        val measured = listOf(
+            wireGuard.copy(delayMs = 42),
+            openVpnUdp.copy(delayMs = 18),
+            openVpnTcp.copy(delayMs = 27),
+        )
+
+        assertEquals(
+            listOf(openVpnTcp),
+            rankProtonServersForAuto(measured, "openvpn_tcp", "auto", "", emptyList()),
+        )
+        assertEquals(
+            listOf(openVpnUdp, openVpnTcp, wireGuard),
+            rankProtonServersForAuto(measured, "all", "auto", "", emptyList()),
+        )
+    }
+
+    @Test
     fun `config item retains the exact Proton server name`() {
         val server = wireGuard.copy(name = "NL-FREE#129")
         assertEquals("NL-FREE#129", server.toConfigItem(selectedTag = "", isTesting = false).serverName)

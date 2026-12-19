@@ -14,12 +14,9 @@ import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.service.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
@@ -713,7 +710,7 @@ object ProtonApiClient {
         }
     }
 
-    /** Real protocol-aware single-config reachability & RTT test (tries IPv6 Stealth TCP:443 FIRST when available!). */
+    /** Measures real endpoint RTT over the available TCP/TLS reachability paths; this is not a VPN handshake. */
     suspend fun probeSingleServerLatency(
         server: ProtonServer,
         context: Context? = null,
@@ -733,16 +730,20 @@ object ProtonApiClient {
         }
 
     /**
-     * Tests either ALL configs (`protocolFilter == "all"`) OR ONLY the active protocol tab
+     * Tests either ALL configs (`protocolFilter == "all"`) OR ONLY the selected protocol tab
      * (`"wireguard"`, `"openvpn_udp"`, `"openvpn_tcp"`). A blank value defaults to WireGuard;
-     * only an explicit `all` request performs a full sweep. Partial batch progress is saved cleanly.
+     * only an explicit `all` request performs a full sweep. Each endpoint result is saved and
+     * published immediately, rather than waiting for its former 20-endpoint chunk.
      *
-     * Multi-layer probe (matching `ProtonStealthRelay` lanes):
+     * The current measurement is a real TCP/TLS endpoint-reachability RTT, not a WireGuard or
+     * OpenVPN handshake and not proof that the VPN data path works. The protocol filter limits
+     * which rows are measured; the live Connect path performs the real tunnel verification.
+     *
+     * Probe details:
      *  - Uses the real physical non-VPN [Network] when available so measurements stay accurate
      *    even if another VPN (e.g. Lantern) is connected.
-     *  - Uses a clean randomized SNI (avoiding DPI keyword resets on `*.protonvpn.net`).
-     *  - Races RFC 8446 2-record TLS ClientHello fragmentation (PoriyaVali/mirage: 3/3 MCI+Irancell)
-     *    plus direct TLS on IPv6:443, IPv4:443, and alt port 8443/7770 with cellular-safe timeouts.
+     *  - Uses a randomized neutral SNI and fragmented TLS ClientHello before plain TLS fallback.
+     *  - Tries the endpoint TCP fallback ports (including IPv6:443) with cellular-safe timeouts.
      */
     suspend fun probeServersLatency(
         allServers: List<ProtonServer>,
@@ -760,74 +761,95 @@ object ProtonApiClient {
         if (targets.isEmpty()) return@withContext allServers
 
         val physicalNet: Network? = context?.let { runCatching { ProtonStealthRelay.findPhysicalNetwork(it) }.getOrNull() }
-        val semaphore = Semaphore(20)
         val uniqueTargets = targets
-            .map { Triple(it.entryIp.trim() to it.entryIpv6.trim(), it.domain, it.protocol) }
-            .distinctBy { "${it.first.first}|${it.first.second}" to it.third }
-            .filter { it.first.first.isNotBlank() || it.first.second.isNotBlank() }
+            .map { ProbeEndpoint(it.entryIp.trim(), it.entryIpv6.trim(), it.domain.trim(), it.protocol) }
+            .distinct()
+            .filter { it.ipv4.isNotBlank() || it.ipv6.isNotBlank() }
 
-        val rttMap = java.util.concurrent.ConcurrentHashMap<Pair<String, ProtonProtocol>, Int>()
-        val chunks = uniqueTargets.chunked(20)
+        val resultMutex = Mutex()
         var current = allServers
         var okCount = 0
         var failCount = 0
+        val probeOrder = compareBy<ProtonServer>(
+            { if (it.consecutiveFailures > 0) 2 else if (it.delayMs > 0) 0 else 1 },
+            { if (it.delayMs > 0) it.delayMs else Int.MAX_VALUE },
+            { it.tier },
+            { it.country },
+            { it.protocol.ordinal },
+            { it.loadPercent },
+        )
 
-        for (chunk in chunks) {
-            coroutineScope {
-                chunk.map { (ips, domain, proto) ->
-                    async {
-                        semaphore.withPermit {
-                            val (rtt, _) = probeHostForProtocol(
-                                hostV4 = ips.first,
-                                hostV6 = ips.second,
-                                domain = domain,
-                                protocol = proto,
-                                physicalNet = physicalNet,
-                            )
-                            rttMap["${ips.first}|${ips.second}" to proto] = rtt
+        // Publish each endpoint from its worker as soon as that probe completes; a slow
+        // peer no longer holds the rest of its former 20-server batch behind awaitAll().
+        runProtonProbesAsReady(
+            targets = uniqueTargets,
+            maxConcurrency = 20,
+            probe = { endpoint ->
+                probeHostForProtocol(
+                    hostV4 = endpoint.ipv4,
+                    hostV6 = endpoint.ipv6,
+                    domain = endpoint.domain,
+                    protocol = endpoint.protocol,
+                    physicalNet = physicalNet,
+                ).first
+            },
+            onResult = { endpoint, measured ->
+                resultMutex.withLock {
+                    current = current.map { server ->
+                        if (ProbeEndpoint.from(server) != endpoint) return@map server
+                        if (measured > 0) {
+                            server.copy(delayMs = measured, consecutiveFailures = 0)
+                        } else {
+                            server.copy(delayMs = 0, consecutiveFailures = server.consecutiveFailures + 1)
                         }
-                    }
-                }.awaitAll()
-            }
-            current = current.map { srv ->
-                val measured = rttMap["${srv.entryIp.trim()}|${srv.entryIpv6.trim()}" to srv.protocol] ?: return@map srv
-                if (measured > 0) srv.copy(delayMs = measured, consecutiveFailures = 0)
-                else srv.copy(delayMs = 0, consecutiveFailures = srv.consecutiveFailures + 1)
-            }
+                    }.sortedWith(probeOrder)
+                    if (measured > 0) okCount++ else failCount++
+                    // Update the live table before encrypted disk persistence so storage I/O
+                    // cannot delay the just-completed server's visible result.
+                    onBatchUpdated(current)
+                    ProtonStore.saveServers(current)
+                }
+            },
+        )
+
+        // An unprobeable row set is still returned in the same useful order as a completed run.
+        if (uniqueTargets.isEmpty()) {
+            current = current.sortedWith(probeOrder)
             ProtonStore.saveServers(current)
             onBatchUpdated(current)
         }
-        uniqueTargets.forEach { (ips, _, proto) ->
-            if ((rttMap["${ips.first}|${ips.second}" to proto] ?: -1) > 0) okCount++ else failCount++
-        }
-        val sorted = current.sortedWith(
-            compareBy<ProtonServer>(
-                { if (it.consecutiveFailures > 0) 2 else if (it.delayMs > 0) 0 else 1 },
-                { if (it.delayMs > 0) it.delayMs else Int.MAX_VALUE },
-                { it.tier },
-                { it.country },
-                { it.protocol.ordinal },
-                { it.loadPercent },
-            )
-        )
-        ProtonStore.saveServers(sorted)
-        onBatchUpdated(sorted)
         AppLog.info(LogCategory.PROTON, "Tab test [$filterKey] finished: $okCount reachable, $failCount failed (physNet=${physicalNet != null})")
         if (okCount == 0 && failCount > 0 && filterKey != "all") {
             AppLog.warn(
                 LogCategory.PROTON,
-                "All [$filterKey] tests timed out on current network — ISP may drop TCP 443/8443 directly; Auto Mode will still race Stealth/frag/UDP on Connect."
+                "All [$filterKey] TCP/TLS endpoint probes failed on this network; this does not replace a real VPN handshake/data-path verification on Connect."
             )
         }
-        sorted
+        current
+    }
+
+    private data class ProbeEndpoint(
+        val ipv4: String,
+        val ipv6: String,
+        val domain: String,
+        val protocol: ProtonProtocol,
+    ) {
+        companion object {
+            fun from(server: ProtonServer) = ProbeEndpoint(
+                ipv4 = server.entryIp.trim(),
+                ipv6 = server.entryIpv6.trim(),
+                domain = server.domain.trim(),
+                protocol = server.protocol,
+            )
+        }
     }
 
     private data class ProbeAttempt(val host: String, val port: Int, val fragmentTls: Boolean)
 
     /**
-     * Sends a browser-compatible TLS 1.2 `ClientHello` **with a neutral randomized SNI** (avoiding
-     * DPI keyword resets on `*.protonvpn.*`) and tries 2-record TLS fragmentation (RFC 8446 §5.1,
-     * MCI+Irancell 3/3 Sep 2026) before plain TLS fallback across official Proton ports.
+     * Sends a real browser-compatible TLS 1.2 `ClientHello` with a neutral randomized SNI and
+     * tries two-record fragmentation before plain TLS fallback. This confirms TCP/TLS endpoint
+     * reachability only; it does not authenticate an OpenVPN or WireGuard session.
      */
     private fun probeHostForProtocol(
         hostV4: String,

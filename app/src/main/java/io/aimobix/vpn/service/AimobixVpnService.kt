@@ -206,8 +206,9 @@ class AimobixVpnService : VpnService() {
             ACTION_SELECT_SERVER -> {
                 val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
                 val tag = intent.getStringExtra(EXTRA_SERVER_TAG).orEmpty()
+                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER)
                 serviceScope.launch {
-                    runCatching { MethodRegistry.engineFor(methodId).selectServerConfig(tag) }
+                    runCatching { MethodRegistry.engineFor(methodId).selectServerConfig(tag, protocolFilter) }
                         .onFailure { t -> AppLog.warn(LogCategory.SERVER, "selectServerConfig failed: ${describeThrowable(t)}") }
                 }
             }
@@ -746,13 +747,21 @@ class AimobixVpnService : VpnService() {
             }
         }
 
-        fun selectServer(context: Context, methodId: String, tag: String) {
+        fun selectServer(
+            context: Context,
+            methodId: String,
+            tag: String,
+            protocolFilter: String? = null,
+        ) {
             runCatching {
                 context.startService(
                     Intent(context, AimobixVpnService::class.java).apply {
                         action = ACTION_SELECT_SERVER
                         putExtra(EXTRA_METHOD_ID, methodId)
                         putExtra(EXTRA_SERVER_TAG, tag)
+                        if (!protocolFilter.isNullOrBlank()) {
+                            putExtra(EXTRA_PROTOCOL_FILTER, protocolFilter)
+                        }
                     }
                 )
             }

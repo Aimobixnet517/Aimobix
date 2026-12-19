@@ -16,8 +16,8 @@ enum class ProtonProtocol(
     val defaultPorts: List<Int>,
 ) {
     WIREGUARD("wireguard", "WireGuard", true, listOf(51820, 443, 88, 1224, 500, 4500)),
-    OPENVPN_UDP("openvpn_udp", "OpenVPN UDP", false, listOf(1194, 4569, 5060, 51820, 80)),
-    OPENVPN_TCP("openvpn_tcp", "OpenVPN TCP", false, listOf(443, 7770, 8443));
+    OPENVPN_UDP("openvpn_udp", "OpenVPN UDP", true, listOf(1194, 4569, 5060, 51820, 80)),
+    OPENVPN_TCP("openvpn_tcp", "OpenVPN TCP", true, listOf(443, 7770, 8443));
 
     companion object {
         fun fromKey(raw: String?): ProtonProtocol =
@@ -166,6 +166,42 @@ internal fun rankProtonServersForConnection(
             { if (it.consecutiveFailures > 0) 2 else if (it.delayMs > 0) 0 else 1 },
             { if (it.delayMs > 0 && it.consecutiveFailures == 0) it.delayMs else Int.MAX_VALUE },
             { if (lastWorkingTag.isNotBlank() && it.tag == lastWorkingTag) 0 else 1 },
+            {
+                val rank = preferredCountries.indexOf(it.countryCode.uppercase(Locale.ROOT))
+                if (rank >= 0) rank else Int.MAX_VALUE
+            },
+            { it.loadPercent },
+        )
+    )
+}
+
+/**
+ * Orders an Auto candidate set by measured endpoint RTT first, then the last-known-good
+ * status and stable Proton metadata. In the explicit WireGuard tab retain IPv6-first policy;
+ * for `all` the measured RTT compares the actual selected protocols in one shared set.
+ */
+internal fun rankProtonServersForAuto(
+    servers: List<ProtonServer>,
+    protocolFilter: String,
+    ipMode: String,
+    lastWorkingTag: String,
+    preferredCountries: List<String>,
+): List<ProtonServer> {
+    val filter = normalizeProtonProbeFilter(protocolFilter)
+    if (filter == ProtonProtocol.WIREGUARD.key) {
+        return rankProtonServersForConnection(servers, ipMode, lastWorkingTag, preferredCountries)
+    }
+    val protocolPreference = mapOf(
+        ProtonProtocol.WIREGUARD to 0,
+        ProtonProtocol.OPENVPN_TCP to 1,
+        ProtonProtocol.OPENVPN_UDP to 2,
+    )
+    return servers.sortedWith(
+        compareBy<ProtonServer>(
+            { if (it.consecutiveFailures > 0) 2 else if (it.delayMs > 0) 0 else 1 },
+            { if (it.delayMs > 0 && it.consecutiveFailures == 0) it.delayMs else Int.MAX_VALUE },
+            { protocolPreference[it.protocol] ?: Int.MAX_VALUE },
+            { if (it.tag == lastWorkingTag) 0 else 1 },
             {
                 val rank = preferredCountries.indexOf(it.countryCode.uppercase(Locale.ROOT))
                 if (rank >= 0) rank else Int.MAX_VALUE

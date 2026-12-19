@@ -231,7 +231,7 @@ data class AdBlockStatus(
     val isBaselineOnly: Boolean = true,
 )
 
-/** Method-specific settings for Proton VPN (WireGuard + Stealth TLS/TCP 443 + OpenVPN export). */
+/** Method-specific settings for Proton VPN (WireGuard/Stealth plus in-app OpenVPN UDP/TCP). */
 data class ProtonSettings(
     val preferOpenVpnExport: Boolean = false,
     val transportMode: String = "auto", // "auto" | "stealth" | "udp"
