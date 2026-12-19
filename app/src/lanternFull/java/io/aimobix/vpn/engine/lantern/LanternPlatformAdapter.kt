@@ -138,7 +138,7 @@ internal class LanternPlatformAdapter(
         while (v4.hasNext()) {
             val addr = v4.next()
             v4Addrs.add(addr.address() to addr.prefix())
-            runCatching { builder.addAddress(addr.address(), addr.prefix()) }
+            builder.addAddress(addr.address(), addr.prefix())
         }
 
         val v6Addrs = mutableListOf<Pair<String, Int>>()
@@ -146,7 +146,7 @@ internal class LanternPlatformAdapter(
         while (v6.hasNext()) {
             val addr = v6.next()
             v6Addrs.add(addr.address() to addr.prefix())
-            runCatching { builder.addAddress(addr.address(), addr.prefix()) }
+            builder.addAddress(addr.address(), addr.prefix())
         }
 
         val dnsServers = mutableListOf<String>()
@@ -169,7 +169,7 @@ internal class LanternPlatformAdapter(
                 }
                 dnsServers.addAll(finalDns)
                 for (server in finalDns) {
-                    runCatching { builder.addDnsServer(server) }
+                    builder.addDnsServer(server)
                 }
                 AppLog.info(
                     LogCategory.DNS,
@@ -181,89 +181,65 @@ internal class LanternPlatformAdapter(
                 val r4 = tunOptions.inet4RouteAddress
                 while (r4.hasNext()) {
                     val p = r4.next()
-                    runCatching {
-                        builder.addRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
-                        r4Count++
-                    }
+                    builder.addRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    r4Count++
                 }
                 if (r4Count == 0 && v4Addrs.isNotEmpty()) {
-                    runCatching {
-                        builder.addRoute("0.0.0.0", 0)
-                        r4Count = 1
-                    }
+                    builder.addRoute("0.0.0.0", 0)
+                    r4Count = 1
                 }
 
                 val r6 = tunOptions.inet6RouteAddress
                 while (r6.hasNext()) {
                     val p = r6.next()
-                    runCatching {
-                        builder.addRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
-                        r6Count++
-                    }
+                    builder.addRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    r6Count++
                 }
                 if (r6Count == 0) {
                     if (v6Addrs.isEmpty()) {
-                        runCatching {
-                            builder.addAddress("fdfe:dcba:9876::1", 126)
-                            v6Addrs.add("fdfe:dcba:9876::1" to 126)
-                        }
+                        builder.addAddress("fdfe:dcba:9876::1", 126)
+                        v6Addrs.add("fdfe:dcba:9876::1" to 126)
                     }
-                    runCatching {
-                        builder.addRoute(IpPrefix(InetAddress.getByName("::"), 0))
-                        r6Count = 1
-                    }
+                    builder.addRoute(IpPrefix(InetAddress.getByName("::"), 0))
+                    r6Count = 1
                 }
 
                 val e4 = tunOptions.inet4RouteExcludeAddress
                 while (e4.hasNext()) {
                     val p = e4.next()
-                    runCatching {
-                        builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
-                        e4Count++
-                    }
+                    builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    e4Count++
                 }
                 val e6 = tunOptions.inet6RouteExcludeAddress
                 while (e6.hasNext()) {
                     val p = e6.next()
-                    runCatching {
-                        builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
-                        e6Count++
-                    }
+                    builder.excludeRoute(IpPrefix(InetAddress.getByName(p.address()), p.prefix()))
+                    e6Count++
                 }
             } else {
                 val r4 = tunOptions.inet4RouteRange
                 while (r4.hasNext()) {
                     val p = r4.next()
-                    runCatching {
-                        builder.addRoute(p.address(), p.prefix())
-                        r4Count++
-                    }
+                    builder.addRoute(p.address(), p.prefix())
+                    r4Count++
                 }
                 val r6 = tunOptions.inet6RouteRange
                 while (r6.hasNext()) {
                     val p = r6.next()
-                    runCatching {
-                        builder.addRoute(p.address(), p.prefix())
-                        r6Count++
-                    }
+                    builder.addRoute(p.address(), p.prefix())
+                    r6Count++
                 }
                 if (r4Count == 0 && v4Addrs.isNotEmpty()) {
-                    runCatching {
-                        builder.addRoute("0.0.0.0", 0)
-                        r4Count = 1
-                    }
+                    builder.addRoute("0.0.0.0", 0)
+                    r4Count = 1
                 }
                 if (r6Count == 0) {
                     if (v6Addrs.isEmpty()) {
-                        runCatching {
-                            builder.addAddress("fdfe:dcba:9876::1", 126)
-                            v6Addrs.add("fdfe:dcba:9876::1" to 126)
-                        }
+                        builder.addAddress("fdfe:dcba:9876::1", 126)
+                        v6Addrs.add("fdfe:dcba:9876::1" to 126)
                     }
-                    runCatching {
-                        builder.addRoute("::", 0)
-                        r6Count = 1
-                    }
+                    builder.addRoute("::", 0)
+                    r6Count = 1
                 }
             }
         }
@@ -272,10 +248,10 @@ internal class LanternPlatformAdapter(
         var excludedApps = 0
         val targets = policy.effectiveExcludedPackages(vpnService.packageName)
         for (pkg in targets) {
-            runCatching {
-                builder.addDisallowedApplication(pkg)
-                excludedApps++
-            }
+            // A failed exclusion silently routes the user's excluded app through the VPN.
+            // Abort with a visible TUN setup error instead of claiming the requested policy applied.
+            builder.addDisallowedApplication(pkg)
+            excludedApps++
         }
         ConnectTrace.record(
             "openTun(mtu=$mtu v4=${v4Addrs.size} v6=${v6Addrs.size} " +
