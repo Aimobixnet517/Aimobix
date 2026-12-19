@@ -45,7 +45,13 @@ class ProtonProbeFilterTest {
 
         assertEquals(
             listOf(openVpnTcp),
-            rankProtonServersForAuto(measured, "openvpn_tcp", "auto", "", emptyList()),
+            rankProtonServersForAuto(
+                selectProtonProbeTargets(measured, "openvpn_tcp"),
+                "openvpn_tcp",
+                "auto",
+                "",
+                emptyList(),
+            ),
         )
         assertEquals(
             listOf(openVpnUdp, openVpnTcp, wireGuard),
