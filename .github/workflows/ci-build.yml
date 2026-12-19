@@ -365,11 +365,12 @@ jobs:
               names = set(z.namelist())
               assert 'AndroidManifest.xml' in names
               libabis = {n.split('/')[1] for n in names if n.startswith('lib/') and n.endswith('.so')}
-              if want:
-                  assert want in libabis, f'{path}: missing lib for {want}: {libabis}'
-              if forbid:
-                  assert forbid not in libabis, f'{path}: unexpected lib for {forbid}: {libabis}'
+              for w in [x for x in want.split(',') if x]:
+                  assert w in libabis, f'{path}: missing lib for {w}: {libabis}'
+              for f_ in [x for x in forbid.split(',') if x]:
+                  assert f_ not in libabis, f'{path}: unexpected lib for {f_}: {libabis}'
               assert all(z.getinfo(n).compress_type == 0 for n in names if n == 'resources.arsc')
+          print(f'::notice title=APK::verified {path.split("/")[-1]} ABIs={sorted(libabis)}')
           PYAPK
             echo "::notice title=APK::${NAME} ($(ls -lh "${OUT}" | awk '{print $5}')) ${ABIS}"
           }
