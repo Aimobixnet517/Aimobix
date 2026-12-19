@@ -641,6 +641,16 @@ fun AimobixRoot(
                         refreshIpNow(settleDelayMs = 850L)
                     }
                 },
+                onProtocolFilterChange = { protocolFilter ->
+                    // Persist the tab choice right away so the next Connect (and any
+                    // Auto-row connect) uses the OpenVPN/WireGuard tab the user sees.
+                    if (isProtonSelected) {
+                        runCatching {
+                            ProtonStore.init(context.applicationContext)
+                            ProtonStore.setSelectedProtocolFilter(protocolFilter)
+                        }
+                    }
+                },
                 onManualUpdate = { protocolFilter ->
                     AimobixVpnService.refreshServers(
                         context = context,

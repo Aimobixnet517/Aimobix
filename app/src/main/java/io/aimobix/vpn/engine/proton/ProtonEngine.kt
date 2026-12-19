@@ -1038,7 +1038,21 @@ class ProtonEngine : VpnMethodEngine {
             lastWorkingTag = ProtonStore.getLastWorkingWgTag(),
             preferredCountries = preferredCountries,
         )
-        return ranked.firstOrNull { it.isCustomImported } ?: ranked.firstOrNull()
+        val resolved = ranked.firstOrNull { it.isCustomImported } ?: ranked.firstOrNull()
+        if (resolved == null &&
+            (filter == ProtonProtocol.OPENVPN_UDP.key || filter == ProtonProtocol.OPENVPN_TCP.key) &&
+            !session.hasOpenVpnCreds
+        ) {
+            // Surface the real blocker instead of the generic "no config" message: WireGuard
+            // keeps working on this session while every OpenVPN candidate is dropped for the
+            // missing account-scoped OpenVPN username/password.
+            throw IllegalStateException(
+                "Proton OpenVPN credentials are missing for this account — sign in again via the " +
+                    "Proton account WebView so Aimobix can fetch the OpenVPN username/password, " +
+                    "then retry the OpenVPN tab",
+            )
+        }
+        return resolved
     }
 
     private fun resolveOpenVpnCandidates(

@@ -212,10 +212,19 @@ class TunnelBearEngine : VpnMethodEngine {
                 (MAX_PROFILE_ATTEMPTS - attempts + 1).coerceAtLeast(1),
             )
             val remainingBudgetMs = connectDeadlineMs - SystemClock.elapsedRealtime()
-            val perAttemptBudgetMs = remainingBudgetMs / attemptsRemaining
+            // Reserve a viable minimum window for every attempt still queued, but let THIS
+            // attempt (the preferred, fastest endpoint first) grow up to its desired handshake
+            // window. An even split by attemptsRemaining capped the first profile near ~20s
+            // while a bundle with several remote entries legitimately needs up to 55s to
+            // rotate through them — the preferred endpoint was being timed out before the
+            // core could reach its reachable remote entries.
+            val laterAttemptReserveMs = (attemptsRemaining - 1) * LATER_ATTEMPT_RESERVE_MS
+            val affordableMs = (
+                remainingBudgetMs - laterAttemptReserveMs - DATA_PATH_VERIFY_TIMEOUT_MS - 1_000L
+                ).coerceAtLeast(10_000L)
             val handshakeBudgetMs = minOf(
                 (22_000L + remoteCount * 9_000L).coerceAtMost(55_000L),
-                (perAttemptBudgetMs - DATA_PATH_VERIFY_TIMEOUT_MS - 1_000L).coerceAtLeast(10_000L),
+                affordableMs,
             )
             if (remainingBudgetMs <= DATA_PATH_VERIFY_TIMEOUT_MS + 10_000L) {
                 throw IllegalStateException("TunnelBear connect deadline is too close to verify another profile")
@@ -627,6 +636,9 @@ class TunnelBearEngine : VpnMethodEngine {
         private const val CONNECT_SERVICE_RESERVE_MS = 7_000L
         private const val TUNNELBEAR_START_BUDGET_MS = SpeedConfigProfile.CONNECT_TIMEOUT_MS - CONNECT_SERVICE_RESERVE_MS
         private const val DATA_PATH_VERIFY_TIMEOUT_MS = 7_000L
+        // Minimum viable window kept for every attempt still queued behind this one:
+        // min handshake (10s) + data-path verify (7s) + scheduling margin (1s).
+        private const val LATER_ATTEMPT_RESERVE_MS = 18_000L
         private val REMOTE_LINE = Regex("""(?m)^\s*remote\s+(\S+)(?:\s+(\d+))?""")
     }
 }

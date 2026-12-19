@@ -106,6 +106,7 @@ fun LanternConfigsSheet(
     activeConfigTag: String = "",
     onSelectConfig: (String) -> Unit,
     onSelectAutoConfig: ((String) -> Unit)? = null,
+    onProtocolFilterChange: ((String) -> Unit)? = null,
     onManualUpdate: (String) -> Unit,
     onTestAll: ((String) -> Unit)? = null,
     onTestSingle: ((String) -> Unit)? = null,
@@ -456,29 +457,44 @@ fun LanternConfigsSheet(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            // Persist every tab change immediately: Connect reads the stored
+                            // filter, so a chip tap that only lives in local state made the
+                            // OpenVPN tabs silently fall back to the stored WireGuard filter.
                             ProtocolFilterChip(
                                 label = copy.protonFilterAll,
                                 selected = protoFilter == "all",
                                 accent = AimobixColors.AmberGold,
-                                onClick = { protoFilter = "all" },
+                                onClick = {
+                                    protoFilter = "all"
+                                    onProtocolFilterChange?.invoke("all")
+                                },
                             )
                             ProtocolFilterChip(
                                 label = "WireGuard",
                                 selected = protoFilter == ProtonProtocol.WIREGUARD.key,
                                 accent = AimobixColors.ConnectedGreen,
-                                onClick = { protoFilter = ProtonProtocol.WIREGUARD.key },
+                                onClick = {
+                                    protoFilter = ProtonProtocol.WIREGUARD.key
+                                    onProtocolFilterChange?.invoke(ProtonProtocol.WIREGUARD.key)
+                                },
                             )
                             ProtocolFilterChip(
                                 label = "OpenVPN UDP",
                                 selected = protoFilter == ProtonProtocol.OPENVPN_UDP.key,
                                 accent = Color(0xFFFBBF24),
-                                onClick = { protoFilter = ProtonProtocol.OPENVPN_UDP.key },
+                                onClick = {
+                                    protoFilter = ProtonProtocol.OPENVPN_UDP.key
+                                    onProtocolFilterChange?.invoke(ProtonProtocol.OPENVPN_UDP.key)
+                                },
                             )
                             ProtocolFilterChip(
                                 label = "OpenVPN TCP",
                                 selected = protoFilter == ProtonProtocol.OPENVPN_TCP.key,
                                 accent = Color(0xFFA78BFA),
-                                onClick = { protoFilter = ProtonProtocol.OPENVPN_TCP.key },
+                                onClick = {
+                                    protoFilter = ProtonProtocol.OPENVPN_TCP.key
+                                    onProtocolFilterChange?.invoke(ProtonProtocol.OPENVPN_TCP.key)
+                                },
                             )
                         }
                         if (onTestAll != null) {
