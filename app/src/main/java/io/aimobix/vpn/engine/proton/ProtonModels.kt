@@ -148,6 +148,33 @@ internal fun selectProtonProbeTargets(
     protocolFilter: String,
 ): List<ProtonServer> = allServers.filter { matchesProtonProbeFilter(it, protocolFilter) }
 
+/**
+ * Connection ordering shared by Auto selection and backup candidates. Auto/IPv6 modes are
+ * IPv6-first by contract; a fast historical IPv4 probe must not push the only usable IPv6
+ * endpoints past the small backup window on networks that blackhole Proton IPv4 data.
+ */
+internal fun rankProtonServersForConnection(
+    servers: List<ProtonServer>,
+    ipMode: String,
+    lastWorkingTag: String,
+    preferredCountries: List<String>,
+): List<ProtonServer> {
+    val preferIpv6 = !ipMode.equals("ipv4", ignoreCase = true)
+    return servers.sortedWith(
+        compareBy<ProtonServer>(
+            { if (preferIpv6 && it.entryIpv6.isNotBlank()) 0 else 1 },
+            { if (it.consecutiveFailures > 0) 2 else if (it.delayMs > 0) 0 else 1 },
+            { if (it.delayMs > 0 && it.consecutiveFailures == 0) it.delayMs else Int.MAX_VALUE },
+            { if (lastWorkingTag.isNotBlank() && it.tag == lastWorkingTag) 0 else 1 },
+            {
+                val rank = preferredCountries.indexOf(it.countryCode.uppercase(Locale.ROOT))
+                if (rank >= 0) rank else Int.MAX_VALUE
+            },
+            { it.loadPercent },
+        )
+    )
+}
+
 data class ProtonAccountSummary(
     val id: String,
     val email: String,

@@ -26,10 +26,16 @@ private data class StoredTunnelBearAccount(
  */
 class TunnelBearStore(context: Context) {
 
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences("tunnelbear", Context.MODE_PRIVATE)
+        appContext.getSharedPreferences("tunnelbear", Context.MODE_PRIVATE)
     private val profileDir =
-        context.applicationContext.filesDir.resolve("tunnelbear").apply { mkdirs() }
+        appContext.filesDir.resolve("tunnelbear").apply { mkdirs() }
+    private val pinnedTunnelBearCaPem: String? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        runCatching {
+            appContext.assets.open(TUNNELBEAR_CA_ASSET).bufferedReader(Charsets.US_ASCII).use { it.readText() }
+        }.getOrNull()
+    }
 
     // ------------------------------------------------------------- accounts
 
@@ -173,8 +179,9 @@ class TunnelBearStore(context: Context) {
 
     /** Saves self-contained profiles to app-private storage; replaces any previous set. */
     fun saveProfiles(profiles: List<TunnelBearProfile>) {
+        val normalizedProfiles = profiles.map(::upgradeKnownTunnelBearCa)
         profileDir.listFiles()?.forEach { it.delete() }
-        for (profile in profiles) {
+        for (profile in normalizedProfiles) {
             runCatching {
                 profileDir.resolve("${profile.tag}.ovpn").writeText(profile.content, Charsets.UTF_8)
             }
@@ -182,7 +189,7 @@ class TunnelBearStore(context: Context) {
         prefs.edit()
             .putString(
                 KEY_PROFILE_META,
-                profiles.joinToString("\n") { "${it.tag}\t${it.country}" },
+                normalizedProfiles.joinToString("\n") { "${it.tag}\t${it.country}" },
             )
             .putInt(KEY_PROFILE_CACHE_VERSION, PROFILE_CACHE_VERSION)
             .putLong(KEY_DOWNLOADED_AT, System.currentTimeMillis())
@@ -205,7 +212,13 @@ class TunnelBearStore(context: Context) {
             if (!file.exists()) return@mapNotNull null
             runCatching {
                 val content = TunnelBearProfileParser.normalizeForOpenVpn3(file.readText(Charsets.UTF_8))
-                TunnelBearProfile(tag = parts[0], country = parts[1], content = content)
+                val cached = TunnelBearProfile(tag = parts[0], country = parts[1], content = content)
+                val upgraded = upgradeKnownTunnelBearCa(cached)
+                if (upgraded.content != content) {
+                    // Migrate already-downloaded bundles offline; don't reset the bundle's age.
+                    runCatching { file.writeText(upgraded.content, Charsets.UTF_8) }
+                }
+                upgraded
             }.getOrNull()
                 // Old builds persisted macOS AppleDouble junk ("._TunnelBear X.ovpn");
                 // never serve those profiles again — they crash the OpenVPN3 core.
@@ -213,11 +226,17 @@ class TunnelBearStore(context: Context) {
         }
     }
 
+    private fun upgradeKnownTunnelBearCa(profile: TunnelBearProfile): TunnelBearProfile =
+        pinnedTunnelBearCaPem?.let { pem ->
+            TunnelBearProfileParser.replaceKnownExpiredTunnelBearCa(profile, pem)
+        } ?: profile
+
     fun profileFor(tag: String): TunnelBearProfile? = profiles().firstOrNull { it.tag == tag }
 
     fun hasProfiles(): Boolean = profiles().isNotEmpty()
 
     companion object {
+        private const val TUNNELBEAR_CA_ASSET = "openvpn/tunnelbear-server-ca.crt"
         private const val KEY_EMAIL = "email"
         private const val KEY_PASSWORD = "password"
         private const val KEY_ACCOUNTS = "accounts_v2"

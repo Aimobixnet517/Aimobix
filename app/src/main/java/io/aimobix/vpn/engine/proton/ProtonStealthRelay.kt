@@ -208,7 +208,8 @@ class ProtonStealthRelay(
 
     private val appCtx = context.applicationContext
     private val physicalNet: Network? = findPhysicalNetwork(appCtx)
-    private val hasDeviceV6: Boolean = hasUsableIpv6(appCtx, physicalNet)
+    /** Whether the underlying (non-VPN) network currently has a usable IPv6 route. */
+    val hasDeviceV6: Boolean = hasUsableIpv6(appCtx, physicalNet)
     private val localUdp = DatagramSocket(0, InetAddressHolder.LOOPBACK)
     val localPort: Int = localUdp.localPort
 

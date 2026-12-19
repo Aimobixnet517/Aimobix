@@ -56,6 +56,12 @@ class TunnelBearOpenVpnTest {
         redirect-gateway def1
         """.trimIndent()
 
+    private fun resource(path: String): String =
+        javaClass.getResourceAsStream("/$path")
+            ?.bufferedReader(Charsets.US_ASCII)
+            ?.use { it.readText() }
+            ?: error("Missing test resource: $path")
+
     // ------------------------------------------------------- inlining
 
     @Test
@@ -272,6 +278,75 @@ class TunnelBearOpenVpnTest {
         assertEquals(1, profiles.size)
         assertTrue(profiles.single().content.contains("<ca>\n$caPem\n</ca>"))
         assertFalse(profiles.single().content.contains("NOT_THE_CA"))
+    }
+
+    @Test
+    fun `migrates only the known expired TunnelBear CA to the pinned community-mirror CA`() {
+        val expiredCa = resource("tunnelbear/expired-google-ca.pem")
+        val pinnedCa = resource("tunnelbear/pinned-mcafee-ca.pem")
+        val oldProfile = TunnelBearProfile(
+            tag = "germany",
+            country = "Germany",
+            content = """
+                client
+                remote de.lazerpenguin.com 443
+                remote-cert-tls server
+                <ca>
+                $expiredCa
+                </ca>
+            """.trimIndent(),
+        )
+
+        val upgraded = TunnelBearProfileParser.replaceKnownExpiredTunnelBearCa(
+            profile = oldProfile,
+            replacementCaPem = pinnedCa,
+            nowMs = 1_800_000_000_000L,
+        )
+
+        assertFalse(upgraded.content.contains(expiredCa.trim()))
+        assertTrue(upgraded.content.contains(pinnedCa.trim()))
+        val diagnostics = tunnelBearProfileTlsDiagnostics(upgraded, nowMs = 1_800_000_000_000L)
+        assertTrue(diagnostics.contains("11ce915bfd11722069f116dfa587c03c7a219e29109ee4954d4b11de82f3b18b:valid:"))
+        assertFalse(diagnostics.contains("6e7c12ddd3e7c73d5f5cf459d63636754177b7fd74c17eac706d3fc5f6d8ad35"))
+    }
+
+    @Test
+    fun `CA migration refuses other hosts unknown CAs invalid replacement and invalid device date`() {
+        val expiredCa = resource("tunnelbear/expired-google-ca.pem")
+        val pinnedCa = resource("tunnelbear/pinned-mcafee-ca.pem")
+        val providerProfile = TunnelBearProfile(
+            tag = "germany",
+            country = "Germany",
+            content = "remote de.lazerpenguin.com 443\n<ca>\n$expiredCa\n</ca>",
+        )
+
+        val otherHost = providerProfile.copy(content = providerProfile.content.replace("de.lazerpenguin.com", "vpn.example.net"))
+        assertEquals(
+            otherHost,
+            TunnelBearProfileParser.replaceKnownExpiredTunnelBearCa(otherHost, pinnedCa, 1_800_000_000_000L),
+        )
+        assertEquals(
+            providerProfile,
+            TunnelBearProfileParser.replaceKnownExpiredTunnelBearCa(
+                providerProfile,
+                pinnedCa.replace("MIICPT", "MIICPU"),
+                1_800_000_000_000L,
+            ),
+        )
+        assertEquals(
+            providerProfile,
+            TunnelBearProfileParser.replaceKnownExpiredTunnelBearCa(providerProfile, pinnedCa, 0L),
+        )
+        // Do not migrate before the legacy CA actually expires, even when the pinned CA is valid.
+        assertEquals(
+            providerProfile,
+            TunnelBearProfileParser.replaceKnownExpiredTunnelBearCa(providerProfile, pinnedCa, 1_730_000_000_000L),
+        )
+        val unknownCa = providerProfile.copy(content = providerProfile.content.replace(expiredCa, validCaPem))
+        assertEquals(
+            unknownCa,
+            TunnelBearProfileParser.replaceKnownExpiredTunnelBearCa(unknownCa, pinnedCa, 1_800_000_000_000L),
+        )
     }
 
     @Test

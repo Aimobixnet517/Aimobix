@@ -162,6 +162,81 @@ object TunnelBearProfileParser {
     }
 
     /**
+     * Replaces only the specifically identified, expired CA that is still present in older
+     * TunnelBear config bundles. The pinned candidate at `assets/openvpn/tunnelbear-server-ca.crt`
+     * is byte-identical to the CA used by the community profile mirror at MLM VPN Android commit
+     * `87961aa31fc6e34c0e7a1ab6d88d350856e9b946` for the same `de.lazerpenguin.com` endpoint. This
+     * is third-party corroboration, not an official TunnelBear publication or live-server check.
+     * The old pin was independently confirmed from downloaded profile diagnostics (expires 2025-01-30).
+     *
+     * This migration is deliberately narrow: it requires a `*.lazerpenguin.com` remote, the
+     * exact expired legacy certificate fingerprint, and a valid, self-signed CA matching the
+     * bundled replacement pin. Unknown CAs and profiles for other hosts are left untouched.
+     * OpenVPN's peer certificate and hostname checks remain enabled.
+     */
+    fun replaceKnownExpiredTunnelBearCa(
+        profile: TunnelBearProfile,
+        replacementCaPem: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): TunnelBearProfile {
+        if (!hasTunnelBearEndpoint(profile.content)) return profile
+
+        val replacementBlocks = CERTIFICATE_BLOCK.findAll(replacementCaPem).toList()
+        if (replacementBlocks.size != 1) return profile
+        val replacementPem = replacementBlocks.single().value.trim()
+        val replacementCert = parseCertificate(replacementPem) ?: return profile
+        if (
+            certificateSha256(replacementCert) != PINNED_MIRROR_TUNNELBEAR_CA_SHA256 ||
+            replacementCert.basicConstraints < 0 ||
+            replacementCert.subjectX500Principal != replacementCert.issuerX500Principal ||
+            nowMs < replacementCert.notBefore.time ||
+            nowMs > replacementCert.notAfter.time ||
+            runCatching { replacementCert.verify(replacementCert.publicKey) }.isFailure
+        ) {
+            return profile
+        }
+
+        var replaced = false
+        val updatedContent = CA_BLOCK.replace(profile.content) { caMatch ->
+            val caBody = caMatch.groupValues[1]
+            val updatedBody = CERTIFICATE_BLOCK.replace(caBody) cert@{ certMatch ->
+                val oldCert = parseCertificate(certMatch.value) ?: return@cert certMatch.value
+                if (
+                    certificateSha256(oldCert) == EXPIRED_TUNNELBEAR_CA_SHA256 &&
+                    nowMs > oldCert.notAfter.time
+                ) {
+                    replaced = true
+                    replacementPem
+                } else {
+                    certMatch.value
+                }
+            }
+            if (updatedBody == caBody) caMatch.value else "<ca>$updatedBody</ca>"
+        }
+        return if (replaced) profile.copy(content = updatedContent) else profile
+    }
+
+    private fun hasTunnelBearEndpoint(content: String): Boolean =
+        REMOTE_HOST.findAll(content).any { match ->
+            val host = match.groupValues[1]
+                .trim()
+                .removePrefix("[")
+                .removeSuffix("]")
+                .trimEnd('.')
+                .lowercase(java.util.Locale.ROOT)
+            host == TUNNELBEAR_HOST_SUFFIX.removePrefix(".") || host.endsWith(TUNNELBEAR_HOST_SUFFIX)
+        }
+
+    private fun parseCertificate(pem: String): X509Certificate? = runCatching {
+        CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(pem.toByteArray(Charsets.US_ASCII))) as? X509Certificate
+    }.getOrNull()
+
+    private fun certificateSha256(certificate: X509Certificate): String =
+        MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+
+    /**
      * Parses the zip bundle into profiles: every .ovpn/.ovpn.txt entry becomes a
      * self-contained [TunnelBearProfile]; PEM companions are kept for inlining.
      */
@@ -259,6 +334,15 @@ object TunnelBearProfileParser {
             baseName.equals(".DS_Store", ignoreCase = true)
     }
 
+    private const val EXPIRED_TUNNELBEAR_CA_SHA256 =
+        "6e7c12ddd3e7c73d5f5cf459d63636754177b7fd74c17eac706d3fc5f6d8ad35"
+    private const val PINNED_MIRROR_TUNNELBEAR_CA_SHA256 =
+        "11ce915bfd11722069f116dfa587c03c7a219e29109ee4954d4b11de82f3b18b"
+    private const val TUNNELBEAR_HOST_SUFFIX = ".lazerpenguin.com"
+
+    private val CA_BLOCK = Regex("""(?is)<ca>(.*?)</ca>""")
+    private val CERTIFICATE_BLOCK = Regex("""(?s)-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----""")
+    private val REMOTE_HOST = Regex("""(?im)^\s*remote\s+(\S+)""")
     private val REMOTE_DIRECTIVE = Regex("""(?m)^\s*remote\s+\S+""")
     private val LEGACY_NS_CERT_TYPE = Regex("""(?im)^([ \t]*)ns-cert-type[ \t]+(server|client)[ \t\r]*(?:[ \t]+[;#].*)?$""")
     private val LEGACY_KEYSIZE = Regex("""(?im)^[ \t]*keysize[ \t]+[0-9]+[ \t\r]*(?:[ \t]+[;#].*)?$""")

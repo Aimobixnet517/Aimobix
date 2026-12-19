@@ -380,7 +380,7 @@ class ProtonEngine : VpnMethodEngine {
         // followed by up to 9 diverse backups so a single blocked free server NEVER kills Connect!
         out.add(makeCandidate(primary))
 
-        val preferredCountries = setOf("US", "DE", "CH", "SE", "NO", "PL", "RO", "NL", "JP")
+        val preferredCountries = listOf("US", "DE", "CH", "SE", "NO", "PL", "RO", "NL", "JP")
         val pool = allServers
             .filter {
                 it.protocol == ProtonProtocol.WIREGUARD &&
@@ -392,20 +392,13 @@ class ProtonEngine : VpnMethodEngine {
                     (!pSettings.ipv6Only || !anyCachedV6 || it.entryIpv6.isNotBlank())
             }
         val healthy = pool.filter { it.consecutiveFailures == 0 }.ifEmpty { pool }
-        val rankedBackups = healthy
+        val rankedBackups = rankProtonServersForConnection(
+            servers = healthy,
+            ipMode = effectiveIpMode,
+            lastWorkingTag = lastWorkingTag,
+            preferredCountries = preferredCountries,
+        )
             .distinctBy { it.countryCode.ifBlank { it.entryIp } }
-            .sortedWith(
-                compareBy<ProtonServer>(
-                    // Unified Auto Mode ranking: healthy pinged servers FIRST (lowest RTT -> highest),
-                    // then untested, then failed — matching the exact sorted order shown in the sheet.
-                    { if (it.consecutiveFailures > 0) 2 else if (it.delayMs > 0) 0 else 1 },
-                    { if (it.delayMs > 0 && it.consecutiveFailures == 0) it.delayMs else Int.MAX_VALUE },
-                    { if (lastWorkingTag.isNotBlank() && it.tag == lastWorkingTag) 0 else 1 },
-                    { if (it.entryIpv6.isNotBlank()) 0 else 1 },
-                    { if (it.countryCode.uppercase() in preferredCountries) 0 else 1 },
-                    { it.loadPercent },
-                )
-            )
             .take(if (isAuto) 9 else 7)
         for (srv in rankedBackups) {
             out.add(makeCandidate(srv))
@@ -611,17 +604,11 @@ class ProtonEngine : VpnMethodEngine {
         }
         val preferredCountries = listOf("US", "DE", "CH", "SE", "NO", "PL", "RO", "NL", "JP")
         return wgUsable.firstOrNull { it.isCustomImported }
-            ?: wgUsable.sortedWith(
-                compareBy<ProtonServer>(
-                    // Unified Auto Mode ranking: healthy pinged servers FIRST (lowest RTT -> highest),
-                    // then untested, then failed — matching the exact sorted list shown to the user.
-                    { if (it.consecutiveFailures > 0) 2 else if (it.delayMs > 0) 0 else 1 },
-                    { if (it.delayMs > 0 && it.consecutiveFailures == 0) it.delayMs else Int.MAX_VALUE },
-                    { if (lastWorkingTag.isNotBlank() && it.tag == lastWorkingTag) 0 else 1 },
-                    { if (it.entryIpv6.isNotBlank()) 0 else 1 },
-                    { val idx = preferredCountries.indexOf(it.countryCode.uppercase()); if (idx >= 0) idx else 99 },
-                    { it.loadPercent },
-                )
+            ?: rankProtonServersForConnection(
+                servers = wgUsable,
+                ipMode = pSettings.ipMode,
+                lastWorkingTag = lastWorkingTag,
+                preferredCountries = preferredCountries,
             ).firstOrNull()
     }
 

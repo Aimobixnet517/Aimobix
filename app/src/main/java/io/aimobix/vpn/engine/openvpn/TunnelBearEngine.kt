@@ -44,7 +44,7 @@ internal fun isTunnelBearCertificateFailure(name: String, info: String): Boolean
 internal fun formatTunnelBearOpenVpnFailure(name: String, info: String): String {
     if (isTunnelBearCertificateFailure(name, info)) {
         return "TunnelBear server certificate could not be verified. Check the device date/time and refresh the VPN profiles. " +
-            "Connection was blocked for security; this is not an account-password failure."
+            "TLS validation is never bypassed for an expired or untrusted certificate; this is not an account-password failure."
     }
     return "OpenVPN: $name${if (info.isNotBlank()) " — $info" else ""}"
 }
@@ -302,8 +302,12 @@ class TunnelBearEngine : VpnMethodEngine {
                             throw IllegalStateException("TunnelBear returned no usable profiles during certificate recovery")
                         }
                         store.saveProfiles(refreshedProfiles)
+                        val normalizedProfiles = store.profiles()
+                        if (normalizedProfiles.isEmpty()) {
+                            throw IllegalStateException("TunnelBear refreshed profiles could not be loaded")
+                        }
                         val refreshedCandidates = tunnelBearConnectionCandidates(
-                            profiles = refreshedProfiles,
+                            profiles = normalizedProfiles,
                             preferredTag = preferredTag,
                             latencyOrder = latencyOrder,
                             maxCandidates = MAX_CERT_PROFILE_ATTEMPTS,
