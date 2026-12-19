@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="obsidian">#FF050507</color>
+    <color name="surface_elevated">#FF111116</color>
+    <color name="amber_gold">#FFFFE047</color>
+    <color name="amber_mid">#FFFF8A00</color>
+    <color name="ember_orange">#FFF83902</color>
+</resources>

@@ -1,0 +1,127 @@
+package io.aimobix.vpn.service
+
+import android.os.SystemClock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
+/** Result of a fresh end-to-end HTTPS request (not just a TCP socket check). */
+data class VpnDataPathProbeResult(
+    val isHealthy: Boolean,
+    val latencyMs: Long = -1L,
+    val endpoint: String = "",
+    val detail: String = "",
+    val attempts: Int = 0,
+)
+
+/**
+ * Fresh HTTPS canaries shared by connect-time validation and live tunnel health checks.
+ *
+ * Every call uses a new connection and sends `Connection: close`; this prevents a pooled
+ * socket opened before a VpnService route change from making a broken tunnel look healthy.
+ * A 2xx response proves DNS, TLS, and HTTP data all completed through the app's current
+ * network route. Raw socket connects and WireGuard/OpenVPN handshake events are not enough.
+ */
+object VpnDataPathProbe {
+
+    private const val MAX_CALL_TIMEOUT_MS = 3_500L
+    private const val RETRY_DELAY_MS = 250L
+
+    // Put Google first: the attached device log shows Google returns HTTP 204 through
+    // Proton on this carrier while Cloudflare times out. The old order spent the entire
+    // 7s verification budget on gstatic + Cloudflare without reaching the known-good URL.
+    private val endpoints = listOf(
+        "https://www.google.com/generate_204",
+        "https://www.gstatic.com/generate_204",
+        "https://cp.cloudflare.com/generate_204",
+        "https://www.msftconnecttest.com/connecttest.txt",
+    )
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .connectTimeout(MAX_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(MAX_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(MAX_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    /** Performs one bounded round across the canaries, returning its real HTTP RTT. */
+    fun probeOnce(): VpnDataPathProbeResult = probeUntil(SystemClock.elapsedRealtime() + MAX_CALL_TIMEOUT_MS * 2L)
+
+    /**
+     * Retries independent HTTPS canaries until one returns 2xx or the overall deadline expires.
+     * [timeoutMs] bounds the whole verification window, not each individual URL.
+     */
+    suspend fun verify(timeoutMs: Long): VpnDataPathProbeResult = withContext(Dispatchers.IO) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(1L)
+        var last = VpnDataPathProbeResult(
+            isHealthy = false,
+            detail = "no HTTPS response",
+        )
+        var attempts = 0
+        do {
+            val result = probeUntil(deadline)
+            attempts += result.attempts
+            if (result.isHealthy) return@withContext result.copy(attempts = attempts)
+            last = result.copy(attempts = attempts)
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) break
+            delay(minOf(RETRY_DELAY_MS, remaining))
+        } while (SystemClock.elapsedRealtime() < deadline)
+        last
+    }
+
+    private fun probeUntil(deadlineMs: Long): VpnDataPathProbeResult {
+        var attempts = 0
+        var lastEndpoint = ""
+        var lastDetail = "no HTTPS response"
+        for (url in endpoints) {
+            val remaining = deadlineMs - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) break
+            attempts++
+            lastEndpoint = url.substringAfter("https://").substringBefore('/')
+            val startedAt = SystemClock.elapsedRealtime()
+            val request = Request.Builder()
+                .url(url)
+                .head()
+                .header("Cache-Control", "no-cache, no-store")
+                .header("Connection", "close")
+                .build()
+            val call = client.newCall(request)
+            call.timeout().timeout(minOf(MAX_CALL_TIMEOUT_MS, remaining), TimeUnit.MILLISECONDS)
+            val outcome = runCatching {
+                call.execute().use { response ->
+                    if (response.code in 200..299) {
+                        VpnDataPathProbeResult(
+                            isHealthy = true,
+                            latencyMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L),
+                            endpoint = lastEndpoint,
+                            detail = "HTTP ${response.code}",
+                            attempts = attempts,
+                        )
+                    } else {
+                        lastDetail = "HTTP ${response.code}"
+                        null
+                    }
+                }
+            }.onFailure { error ->
+                lastDetail = error.javaClass.simpleName
+            }.getOrNull()
+            if (outcome != null) return outcome
+        }
+        return VpnDataPathProbeResult(
+            isHealthy = false,
+            endpoint = lastEndpoint,
+            detail = lastDetail,
+            attempts = attempts,
+        )
+    }
+}
