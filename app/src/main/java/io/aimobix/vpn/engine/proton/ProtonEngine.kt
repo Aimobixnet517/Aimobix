@@ -1083,7 +1083,7 @@ class ProtonEngine : VpnMethodEngine {
         context: Context,
     ): String {
         if (server.isCustomImported) return server.customOvpnConf
-        if (session.ovvpnCaCertPem.isNotBlank() && session.hasOpenVpnCreds) {
+        if (session.ovpnCaCertPem.isNotBlank() && session.hasOpenVpnCreds) {
             runCatching {
                 val built = ProtonConfigBuilder.buildOpenVpnProfile(server, policy.protonSettings, session)
                 ProtonConfigBuilder.prepareOfficialOpenVpnProfile(built, server.protocol)
