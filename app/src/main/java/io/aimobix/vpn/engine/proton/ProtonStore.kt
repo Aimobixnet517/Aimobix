@@ -328,6 +328,25 @@ object ProtonStore {
         }
     }
 
+    /** Persists the selected server and protocol together before async service dispatch. */
+    fun selectConfig(tag: String, protocolFilter: String? = null): String = synchronized(lock) {
+        val targetPrefs = accountPrefs(activeStorageIdLocked())
+        val currentFilter = targetPrefs
+            ?.getString(KEY_SELECTED_PROTOCOL_FILTER, ProtonProtocol.WIREGUARD.key)
+            .orEmpty()
+        val selection = resolveProtonConfigSelection(
+            servers = getServersLocked(),
+            requestedTag = tag,
+            requestedProtocolFilter = protocolFilter,
+            currentProtocolFilter = currentFilter,
+        )
+        targetPrefs?.edit()
+            ?.putString(KEY_SELECTED_TAG, selection.tag)
+            ?.putString(KEY_SELECTED_PROTOCOL_FILTER, selection.protocolFilter)
+            ?.apply()
+        selection.protocolFilter
+    }
+
     fun getSelectedProtocolFilter(): String = synchronized(lock) {
         val stored = accountPrefs(activeStorageIdLocked())
             ?.getString(KEY_SELECTED_PROTOCOL_FILTER, ProtonProtocol.WIREGUARD.key)

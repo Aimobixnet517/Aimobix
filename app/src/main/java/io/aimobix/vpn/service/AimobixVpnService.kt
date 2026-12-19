@@ -208,8 +208,13 @@ class AimobixVpnService : VpnService() {
                 val tag = intent.getStringExtra(EXTRA_SERVER_TAG).orEmpty()
                 val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER)
                 serviceScope.launch {
-                    runCatching { MethodRegistry.engineFor(methodId).selectServerConfig(tag, protocolFilter) }
-                        .onFailure { t -> AppLog.warn(LogCategory.SERVER, "selectServerConfig failed: ${describeThrowable(t)}") }
+                    // Serialize a live server switch with connect/recovery. Proton's selected
+                    // tag+protocol are also written synchronously by selectServer() before the
+                    // start intent is enqueued, so a rapid tap cannot connect the old protocol.
+                    recoveryMutex.withLock {
+                        runCatching { MethodRegistry.engineFor(methodId).selectServerConfig(tag, protocolFilter) }
+                            .onFailure { t -> AppLog.warn(LogCategory.SERVER, "selectServerConfig failed: ${describeThrowable(t)}") }
+                    }
                 }
             }
             else -> {
@@ -753,6 +758,14 @@ class AimobixVpnService : VpnService() {
             tag: String,
             protocolFilter: String? = null,
         ) {
+            if (methodId == ProtonEngine.ID) {
+                runCatching {
+                    ProtonStore.init(context.applicationContext)
+                    ProtonStore.selectConfig(tag, protocolFilter)
+                }.onFailure { error ->
+                    AppLog.warn(LogCategory.PROTON, "Could not persist Proton server selection before dispatch: ${describeThrowable(error)}")
+                }
+            }
             runCatching {
                 context.startService(
                     Intent(context, AimobixVpnService::class.java).apply {

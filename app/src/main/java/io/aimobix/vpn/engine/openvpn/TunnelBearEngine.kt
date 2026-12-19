@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.os.SystemClock
 import io.aimobix.vpn.engine.core.DnsConfigHelper
 import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.SpeedConfigProfile
@@ -14,6 +15,7 @@ import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.service.AppLog
+import io.aimobix.vpn.service.VpnDataPathProbe
 import io.aimobix.vpn.service.VpnStateBus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +28,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.Inet6Address
 import java.net.InetAddress
 
 /**
@@ -138,6 +141,7 @@ class TunnelBearEngine : VpnMethodEngine {
         createBuilder: () -> VpnService.Builder,
         policy: GlobalVpnPolicy,
     ) {
+        val connectDeadlineMs = SystemClock.elapsedRealtime() + TUNNELBEAR_START_BUDGET_MS
         val ctx = vpnService.applicationContext
         appContext = ctx
         val store = TunnelBearStore(ctx)
@@ -188,19 +192,34 @@ class TunnelBearEngine : VpnMethodEngine {
             profiles = profiles,
             preferredTag = preferredTag,
             latencyOrder = latencyOrder,
-            maxCandidates = MAX_CERT_PROFILE_ATTEMPTS,
+            maxCandidates = MAX_PROFILE_ATTEMPTS,
         ).toMutableList()
         val attemptedProfiles = mutableSetOf<TunnelBearProfile>()
         var profileRefreshAttempted = false
         var attempts = 0
-        var lastCertificateFailure: Exception? = null
+        var lastProfileFailure: Exception? = null
 
         stopping = false
-        while (pendingProfiles.isNotEmpty() && attempts < MAX_CERT_PROFILE_ATTEMPTS) {
+        while (pendingProfiles.isNotEmpty() && attempts < MAX_PROFILE_ATTEMPTS) {
             if (stopping) throw kotlinx.coroutines.CancellationException("TunnelBear start was cancelled")
             val profile = pendingProfiles.removeAt(0)
             if (!attemptedProfiles.add(profile)) continue
             attempts++
+
+            val remoteCount = REMOTE_LINE.findAll(profile.content).count().coerceAtLeast(1)
+            val attemptsRemaining = minOf(
+                (pendingProfiles.size + 1).coerceAtLeast(1),
+                (MAX_PROFILE_ATTEMPTS - attempts + 1).coerceAtLeast(1),
+            )
+            val remainingBudgetMs = connectDeadlineMs - SystemClock.elapsedRealtime()
+            val perAttemptBudgetMs = remainingBudgetMs / attemptsRemaining
+            val handshakeBudgetMs = minOf(
+                (22_000L + remoteCount * 9_000L).coerceAtMost(55_000L),
+                (perAttemptBudgetMs - DATA_PATH_VERIFY_TIMEOUT_MS - 1_000L).coerceAtLeast(10_000L),
+            )
+            if (remainingBudgetMs <= DATA_PATH_VERIFY_TIMEOUT_MS + 10_000L) {
+                throw IllegalStateException("TunnelBear connect deadline is too close to verify another profile")
+            }
 
             val builder = createBuilder()
             val connected = CompletableDeferred<Unit>()
@@ -220,7 +239,6 @@ class TunnelBearEngine : VpnMethodEngine {
                 sessionLabel = profile.country,
                 authFailureMessage = "TunnelBear rejected the saved credentials. Check the account email and password.",
                 onConnected = {
-                    established = true
                     if (!connected.isCompleted) connected.complete(Unit)
                 },
                 onCoreError = { message, certificateFailure ->
@@ -234,7 +252,9 @@ class TunnelBearEngine : VpnMethodEngine {
 
             AppLog.info(
                 LogCategory.VPN,
-                "OpenVPN starting: country=${profile.country} (attempt $attempts/$MAX_CERT_PROFILE_ATTEMPTS)",
+                "OpenVPN starting: country=${profile.country} " +
+                    "(attempt $attempts/$MAX_PROFILE_ATTEMPTS, remote entries=$remoteCount, " +
+                    "handshake budget=${handshakeBudgetMs / 1_000}s)",
             )
             val attemptJob = engineScope.launch {
                 val code = try {
@@ -268,35 +288,87 @@ class TunnelBearEngine : VpnMethodEngine {
             }
             runJob = attemptJob
 
+            var dataPathVerificationFailed = false
             try {
-                // Suspend until the core reports CONNECTED (or fails). The service's
-                // overall start deadline still bounds the retry sequence.
-                connected.await()
+                // CONNECTED only means OpenVPN built a TUN. Do not publish success until a
+                // fresh HTTPS request proves that DNS, routing, TLS, and downstream data work.
+                val connectedInTime = withTimeoutOrNull(handshakeBudgetMs) {
+                    connected.await()
+                    true
+                } ?: false
+                if (!connectedInTime) {
+                    throw IllegalStateException(
+                        "Timed out after ${handshakeBudgetMs / 1_000}s waiting for TunnelBear ${profile.country} " +
+                            "OpenVPN handshake across $remoteCount remote entries",
+                    )
+                }
+                if (!attemptJob.isActive) {
+                    throw IllegalStateException(lastCoreError.ifBlank { "TunnelBear OpenVPN stopped during connect" })
+                }
+                VpnStateBus.updateDetail("Verifying TunnelBear data path…")
+                val dataPath = VpnDataPathProbe.verify(timeoutMs = DATA_PATH_VERIFY_TIMEOUT_MS)
+                if (!dataPath.isHealthy) {
+                    dataPathVerificationFailed = true
+                    AppLog.warn(
+                        LogCategory.VPN,
+                        "TunnelBear HTTPS verification failed after ${dataPath.attempts} probes " +
+                            "(${dataPath.detail.ifBlank { "no response" }} at ${dataPath.endpoint.ifBlank { "all canaries" }})",
+                    )
+                    throw IllegalStateException("TunnelBear connected but real HTTPS traffic did not pass through the tunnel")
+                }
+                if (!attemptJob.isActive) {
+                    throw IllegalStateException(lastCoreError.ifBlank { "TunnelBear OpenVPN stopped during data verification" })
+                }
+
+                established = true
                 store.selectTag(profile.tag)
                 VpnStateBus.setSelectedConfigTag(profile.tag, ID)
                 if (profile.tag != preferredTag) {
                     AppLog.warn(
                         LogCategory.VPN,
-                        "TunnelBear certificate failed on the preferred location; connected securely via ${profile.country}",
+                        "TunnelBear verified the data path on ${profile.country} instead of the preferred location",
                     )
                 }
-                AppLog.info(LogCategory.VPN, "OpenVPN connected → ${profile.country}")
+                AppLog.info(
+                    LogCategory.VPN,
+                    "TunnelBear OpenVPN verified with real HTTPS data (${dataPath.latencyMs}ms) → ${profile.country}",
+                )
                 return
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                if (!lastCertificateVerifyFailure) throw failure
-                lastCertificateFailure = failure
-                AppLog.warn(
-                    LogCategory.VPN,
-                    "TLS certificate verification failed for TunnelBear ${profile.country}; refusing this connection",
-                )
-                val profileAgeMs = (System.currentTimeMillis() - store.downloadedAtMs()).coerceAtLeast(0L)
-                AppLog.warn(
-                    LogCategory.VPN,
-                    "TunnelBear TLS profile diagnostics (cacheAgeMs=$profileAgeMs): ${tunnelBearProfileTlsDiagnostics(profile)}",
-                )
+                val failureText = listOfNotNull(failure.message, lastCoreError).joinToString(" ")
+                val authenticationFailure = failureText.contains("auth_failed", ignoreCase = true) ||
+                    failureText.contains("authentication rejected", ignoreCase = true) ||
+                    failureText.contains("credential", ignoreCase = true) ||
+                    failureText.contains("rejected the saved credentials", ignoreCase = true)
+                if (authenticationFailure) throw failure
 
+                lastProfileFailure = failure
+                val failureReason = when {
+                    lastCertificateVerifyFailure -> "TLS certificate verification failed"
+                    dataPathVerificationFailed -> "real HTTPS data did not pass through the tunnel"
+                    else -> failure.message?.take(140) ?: "OpenVPN connection ended before verification"
+                }
+                if (lastCertificateVerifyFailure) {
+                    AppLog.warn(
+                        LogCategory.VPN,
+                        "TLS certificate verification failed for TunnelBear ${profile.country}; refusing this endpoint",
+                    )
+                    val profileAgeMs = (System.currentTimeMillis() - store.downloadedAtMs()).coerceAtLeast(0L)
+                    AppLog.warn(
+                        LogCategory.VPN,
+                        "TunnelBear TLS profile diagnostics (cacheAgeMs=$profileAgeMs): ${tunnelBearProfileTlsDiagnostics(profile)}",
+                    )
+                } else {
+                    AppLog.warn(
+                        LogCategory.VPN,
+                        "TunnelBear connection attempt failed on ${profile.country}: ${failureReason.take(160)}",
+                    )
+                }
+
+                // Always fully stop the failed native session before another profile can
+                // claim OpenVpnNative's single-session slot.
                 runCatching { OpenVpnNative.nativeStop() }
                 val nativeStopped = withTimeoutOrNull(4_000L) {
                     attemptJob.join()
@@ -306,9 +378,10 @@ class TunnelBearEngine : VpnMethodEngine {
                     attemptJob.cancel()
                     throw failure
                 }
+                if (runJob === attemptJob) runJob = null
                 if (stopping) throw kotlinx.coroutines.CancellationException("TunnelBear start was cancelled")
 
-                if (!profileRefreshAttempted && attempts < MAX_CERT_PROFILE_ATTEMPTS) {
+                if (lastCertificateVerifyFailure && !profileRefreshAttempted && attempts < MAX_PROFILE_ATTEMPTS) {
                     profileRefreshAttempted = true
                     VpnStateBus.updateDetail("TunnelBear certificate rejected; refreshing VPN profiles…")
                     try {
@@ -325,7 +398,7 @@ class TunnelBearEngine : VpnMethodEngine {
                             profiles = normalizedProfiles,
                             preferredTag = preferredTag,
                             latencyOrder = latencyOrder,
-                            maxCandidates = MAX_CERT_PROFILE_ATTEMPTS,
+                            maxCandidates = MAX_PROFILE_ATTEMPTS,
                         )
                         val newCandidates = refreshedCandidates.filterNot {
                             it in attemptedProfiles || it in pendingProfiles
@@ -346,18 +419,18 @@ class TunnelBearEngine : VpnMethodEngine {
                 }
 
                 val nextProfile = pendingProfiles.firstOrNull()
-                if (nextProfile != null && attempts < MAX_CERT_PROFILE_ATTEMPTS) {
+                if (nextProfile != null && attempts < MAX_PROFILE_ATTEMPTS) {
                     AppLog.warn(
                         LogCategory.VPN,
-                        "Trying another TunnelBear location after certificate failure: ${nextProfile.country} (TLS validation unchanged)",
+                        "Trying another TunnelBear location after $failureReason: ${nextProfile.country}",
                     )
                     VpnStateBus.updateDetail(
-                        "TunnelBear certificate failed on ${profile.country}; trying ${nextProfile.country} with normal TLS validation…",
+                        "TunnelBear could not verify the route on ${profile.country}; trying ${nextProfile.country}…",
                     )
                 }
             }
         }
-        throw lastCertificateFailure ?: IllegalStateException("No usable TunnelBear location could be connected.")
+        throw lastProfileFailure ?: IllegalStateException("No usable TunnelBear location could be connected.")
     }
 
     override suspend fun stop() {
@@ -550,9 +623,78 @@ class TunnelBearEngine : VpnMethodEngine {
 
     companion object {
         const val ID = "tunnelbear"
-        private const val MAX_CERT_PROFILE_ATTEMPTS = 3
+        private const val MAX_PROFILE_ATTEMPTS = 3
+        private const val CONNECT_SERVICE_RESERVE_MS = 7_000L
+        private const val TUNNELBEAR_START_BUDGET_MS = SpeedConfigProfile.CONNECT_TIMEOUT_MS - CONNECT_SERVICE_RESERVE_MS
+        private const val DATA_PATH_VERIFY_TIMEOUT_MS = 7_000L
         private val REMOTE_LINE = Regex("""(?m)^\s*remote\s+(\S+)(?:\s+(\d+))?""")
     }
+}
+
+private val IPV4_LITERAL = Regex("""^(?:[0-9]{1,3}[.]){3}[0-9]{1,3}$""")
+private val IPV6_LITERAL = Regex("^[0-9a-fA-F:.]+$")
+
+/** Parses only numeric addresses; never lets a pushed TUN/DNS value trigger a DNS lookup. */
+internal fun parseOpenVpnIpLiteral(raw: String): InetAddress? {
+    val address = raw.trim().removeSurrounding("[", "]")
+    if (address.isBlank() || '%' in address || address.length > 45) return null
+    val expectedBytes = when {
+        IPV4_LITERAL.matches(address) -> {
+            val octets = address.split('.')
+            if (octets.any { it.toIntOrNull()?.let { value -> value in 0..255 } != true }) return null
+            4
+        }
+        ':' in address && IPV6_LITERAL.matches(address) -> 16
+        else -> return null
+    }
+    return runCatching { InetAddress.getByName(address) }
+        .getOrNull()
+        ?.takeIf { it.address.size == expectedBytes }
+}
+
+internal fun isValidOpenVpnTunAddress(address: String, prefixLength: Int, ipv6: Boolean): Boolean {
+    val parsed = parseOpenVpnIpLiteral(address) ?: return false
+    val isIpv6Address = parsed is Inet6Address
+    val maxPrefix = if (isIpv6Address) 128 else 32
+    return isIpv6Address == ipv6 && prefixLength in 0..maxPrefix
+}
+
+/** Returns true for a default route or an OpenVPN `redirect-gateway def1` pair. */
+internal fun hasOpenVpnInternetRoute(
+    routes: List<Triple<String, Int, Boolean>>,
+    ipv6: Boolean,
+): Boolean {
+    val familyRoutes = routes.filter { it.third == ipv6 }
+    if (familyRoutes.any { it.second == 0 }) return true
+    val halves = familyRoutes.asSequence()
+        .filter { it.second == 1 }
+        .mapNotNull { (address, _, _) ->
+            val bytes = parseOpenVpnIpLiteral(address)?.address ?: return@mapNotNull null
+            val expectedSize = if (ipv6) 16 else 4
+            if (bytes.size != expectedSize) null
+            else if ((bytes[0].toInt() and 0x80) == 0) 0 else 1
+        }
+        .toSet()
+    return 0 in halves && 1 in halves
+}
+
+internal fun openVpnTunConfigurationError(
+    addresses: List<Triple<String, Int, Boolean>>,
+    routes: List<Triple<String, Int, Boolean>>,
+    requireFullTunnelRoute: Boolean,
+): String? {
+    if (addresses.isEmpty()) return "OpenVPN did not provide a TUN address"
+    if (routes.isEmpty()) return "OpenVPN did not provide any TUN routes"
+    if (requireFullTunnelRoute) {
+        val missingFamily = addresses.map { it.third }.distinct().firstOrNull { familyIsIpv6 ->
+            !hasOpenVpnInternetRoute(routes, familyIsIpv6)
+        }
+        if (missingFamily != null) {
+            val family = if (missingFamily) "IPv6" else "IPv4"
+            return "OpenVPN did not install a full-tunnel $family route"
+        }
+    }
+    return null
 }
 
 /**
@@ -569,6 +711,7 @@ internal class OpenVpnTunnelCallbackAdapter(
     private val providerLabel: String,
     private val sessionLabel: String,
     private val authFailureMessage: String,
+    private val requireFullTunnelRoute: Boolean = true,
     private val onConnected: () -> Unit,
     private val onCoreError: (message: String, certificateFailure: Boolean) -> Unit,
 ) : OpenVpnTunnelCallback {
@@ -579,6 +722,7 @@ internal class OpenVpnTunnelCallbackAdapter(
         var mtu: Int = 0
         var dnsServers: List<String> = emptyList()
         var searchDomains: List<String> = emptyList()
+        var configurationError: String = ""
     }
 
     private val state = TunState()
@@ -589,15 +733,24 @@ internal class OpenVpnTunnelCallbackAdapter(
         state.mtu = 0
         state.dnsServers = emptyList()
         state.searchDomains = emptyList()
+        state.configurationError = ""
         return true
     }
 
     override fun tunAddAddress(address: String, prefixLength: Int, ipv6: Boolean): Boolean {
+        if (!isValidOpenVpnTunAddress(address, prefixLength, ipv6)) {
+            state.configurationError = "OpenVPN supplied an invalid TUN address or prefix"
+            return false
+        }
         state.addresses += Triple(address, prefixLength, ipv6)
         return true
     }
 
     override fun tunAddRoute(address: String, prefixLength: Int, ipv6: Boolean): Boolean {
+        if (!isValidOpenVpnTunAddress(address, prefixLength, ipv6)) {
+            state.configurationError = "OpenVPN supplied an invalid route or prefix"
+            return false
+        }
         state.routes += Triple(address, prefixLength, ipv6)
         return true
     }
@@ -609,29 +762,32 @@ internal class OpenVpnTunnelCallbackAdapter(
     }
 
     override fun tunSetMtu(mtu: Int): Boolean {
-        if (mtu in 576..9000) {
-            val cm = context.getSystemService(ConnectivityManager::class.java)
-            val network = cm?.activeNetwork
-            val caps = network?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
-            val link = network?.let { runCatching { cm.getLinkProperties(it) }.getOrNull() }
-            val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true
-            val linkMtu = link?.mtu?.takeIf { it in SpeedConfigProfile.MIN_VALID_MTU..9000 } ?: 1500
-            val hasIpv6 = link?.linkAddresses?.any {
-                it.address is java.net.Inet6Address && !it.address.isLinkLocalAddress
-            } ?: false
-            val networkSafeMtu = SpeedConfigProfile.resolveAutoMtu(
-                requestedMtu = mtu,
-                physicalLinkMtu = linkMtu,
-                isCellular = isCellular,
-                hasIpv6 = hasIpv6,
-            )
-            state.mtu = minOf(mtu, networkSafeMtu).coerceIn(576, 9000)
-            AppLog.info(
-                LogCategory.MTU,
-                "OpenVPN TUN MTU requested=$mtu effective=${state.mtu} cellular=$isCellular ipv6=$hasIpv6 link=$linkMtu",
-            )
+        if (mtu == 0) return true
+        if (mtu !in 576..9000) {
+            state.configurationError = "OpenVPN supplied an invalid TUN MTU"
+            return false
         }
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val network = cm?.activeNetwork
+        val caps = network?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+        val link = network?.let { runCatching { cm.getLinkProperties(it) }.getOrNull() }
+        val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true
+        val linkMtu = link?.mtu?.takeIf { it in SpeedConfigProfile.MIN_VALID_MTU..9000 } ?: 1500
+        val hasIpv6 = link?.linkAddresses?.any {
+            it.address is java.net.Inet6Address && !it.address.isLinkLocalAddress
+        } ?: false
+        val networkSafeMtu = SpeedConfigProfile.resolveAutoMtu(
+            requestedMtu = mtu,
+            physicalLinkMtu = linkMtu,
+            isCellular = isCellular,
+            hasIpv6 = hasIpv6,
+        )
+        state.mtu = minOf(mtu, networkSafeMtu).coerceIn(576, 9000)
+        AppLog.info(
+            LogCategory.MTU,
+            "OpenVPN TUN MTU requested=$mtu effective=${state.mtu} cellular=$isCellular ipv6=$hasIpv6 link=$linkMtu",
+        )
         return true
     }
 
@@ -643,46 +799,56 @@ internal class OpenVpnTunnelCallbackAdapter(
 
     override fun tunEstablish(): Int {
         return try {
-            for ((address, prefix, _) in state.addresses) {
-                runCatching { builder.addAddress(InetAddress.getByName(address), prefix) }
+            if (state.configurationError.isNotBlank()) {
+                throw IllegalStateException(state.configurationError)
             }
-            for ((address, prefix, _) in state.routes) {
-                runCatching { builder.addRoute(InetAddress.getByName(address), prefix) }
+            val routeError = openVpnTunConfigurationError(
+                addresses = state.addresses,
+                routes = state.routes,
+                requireFullTunnelRoute = requireFullTunnelRoute,
+            )
+            if (routeError != null) throw IllegalStateException(routeError)
+
+            // Do not silently swallow Builder errors: a CONNECTED event with a missing
+            // address/default route/DNS server is a dead tunnel that can leak to uplink.
+            state.addresses.distinct().forEach { (address, prefix, _) ->
+                builder.addAddress(checkNotNull(parseOpenVpnIpLiteral(address)), prefix)
+            }
+            state.routes.distinct().forEach { (address, prefix, _) ->
+                builder.addRoute(checkNotNull(parseOpenVpnIpLiteral(address)), prefix)
             }
 
-            // DNS: honor the app's DNS settings when they resolve to plain IPs;
-            // otherwise fall back to the servers the profile pushed through the
-            // tunnel (same policy raw WireGuard uses — DoT/DoH stays disabled
-            // for this method in Settings via supportsEncryptedDns=false).
+            // DNS: honor the app's plain-IP setting, otherwise use profile-pushed DNS.
+            // Reject hostnames here so Android never resolves a DNS server outside the TUN.
             val (mode, endpoints) = DnsConfigHelper.activeEndpoints(policy.dnsConfig)
-            val dns = when (mode) {
-                DnsMode.IPV4, DnsMode.IPV6 -> SpeedConfigProfile.sanitizeDnsServers(endpoints)
-                else -> SpeedConfigProfile.sanitizeDnsServers(state.dnsServers)
+            val requestedDns = when (mode) {
+                DnsMode.IPV4, DnsMode.IPV6 -> endpoints
+                else -> state.dnsServers
             }
-            for (server in dns) {
-                runCatching { builder.addDnsServer(InetAddress.getByName(server)) }
+            val candidates = SpeedConfigProfile.sanitizeDnsServers(requestedDns)
+            var dnsAddresses = candidates.mapNotNull(::parseOpenVpnIpLiteral).distinctBy { it.hostAddress }
+            if (dnsAddresses.isEmpty()) {
+                dnsAddresses = SpeedConfigProfile.FALLBACK_DNS.mapNotNull(::parseOpenVpnIpLiteral)
             }
+            if (dnsAddresses.isEmpty()) throw IllegalStateException("OpenVPN has no usable numeric DNS server")
+            dnsAddresses.forEach { builder.addDnsServer(it) }
+            val dns = dnsAddresses.mapNotNull { it.hostAddress }
             AppLog.info(
                 LogCategory.DNS,
                 "OpenVPN TUN DNS: mode=${mode.name} servers=${dns.joinToString(",")} " +
                     "fallback=${state.dnsServers.joinToString(",")}",
             )
 
-            for (domain in state.searchDomains) {
-                runCatching { builder.addSearchDomain(domain) }
-            }
+            state.searchDomains.filter { it.isNotBlank() }.distinct().forEach { builder.addSearchDomain(it) }
+            if (state.mtu > 0) builder.setMtu(state.mtu)
 
-            if (state.mtu > 0) runCatching { builder.setMtu(state.mtu) }
+            // Split tunnel: app exclusions are part of the requested security policy.
+            policy.effectiveExcludedPackages(context.packageName).forEach { builder.addDisallowedApplication(it) }
 
-            // Split tunnel: apps the user excluded never enter this tunnel.
-            for (pkg in policy.effectiveExcludedPackages(context.packageName)) {
-                runCatching { builder.addDisallowedApplication(pkg) }
-            }
-
-            val pfd = builder.establish() ?: return -1
+            val pfd = builder.establish() ?: throw IllegalStateException("Android refused to establish the OpenVPN TUN")
             pfd.detachFd()
         } catch (t: Throwable) {
-            AppLog.warn(LogCategory.VPN, "OpenVPN tun establish failed: ${t.message}")
+            AppLog.warn(LogCategory.VPN, "OpenVPN TUN setup failed: ${t.message ?: t.javaClass.simpleName}")
             -1
         }
     }
@@ -701,7 +867,7 @@ internal class OpenVpnTunnelCallbackAdapter(
             info.contains("AUTH_FAILED", ignoreCase = true) ||
             info.contains("authentication failed", ignoreCase = true)
         when {
-            event == "CONNECTED" && !error -> {
+            event == "CONNECTED" && !error && !fatal -> {
                 AppLog.info(LogCategory.VPN, "$providerLabel OpenVPN event CONNECTED ($sessionLabel)")
                 VpnStateBus.updateDetail("$providerLabel connected; securing the tunnel…")
                 onConnected()
@@ -740,6 +906,12 @@ internal class OpenVpnTunnelCallbackAdapter(
     }
 
     override fun onLog(line: String) {
+        when {
+            line.contains("Server poll timeout", ignoreCase = true) ->
+                VpnStateBus.updateDetail("No response from $providerLabel endpoint; trying the next server address…")
+            line.contains("TLS Handshake", ignoreCase = true) ->
+                VpnStateBus.updateDetail("Negotiating a secure $providerLabel connection…")
+        }
         AppLog.info(LogCategory.VPN, "OVPN: $line")
     }
 }

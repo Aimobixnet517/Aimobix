@@ -137,6 +137,45 @@ internal fun normalizeProtonProbeFilter(protocolFilter: String): String {
     return filterKey.ifBlank { ProtonProtocol.WIREGUARD.key }
 }
 
+internal data class ProtonConfigSelection(
+    val tag: String,
+    val protocolFilter: String,
+)
+
+/**
+ * Resolves a UI server selection to one atomic persisted tag/protocol pair. A concrete row's
+ * protocol always wins over the tab's stale filter; Auto carries the selected protocol tab.
+ */
+internal fun resolveProtonConfigSelection(
+    servers: List<ProtonServer>,
+    requestedTag: String,
+    requestedProtocolFilter: String?,
+    currentProtocolFilter: String,
+): ProtonConfigSelection {
+    val tag = requestedTag.trim().ifBlank { ProtonConfigBuilder.AUTO_TAG }
+    val current = normalizeStoredProtonProtocolFilter(currentProtocolFilter, ProtonProtocol.WIREGUARD.key)
+    val requested = requestedProtocolFilter?.takeIf { it.isNotBlank() }
+        ?.let { normalizeStoredProtonProtocolFilter(it, current) }
+    val selectedServer = servers.firstOrNull { it.tag == tag }
+    val filter = when {
+        tag != ProtonConfigBuilder.AUTO_TAG && selectedServer != null -> selectedServer.protocol.key
+        requested != null -> requested
+        else -> current
+    }
+    return ProtonConfigSelection(tag = tag, protocolFilter = filter)
+}
+
+private fun normalizeStoredProtonProtocolFilter(raw: String, fallback: String): String {
+    val normalized = raw.trim().lowercase(Locale.ROOT)
+    if (normalized == "all" || ProtonProtocol.entries.any { it.key == normalized }) return normalized
+    val normalizedFallback = fallback.trim().lowercase(Locale.ROOT)
+    return if (normalizedFallback == "all" || ProtonProtocol.entries.any { it.key == normalizedFallback }) {
+        normalizedFallback
+    } else {
+        ProtonProtocol.WIREGUARD.key
+    }
+}
+
 /** Strict protocol filter shared by the live probe path, progress UI, and unit tests. */
 internal fun matchesProtonProbeFilter(server: ProtonServer, protocolFilter: String): Boolean {
     val filterKey = normalizeProtonProbeFilter(protocolFilter)

@@ -17,6 +17,7 @@ import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.ProtonTunnelService
+import io.aimobix.vpn.service.VpnDataPathProbe
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.engine.openvpn.OpenVpnNative
 import io.aimobix.vpn.engine.openvpn.OpenVpnTunnelCallbackAdapter
@@ -31,9 +32,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.util.concurrent.TimeUnit
 import io.aimobix.vpn.engine.core.DnsConfigHelper
 import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.SpeedConfigProfile
@@ -129,14 +127,6 @@ class ProtonEngine : VpnMethodEngine {
 
     @Volatile
     private var pendingWgStop: CompletableDeferred<Unit>? = null
-
-    private val openVpnProbeClient = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(3, TimeUnit.SECONDS)
-        .callTimeout(4, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .retryOnConnectionFailure(false)
-        .build()
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -267,6 +257,10 @@ class ProtonEngine : VpnMethodEngine {
             val selectedTag = ProtonStore.getSelectedTag()
             val protocolFilter = normalizeProtonProbeFilter(ProtonStore.getSelectedProtocolFilter())
             activeProtocol = ProtonProtocol.WIREGUARD
+            AppLog.info(
+                LogCategory.PROTON,
+                "Proton connect selection: tag=$selectedTag filter=$protocolFilter",
+            )
 
             // Upgrade path for pre-Stealth caches (`vc77` or earlier): auto-fetch `EntryIPv6` seamlessly!
             if (protocolFilter != ProtonProtocol.OPENVPN_UDP.key &&
@@ -291,6 +285,10 @@ class ProtonEngine : VpnMethodEngine {
                 session = session,
             ) ?: throw IllegalStateException(
                 "No Proton config available for the selected protocol — sign in, sync servers, or import a matching config"
+            )
+            AppLog.info(
+                LogCategory.PROTON,
+                "Proton resolved selection: ${target.tag} (${target.protocol.badge})",
             )
 
             if (target.protocol != ProtonProtocol.WIREGUARD) {
@@ -600,6 +598,7 @@ class ProtonEngine : VpnMethodEngine {
                 providerLabel = "Proton VPN",
                 sessionLabel = server.name,
                 authFailureMessage = "Proton rejected the saved OpenVPN credentials. Refresh account data and check the OpenVPN username/password.",
+                requireFullTunnelRoute = !server.isCustomImported,
                 onConnected = {
                     if (!connectSignal.isCompleted) connectSignal.complete(Unit)
                 },
@@ -656,7 +655,13 @@ class ProtonEngine : VpnMethodEngine {
                     throw IllegalStateException(openVpnCoreError.ifBlank { "Proton OpenVPN stopped during handshake" })
                 }
                 VpnStateBus.updateDetail("Verifying Proton OpenVPN data path…")
-                if (!verifyOpenVpnDataPath(timeoutMs = 7_000L)) {
+                val dataPath = VpnDataPathProbe.verify(timeoutMs = 7_000L)
+                if (!dataPath.isHealthy) {
+                    AppLog.warn(
+                        LogCategory.PROTON,
+                        "Proton OpenVPN HTTPS verification failed after ${dataPath.attempts} probes " +
+                            "(${dataPath.detail.ifBlank { "no response" }} at ${dataPath.endpoint.ifBlank { "all canaries" }})",
+                    )
                     throw IllegalStateException("Proton OpenVPN connected but real HTTPS traffic did not pass through the tunnel")
                 }
                 if (!nativeJob.isActive) {
@@ -726,29 +731,6 @@ class ProtonEngine : VpnMethodEngine {
         openVpnConnectSignal?.cancel()
         openVpnConnectSignal = null
         if (resetStopping) openVpnStopping = false
-    }
-
-    private suspend fun verifyOpenVpnDataPath(timeoutMs: Long): Boolean = withContext(Dispatchers.IO) {
-        val urls = listOf(
-            "https://www.gstatic.com/generate_204",
-            "https://cp.cloudflare.com/generate_204",
-        )
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            for (url in urls) {
-                val ok = runCatching {
-                    val request = Request.Builder()
-                        .url(url)
-                        .head()
-                        .header("Cache-Control", "no-cache")
-                        .build()
-                    openVpnProbeClient.newCall(request).execute().use { response -> response.code == 204 }
-                }.getOrDefault(false)
-                if (ok) return@withContext true
-            }
-            delay(250L)
-        }
-        false
     }
 
     override suspend fun stop() {
@@ -915,14 +897,8 @@ class ProtonEngine : VpnMethodEngine {
         withContext(Dispatchers.IO) {
             val clean = tag.trim().ifBlank { ProtonConfigBuilder.AUTO_TAG }
             val servers = ProtonStore.getServers()
+            val filter = ProtonStore.selectConfig(clean, protocolFilter)
             val chosen = servers.firstOrNull { it.tag == clean }
-            ProtonStore.setSelectedTag(clean)
-            if (clean == ProtonConfigBuilder.AUTO_TAG) {
-                if (!protocolFilter.isNullOrBlank()) ProtonStore.setSelectedProtocolFilter(protocolFilter)
-            } else if (chosen != null) {
-                ProtonStore.setSelectedProtocolFilter(chosen.protocol.key)
-            }
-            val filter = ProtonStore.getSelectedProtocolFilter()
             VpnStateBus.setSelectedConfigTag(clean, ID)
             AppLog.info(
                 LogCategory.PROTON,
@@ -939,6 +915,14 @@ class ProtonEngine : VpnMethodEngine {
                     session = session,
                 )
                 if (target != null) {
+                    if (tunnelUp && target.tag == activeServerTag && target.protocol == activeProtocol) {
+                        AppLog.info(
+                            LogCategory.PROTON,
+                            "Selected Proton config is already active (${target.protocol.badge}); skipping redundant reconnect",
+                        )
+                        pushServersToBus(isTesting = false)
+                        return@withContext
+                    }
                     if (target.protocol == ProtonProtocol.WIREGUARD) {
                         var wireGuardSession = session
                         if (!target.isCustomImported) {
