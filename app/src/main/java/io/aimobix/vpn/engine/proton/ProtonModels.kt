@@ -599,7 +599,10 @@ object ProtonConfigBuilder {
         val isTcp = server.protocol == ProtonProtocol.OPENVPN_TCP
         val protoLine = if (isTcp) "tcp-client" else "udp"
         val ports = if (isTcp) ProtonProtocol.OPENVPN_TCP.defaultPorts else ProtonProtocol.OPENVPN_UDP.defaultPorts
-        val remoteIp = server.entryIp.ifBlank { server.domain }
+        // Prefer the service hostname (official configs use `remote <domain>`): a bare
+        // EntryIP hosts the WireGuard entry, not the OpenVPN service, so dialling it can
+        // time out every remote. Fall back to the entry IP only when no domain exists.
+        val remoteIp = server.domain.ifBlank { server.entryIp }
         val baseUser = session.openVpnUsername.trim()
         val effectiveUser = openVpnUsername(session, settings)
         val suffix = effectiveUser.removePrefix(baseUser)

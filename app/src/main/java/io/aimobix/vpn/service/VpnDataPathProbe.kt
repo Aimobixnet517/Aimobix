@@ -5,8 +5,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 /** Result of a fresh end-to-end HTTPS request (not just a TCP socket check). */
@@ -43,6 +46,17 @@ object VpnDataPathProbe {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            // Force A records: the OpenVPN TUN installs an IPv6 catch-all (leak guard)
+            // that a v4-only server cannot serve, so a v6-first connect black-holes until
+            // the call timeout (InterruptedIOException) before OkHttp ever tries the
+            // working IPv4 route. Same for WireGuard tunnels without native v6 egress.
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    val v4 = InetAddress.getAllByName(hostname).filter { it is Inet4Address }
+                    if (v4.isEmpty()) throw java.io.IOException("No IPv4 address for $hostname")
+                    return v4
+                }
+            })
             .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
             .connectTimeout(MAX_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(MAX_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)

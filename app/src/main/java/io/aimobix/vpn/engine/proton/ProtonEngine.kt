@@ -21,6 +21,11 @@ import io.aimobix.vpn.service.VpnDataPathProbe
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.engine.openvpn.OpenVpnNative
 import io.aimobix.vpn.engine.openvpn.OpenVpnTunnelCallbackAdapter
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -543,7 +548,7 @@ class ProtonEngine : VpnMethodEngine {
             if (!server.isCustomImported && !session.hasOpenVpnCreds) {
                 throw IllegalStateException("Proton OpenVPN credentials are missing — sign in and refresh the account data")
             }
-            val profile = if (server.tag == target.tag) {
+            val fetchedProfile = if (server.tag == target.tag) {
                 initialProfile
             } else {
                 try {
@@ -560,6 +565,7 @@ class ProtonEngine : VpnMethodEngine {
                     continue
                 }
             }
+            val profile = enhanceOpenVpnRemotes(fetchedProfile, server)
             if (profile.isBlank()) {
                 lastFailure = IllegalStateException("Proton returned an empty OpenVPN profile for ${server.name}")
                 continue
@@ -1002,6 +1008,85 @@ class ProtonEngine : VpnMethodEngine {
     override fun isRunning(): Boolean = tunnelUp
 
     override fun currentLocation(): String = activeLocation
+
+    /**
+     * Dual network reality on the user's carrier, observed in the field:
+     *  1) Proton IPv4 OpenVPN endpoints get black-holed on every TCP port (443/7770/8443
+     *     all time out) while the device's native IPv6 path still reaches the internet —
+     *     WireGuard works precisely because it dials raw IPs. For dual-stack servers the
+     *     EntryIPv6 is therefore prepended as extra `remote [v6] port` entries so the
+     *     handshake can succeed over IPv6 before falling back to the v4 entries.
+     *  2) Carrier DNS hijacks sanctioned hostnames while raw-IP tunnels keep working —
+     *     hostname remotes are rewritten to IPv4 literals via DoH (dns.google), with the
+     *     system resolver as fallback.
+     */
+    private suspend fun enhanceOpenVpnRemotes(rawProfile: String, server: ProtonServer): String =
+        withContext(Dispatchers.IO) {
+            // Imported profiles are the user's own file — never rewrite them.
+            if (server.isCustomImported) return@withContext rawProfile
+            var profile = rewriteHostnameRemotesToIpv4(rawProfile)
+            val v6 = server.entryIpv6.trim().removeSurrounding("[")
+            if (v6.isNotBlank() && v6.contains(':')) {
+                val remoteLine = Regex("(?m)^(\\s*remote\\s+)(\\S+)(\\s+\\d+.*)$")
+                val existingV6 = remoteLine.findAll(profile).any { it.groupValues[2].contains(':') }
+                if (!existingV6) {
+                    val v6Remotes = remoteLine.findAll(profile)
+                        .filter { !it.groupValues[2].contains(':') }
+                        .map { "remote [$v6] ${it.groupValues[3].trim()}" }
+                        .distinct()
+                        .joinToString("\n")
+                    if (v6Remotes.isNotBlank()) {
+                        // IPv6-first: openvpn3 honours file order when remote-random is absent.
+                        profile = profile.replaceFirst(remoteLine) { m -> "$v6Remotes\n${m.value}" }
+                    }
+                }
+            }
+            profile
+        }
+
+    private fun rewriteHostnameRemotesToIpv4(profile: String): String {
+        val remoteLine = Regex("(?m)^(\\s*remote\\s+)([^\\s]+)(\\s+\\d+.*)$")
+        val ipv4 = Regex("\\d{1,3}(\\.\\d{1,3}){3}")
+        val hosts = remoteLine.findAll(profile)
+            .map { it.groupValues[2] }
+            .filter { !ipv4.matches(it) && !it.startsWith("[") }
+            .distinct()
+            .toList()
+        if (hosts.isEmpty()) return profile
+        val resolved = hosts.associateWith { resolveOpenVpnHostToIpv4(it) }
+        if (resolved.values.none { it != null }) return profile
+        return remoteLine.replace(profile) { m ->
+            val ip = resolved[m.groupValues[2]]
+            if (ip == null) m.value else m.groupValues[1] + ip + m.groupValues[3]
+        }
+    }
+
+    private fun resolveOpenVpnHostToIpv4(host: String): String? {
+        // DoH first: bypasses carrier DNS hijack of sanctioned domains.
+        runCatching {
+            val request = Request.Builder()
+                .url("https://dns.google/resolve?name=$host&type=A")
+                .header("Accept", "application/dns-json")
+                .build()
+            openVpnDohClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val body = response.body?.string().orEmpty()
+                Regex("\"data\"\\s*:\\s*\"(\\d{1,3}(?:\\.\\d{1,3}){3})\"")
+                    .find(body)?.groupValues?.get(1)
+            }
+        }.getOrNull()?.let { return it }
+        return runCatching {
+            InetAddress.getAllByName(host).firstOrNull { it is Inet4Address }?.hostAddress
+        }.getOrNull()
+    }
+
+    private val openVpnDohClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
 
     private fun resolveTargetServer(
         servers: List<ProtonServer>,
