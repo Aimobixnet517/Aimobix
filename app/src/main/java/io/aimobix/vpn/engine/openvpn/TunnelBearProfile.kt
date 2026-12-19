@@ -315,6 +315,31 @@ object TunnelBearProfileParser {
     }
 
     /**
+     * OpenVPN 3 defaults to refusing server-pushed compression. For old TunnelBear profiles
+     * that require it, request receive-only (`asym`) compression; never enable bidirectional
+     * compression. This preserves OpenVPN's safe default for unrelated providers/profiles.
+     */
+    fun compressionModeForOpenVpn3(content: String): String {
+        var profileCompressionSetting: Boolean? = null
+        for (raw in content.lineSequence()) {
+            val line = raw.substringBefore('#').substringBefore(';').trim()
+            if (line.isBlank()) continue
+            val parts = line.split(' ', '\t').filter { it.isNotBlank() }
+            when (parts.firstOrNull()?.lowercase(java.util.Locale.ROOT)) {
+                "comp-lzo" -> {
+                    profileCompressionSetting = parts.getOrNull(1)?.equals("no", ignoreCase = true) != true
+                }
+                "compress" -> {
+                    val algorithm = parts.getOrNull(1)?.lowercase(java.util.Locale.ROOT)
+                    profileCompressionSetting = algorithm == null || algorithm !in setOf("stub", "stub-v2", "no")
+                }
+            }
+        }
+        val needsReceiveOnlyCompression = profileCompressionSetting ?: hasTunnelBearEndpoint(content)
+        return if (needsReceiveOnlyCompression) "asym" else ""
+    }
+
+    /**
      * True only for a real OpenVPN text profile: no NUL/binary bytes (AppleDouble
      * junk starts with 0x00 0x05 0x16 0x07) and an actual `remote <host> [port]`
      * directive. Used both while parsing the ZIP and when re-reading profiles

@@ -359,10 +359,11 @@ class AimobixOpenVpnClient final : public api::OpenVPNClient {
 extern "C" JNIEXPORT jint JNICALL
 Java_io_aimobix_vpn_engine_openvpn_OpenVpnNative_nativeRun(
     JNIEnv *env, jclass, jstring jconfig, jstring jusername, jstring jpassword,
-    jobject jcallback) {
+    jobject jcallback, jstring jcompression_mode) {
     const std::string config = from_jstring(env, jconfig);
     const std::string username = from_jstring(env, jusername);
     const std::string password = from_jstring(env, jpassword);
+    const std::string compression_mode = from_jstring(env, jcompression_mode);
     if (config.empty() || jcallback == nullptr) return 1;
 
     auto client = std::make_unique<AimobixOpenVpnClient>(env, jcallback);
@@ -376,6 +377,9 @@ Java_io_aimobix_vpn_engine_openvpn_OpenVpnNative_nativeRun(
     try {
         api::Config cfg;
         cfg.content = config;
+        // Only explicitly allow OpenVPN3's receive-only compression mode. Empty is its
+        // secure default; never enable bidirectional compression for a pushed server option.
+        cfg.compressionMode = compression_mode == "asym" ? "asym" : "";
         cfg.guiVersion = "Aimobix";
         cfg.connTimeout = 90;              // bound endless retry; the app has its own deadline
         cfg.googleDnsFallback = true;      // usable DNS even if a redirect-gw profile pushes none

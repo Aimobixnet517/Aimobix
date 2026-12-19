@@ -380,9 +380,9 @@ fun ProtonAuthWebViewDialog(
                   if (ccMatch) sampleCC = ccMatch[1];
                 } catch (e) {}
                 const ovpnAttempts = [];
-                if (sampleId) ovpnAttempts.push('/api/vpn/config?Platform=Android&LogicalID=' + encodeURIComponent(sampleId) + '&Protocol=udp');
-                ovpnAttempts.push('/api/vpn/config?Country=' + encodeURIComponent(sampleCC) + '&Platform=Linux&Protocol=udp');
-                ovpnAttempts.push('/api/vpn/config?Country=NL&Platform=Linux&Protocol=udp');
+                if (sampleId) ovpnAttempts.push('/api/vpn/v1/config?Platform=Android&LogicalID=' + encodeURIComponent(sampleId) + '&Protocol=udp');
+                ovpnAttempts.push('/api/vpn/v1/config?Country=' + encodeURIComponent(sampleCC) + '&Platform=Linux&Protocol=udp');
+                ovpnAttempts.push('/api/vpn/v1/config?Country=NL&Platform=Linux&Protocol=udp');
                 for (const ou of ovpnAttempts) {
                   try {
                     const or = await fetch(ou, { credentials: 'include', headers: makeHeaders(webVer, activeUid) });

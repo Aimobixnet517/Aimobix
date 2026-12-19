@@ -208,6 +208,69 @@ class TunnelBearOpenVpnTest {
     }
 
     @Test
+    fun `compression compatibility allows asymmetric mode only when profile requires it`() {
+        assertEquals(
+            "asym",
+            TunnelBearProfileParser.compressionModeForOpenVpn3(
+                """
+                    client
+                    remote de.lazerpenguin.com 443
+                    comp-lzo
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(
+            "asym",
+            TunnelBearProfileParser.compressionModeForOpenVpn3(
+                """
+                    client
+                    remote vpn.example 443
+                    compress lz4-v2
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(
+            "",
+            TunnelBearProfileParser.compressionModeForOpenVpn3(
+                """
+                    client
+                    remote vpn.example 443
+                    compress stub-v2
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(
+            "",
+            TunnelBearProfileParser.compressionModeForOpenVpn3(
+                """
+                    client
+                    remote vpn.example 443
+                    comp-lzo no
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(
+            "asym",
+            TunnelBearProfileParser.compressionModeForOpenVpn3(
+                """
+                    client
+                    remote DE.LAZERPENGUIN.COM 443
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(
+            "",
+            TunnelBearProfileParser.compressionModeForOpenVpn3(
+                """
+                    client
+                    remote de.lazerpenguin.com 443
+                    comp-lzo no
+                """.trimIndent(),
+            ),
+        )
+    }
+
+    @Test
     fun `isValidProfileContent rejects binary and remote-less profiles`() {
         assertTrue(TunnelBearProfileParser.isValidProfileContent(sampleOvpn()))
         assertFalse(TunnelBearProfileParser.isValidProfileContent("\u0000\u0005\u0016\u0007junk"))

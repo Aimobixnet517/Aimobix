@@ -457,8 +457,92 @@ object ProtonConfigBuilder {
     }
 
     /**
-     * Generates a Proton-compatible OpenVPN `.ovpn` profile for either UDP or TCP,
-     * embedding the live Proton `<ca>` certificate & `<tls-crypt>` static key when captured.
+     * Returns the account OpenVPN username with Proton feature suffixes applied exactly once.
+     * Proton's API username is the base credential; NetShield / Moderate NAT are encoded in
+     * the username sent to the OpenVPN server, not just in the exported profile comments.
+     */
+    fun openVpnUsername(session: ProtonSession, settings: ProtonSettings): String {
+        val base = session.openVpnUsername.trim()
+        if (base.isBlank() || '+' in base) return base
+        return buildString {
+            append(base)
+            when (settings.netShieldLevel) {
+                1 -> append("+f1")
+                in 2..Int.MAX_VALUE -> append("+f2")
+            }
+            if (settings.moderateNat) append("+nr")
+        }
+    }
+
+    /**
+     * Validates and lightly normalizes an official, server-specific Proton profile.
+     * Never rewrites its remote addresses, ports, cipher, or embedded trust material.
+     */
+    fun prepareOfficialOpenVpnProfile(rawProfile: String, protocol: ProtonProtocol): String? {
+        if (rawProfile.isBlank() || rawProfile.length > 512_000 || rawProfile.any { it.code == 0 }) return null
+        if (protocol != ProtonProtocol.OPENVPN_UDP && protocol != ProtonProtocol.OPENVPN_TCP) return null
+        val lines = rawProfile.lines()
+        val directives = lines.map { it.substringBefore('#').substringBefore(';').trim() }
+        val protoValues = directives.mapNotNull { directive ->
+            val parts = directive.split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (parts.firstOrNull()?.equals("proto", ignoreCase = true) == true) {
+                parts.getOrNull(1)?.lowercase(Locale.ROOT)
+            } else {
+                null
+            }
+        }
+        val allowedProtos = when (protocol) {
+            ProtonProtocol.OPENVPN_UDP -> setOf("udp", "udp4", "udp6")
+            ProtonProtocol.OPENVPN_TCP -> setOf("tcp", "tcp-client", "tcp4", "tcp4-client", "tcp6", "tcp6-client")
+            else -> emptySet()
+        }
+        val hasClient = directives.any { it.equals("client", ignoreCase = true) }
+        val hasRemote = directives.any { directive ->
+            val parts = directive.split(Regex("\\s+")).filter { it.isNotBlank() }
+            parts.size >= 2 && parts[0].equals("remote", ignoreCase = true) && parts[1].isNotBlank()
+        }
+        val caBody = extractPemBlock(rawProfile, "ca")
+        val hasCa = Regex(
+            "-----BEGIN CERTIFICATE-----[\\s\\S]+?-----END CERTIFICATE-----",
+        ).containsMatchIn(caBody)
+        if (!hasClient || !hasRemote || !hasCa || protoValues.isEmpty() || protoValues.any { it !in allowedProtos }) {
+            return null
+        }
+
+        val output = mutableListOf<String>()
+        var insertedAuth = false
+        for (line in lines) {
+            val directive = line.substringBefore('#').substringBefore(';').trim()
+            val name = directive.split(Regex("\\s+"), limit = 2).firstOrNull()
+            if (name.equals("auth-user-pass", ignoreCase = true)) {
+                if (!insertedAuth) output += "auth-user-pass"
+                insertedAuth = true
+                continue
+            }
+            output += line
+            if (!insertedAuth && directive.equals("client", ignoreCase = true)) {
+                output += "auth-user-pass"
+                insertedAuth = true
+            }
+        }
+        if (!output.any { it.trim().equals("remote-cert-tls server", ignoreCase = true) } &&
+            output.none { it.trim().startsWith("verify-x509-name", ignoreCase = true) }
+        ) {
+            output += "remote-cert-tls server"
+        }
+        return output.joinToString("\n").trimEnd() + "\n"
+    }
+
+    /** Number of remote directives, used to budget a real handshake/failover window. */
+    fun openVpnRemoteCount(profile: String): Int = profile.lineSequence().count { line ->
+        val directive = line.substringBefore('#').substringBefore(';').trim()
+        directive.split(Regex("\\s+"), limit = 2).firstOrNull()
+            .equals("remote", ignoreCase = true)
+    }.coerceAtLeast(1)
+
+    /**
+     * Generates a compatibility OpenVPN profile for export when no official profile is available.
+     * Live connections use [prepareOfficialOpenVpnProfile] on Proton's server-specific API output.
      */
     fun buildOpenVpnProfile(
         server: ProtonServer,
@@ -471,17 +555,11 @@ object ProtonConfigBuilder {
         val ports = if (isTcp) ProtonProtocol.OPENVPN_TCP.defaultPorts else ProtonProtocol.OPENVPN_UDP.defaultPorts
         val remoteIp = server.entryIp.ifBlank { server.domain }
         val baseUser = session.openVpnUsername.trim()
-        val suffix = buildString {
-            if (!baseUser.contains('+')) {
-                if (settings.netShieldLevel == 1) append("+f1")
-                else if (settings.netShieldLevel >= 2) append("+f2")
-                if (settings.moderateNat) append("+nr")
-            }
-        }
+        val effectiveUser = openVpnUsername(session, settings)
+        val suffix = effectiveUser.removePrefix(baseUser)
         val effectiveUserHint = when {
             baseUser.isEmpty() -> "(copy exact OpenVPN username from account.protonvpn.com)"
-            suffix.isNotEmpty() -> "$baseUser$suffix"
-            else -> baseUser
+            else -> effectiveUser
         }
 
         return buildString {

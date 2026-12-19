@@ -446,11 +446,12 @@ class ProtonTunnelService : VpnService() {
         return Triple(false, 0, "HTTPS data probe failed")
     }
 
-    /** Tight single-pass HTTPS verification (max ~8s, immediately cancellable on Disconnect). */
+    /** Verifies real TLS + HTTP through independent providers (max ~10.5s, cancellable on Disconnect). */
     private fun probeHttpsOnce(): Int {
         val urls = listOf(
-            "https://1.1.1.1/cdn-cgi/trace",
             "https://cp.cloudflare.com/generate_204",
+            "https://www.google.com/generate_204",
+            "https://www.msftconnecttest.com/connecttest.txt",
         )
         for (u in urls) {
             if (cancelAttempt) return -1
@@ -465,7 +466,7 @@ class ProtonTunnelService : VpnService() {
             if (cancelAttempt) return -1
             val code = result.getOrNull()
             val ms = (SystemClock.elapsedRealtime() - t0).toInt().coerceAtLeast(1)
-            if (code != null && code in listOf(200, 204, 301, 302)) {
+            if (code != null && code in 200..299) {
                 emitLog("HTTPS OK $u ($code, ${ms}ms)")
                 return ms
             } else {
@@ -473,20 +474,6 @@ class ProtonTunnelService : VpnService() {
                     ?: "HTTP $code"
                 emitLog("HTTPS fail $u -> $reason", isWarn = true)
             }
-        }
-        if (cancelAttempt) return -1
-        val t0 = SystemClock.elapsedRealtime()
-        val ok = runCatching {
-            java.net.Socket().use { s ->
-                s.soTimeout = 2_000
-                s.connect(java.net.InetSocketAddress("1.1.1.1", 443), 2_000)
-            }
-            true
-        }.getOrDefault(false)
-        if (ok && !cancelAttempt) {
-            val ms = (SystemClock.elapsedRealtime() - t0).toInt().coerceAtLeast(1)
-            emitLog("TCP/443 fallback OK 1.1.1.1 (${ms}ms)")
-            return ms
         }
         return -1
     }

@@ -507,13 +507,23 @@ class ProtonEngine : VpnMethodEngine {
         if (!target.isCustomImported && !session.hasOpenVpnCreds) {
             throw IllegalStateException("Proton OpenVPN credentials are missing — sign in and refresh the Proton account data")
         }
-        if (!target.isCustomImported && (session.ovpnCaCertPem.isBlank() || session.ovpnTlsCryptPem.isBlank())) {
-            throw IllegalStateException("Proton OpenVPN CA/TLS key is missing — refresh the Proton account data")
-        }
 
         appContext = vpnService.applicationContext
         currentPolicy = policy
         ensureReceiver(vpnService.applicationContext)
+
+        // Fetch the first server's real profile while any previous tunnel is still intact.
+        // Proton's logical EntryIP/port list is not an OpenVPN service endpoint list.
+        VpnStateBus.updateDetail("Loading official Proton ${target.protocol.badge} profile…")
+        val initialProfile = if (target.isCustomImported) {
+            target.customOvpnConf
+        } else {
+            ProtonApiClient.fetchOpenVpnProfile(target, session, vpnService.applicationContext)
+        }
+        if (initialProfile.isBlank()) {
+            throw IllegalStateException("Proton returned an empty OpenVPN profile for ${target.name}")
+        }
+
         stopOpenVpnNativeSession(resetStopping = true)
         preserveConnectedStateOnWgStop = preserveConnectedStateOnStop
         try {
@@ -528,10 +538,26 @@ class ProtonEngine : VpnMethodEngine {
 
         var lastFailure: Throwable? = null
         for ((index, server) in candidates.withIndex()) {
-            if (!server.isCustomImported && (!session.hasOpenVpnCreds || session.ovpnCaCertPem.isBlank() || session.ovpnTlsCryptPem.isBlank())) {
-                throw IllegalStateException("Proton OpenVPN credentials or TLS key are missing")
+            if (!server.isCustomImported && !session.hasOpenVpnCreds) {
+                throw IllegalStateException("Proton OpenVPN credentials are missing — sign in and refresh the account data")
             }
-            val profile = ProtonConfigBuilder.buildOpenVpnProfile(server, policy.protonSettings, session)
+            val profile = if (server.tag == target.tag) {
+                initialProfile
+            } else {
+                try {
+                    if (server.isCustomImported) server.customOvpnConf
+                    else ProtonApiClient.fetchOpenVpnProfile(server, session, vpnService.applicationContext)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    lastFailure = t
+                    AppLog.warn(
+                        LogCategory.PROTON,
+                        "Could not load official Proton ${server.protocol.badge} profile for ${server.name}: ${t.message?.take(120)}",
+                    )
+                    continue
+                }
+            }
             if (profile.isBlank()) {
                 lastFailure = IllegalStateException("Proton returned an empty OpenVPN profile for ${server.name}")
                 continue
@@ -566,7 +592,12 @@ class ProtonEngine : VpnMethodEngine {
             )
             val nativeJob = openVpnScope.launch {
                 val code = try {
-                    OpenVpnNative.nativeRun(profile, session.openVpnUsername, session.openVpnPassword, callback)
+                    val username = if (server.isCustomImported) {
+                        session.openVpnUsername
+                    } else {
+                        ProtonConfigBuilder.openVpnUsername(session, policy.protonSettings)
+                    }
+                    OpenVpnNative.nativeRun(profile, username, session.openVpnPassword, callback, "")
                 } catch (t: Throwable) {
                     openVpnCoreError = t.message ?: t::class.java.simpleName
                     -1

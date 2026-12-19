@@ -17,8 +17,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.util.concurrent.TimeUnit
 
 data class TelemetrySample(
@@ -46,8 +44,9 @@ data class TelemetrySnapshot(
  * 100% REAL live traffic & latency sampler (ZERO simulated/fake numbers!).
  *  - Measures real byte deltas passing through Aimobix's own UID (`TrafficStats.getUidRxBytes`
  *    / `getUidTxBytes`), accurately reflecting every real spike, cruise, and drop to `0 KB/s`.
- *  - Measures real live RTT ping via lightweight HTTPS HEAD (`cp.cloudflare.com/generate_204`),
- *    falling back to TCP `1.1.1.1:443` connect RTT (`-1` on genuine timeout).
+ *  - Measures real live RTT via HTTPS HEAD requests to independent connectivity-check providers.
+ *    A bare TCP connect does not prove the tunnel can carry application data, so it never counts
+ *    as a healthy probe (`-1` when every HTTPS canary fails).
  *  - Invokes [onStallDetected] when a connected method repeatedly fails live probes so the
  *    service can run method-specific recovery (Lantern DNS failover or a same-engine reconnect).
  */
@@ -61,10 +60,17 @@ object LiveTelemetryTracker {
     private const val ACTIVE_FLOW_BYTES_PER_SEC = 2_048L
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val healthCheckUrls = listOf(
+        "https://cp.cloudflare.com/generate_204",
+        "https://www.google.com/generate_204",
+        "https://www.msftconnecttest.com/connecttest.txt",
+    )
+
     private val probeClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(2_500, TimeUnit.MILLISECONDS)
+        .readTimeout(2_500, TimeUnit.MILLISECONDS)
+        .callTimeout(3_500, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .build()
 
@@ -170,7 +176,7 @@ object LiveTelemetryTracker {
     }
 
     private fun measureRealPingMs(): Long {
-        for (url in listOf("https://cp.cloudflare.com/generate_204", "https://www.gstatic.com/generate_204")) {
+        for (url in healthCheckUrls) {
             val t0 = SystemClock.elapsedRealtime()
             val ok = runCatching {
                 val req = Request.Builder()
@@ -178,23 +184,16 @@ object LiveTelemetryTracker {
                     .head()
                     .header("Cache-Control", "no-cache")
                     .build()
-                probeClient.newCall(req).execute().use { resp -> resp.code in 200..399 }
+                probeClient.newCall(req).execute().use { resp -> resp.code in 200..299 }
             }.getOrDefault(false)
             if (ok) return (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
         }
-        val t0 = SystemClock.elapsedRealtime()
-        val tcpOk = runCatching {
-            Socket().use { s ->
-                s.connect(InetSocketAddress("1.1.1.1", 443), 3_500)
-                true
-            }
-        }.getOrDefault(false)
-        return if (tcpOk) (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L) else -1L
+        return -1L
     }
 
     /** Fresh HTTPS canary used before an automatic tunnel restart; TCP connect alone is not proof of data flow. */
     suspend fun probeTunnelDataPath(): Boolean = withContext(Dispatchers.IO) {
-        for (url in listOf("https://cp.cloudflare.com/generate_204", "https://www.gstatic.com/generate_204")) {
+        for (url in healthCheckUrls) {
             val healthy = runCatching {
                 val request = Request.Builder()
                     .url(url)

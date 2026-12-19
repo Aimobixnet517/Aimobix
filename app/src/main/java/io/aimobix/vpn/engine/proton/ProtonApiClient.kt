@@ -20,7 +20,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -190,9 +193,9 @@ object ProtonApiClient {
     }
 
     /** Executes an OkHttp request in a coroutine-cancellable way (no blocked `opMutex` threads!). */
-    private suspend fun executeCancellable(req: Request): HttpResult =
+    private suspend fun executeCancellable(req: Request, httpClient: OkHttpClient = client): HttpResult =
         suspendCancellableCoroutine { cont ->
-            val call = client.newCall(req)
+            val call = httpClient.newCall(req)
             cont.invokeOnCancellation { runCatching { call.cancel() } }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -211,6 +214,118 @@ object ProtonApiClient {
                 }
             })
         }
+
+    private fun buildOpenVpnConfigUrl(
+        baseUrl: String,
+        platform: String,
+        protocol: String,
+        logicalId: String? = null,
+        country: String? = null,
+    ): String = baseUrl.toHttpUrl().newBuilder()
+        .addPathSegments("api/vpn/v1/config")
+        .addQueryParameter("Platform", platform)
+        .addQueryParameter("Protocol", protocol)
+        .apply {
+            logicalId?.takeIf { it.isNotBlank() }?.let { addQueryParameter("LogicalID", it) }
+            country?.takeIf { it.isNotBlank() }?.let { addQueryParameter("Country", it) }
+        }
+        .build()
+        .toString()
+
+    /**
+     * Fetches the official, server-specific `.ovpn` template from Proton's current v1 config
+     * endpoint. Proton's logical-server `EntryIP` list is for WireGuard endpoints; synthesizing
+     * OpenVPN remote ports from it can point at a host/port combination that never completes TLS.
+     * Bind this control-plane request to the physical uplink so a live VPN switch does not depend
+     * on the old tunnel carrying Proton API.
+     */
+    suspend fun fetchOpenVpnProfile(
+        server: ProtonServer,
+        session: ProtonSession,
+        context: Context? = null,
+    ): String = withContext(Dispatchers.IO) {
+        if (server.protocol != ProtonProtocol.OPENVPN_UDP && server.protocol != ProtonProtocol.OPENVPN_TCP) {
+            throw IllegalArgumentException("${server.protocol.badge} is not an OpenVPN profile type")
+        }
+        if (server.isCustomImported) {
+            return@withContext server.customOvpnConf.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Imported OpenVPN profile is empty")
+        }
+        if (session.uid.isBlank() || session.authToken.isBlank()) {
+            throw IllegalStateException("Proton session expired; sign in and sync the account again")
+        }
+        if (server.logicalId.isBlank()) {
+            throw IllegalStateException("Proton server ID is missing; refresh the server list before connecting")
+        }
+
+        val physicalNetwork = context?.let {
+            runCatching { ProtonStealthRelay.findPhysicalNetwork(it) }.getOrNull()
+        }
+        val requestClient = physicalNetwork?.let { network ->
+            client.newBuilder()
+                .socketFactory(network.socketFactory)
+                .dns(Dns { hostname -> network.getAllByName(hostname).toList() })
+                .connectionPool(ConnectionPool())
+                .callTimeout(8, TimeUnit.SECONDS)
+                .build()
+        } ?: client
+        val protocol = if (server.protocol == ProtonProtocol.OPENVPN_TCP) "tcp" else "udp"
+        val appVersion = session.appVersion.ifBlank { ProtonSession.DEFAULT_WEB_APP_VERSION }
+        val cookie = buildString {
+            append("AUTH-").append(session.uid).append('=').append(session.authToken)
+            if (session.sessionId.isNotBlank()) append("; Session-Id=").append(session.sessionId)
+        }
+        var lastFailure = "no valid profile response"
+
+        for (base in API_BASE_URLS) {
+            val url = buildOpenVpnConfigUrl(
+                baseUrl = base,
+                platform = "Android",
+                protocol = protocol,
+                logicalId = server.logicalId,
+            )
+            val request = Request.Builder()
+                .url(url)
+                .header("Accept", "application/vnd.protonmail.v1+json")
+                .header("x-pm-appversion", appVersion)
+                .header("x-pm-uid", session.uid)
+                .header("Cookie", cookie)
+                .get()
+                .build()
+            val response = try {
+                executeCancellable(request, requestClient)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastFailure = t::class.java.simpleName
+                continue
+            }
+            if (response.code == 401 || response.code == 403) {
+                throw IllegalStateException("Proton session expired; sign in and sync the account again")
+            }
+            if (response.code !in 200..299) {
+                lastFailure = "HTTP ${response.code}"
+                AppLog.warn(
+                    LogCategory.PROTON,
+                    "Official OpenVPN profile request failed (${server.protocol.badge}, ${server.name}, $lastFailure)",
+                )
+                continue
+            }
+            val prepared = ProtonConfigBuilder.prepareOfficialOpenVpnProfile(response.body, server.protocol)
+            if (prepared != null) {
+                AppLog.info(
+                    LogCategory.PROTON,
+                    "Loaded official Proton ${server.protocol.badge} profile for ${server.name} " +
+                        "(${ProtonConfigBuilder.openVpnRemoteCount(prepared)} remote entries, physical=${physicalNetwork != null})",
+                )
+                return@withContext prepared
+            }
+            lastFailure = "response was not a complete ${server.protocol.badge} profile"
+        }
+        throw IllegalStateException(
+            "Could not fetch a valid official Proton ${server.protocol.badge} profile for ${server.name} ($lastFailure); sync the account and retry",
+        )
+    }
 
     /** Ensures the session holds a persisted Proton-compatible Ed25519 identity + derived WG keypair. */
     fun ensureKeyPair(session: ProtonSession, persist: Boolean = true): ProtonSession {
@@ -668,12 +783,26 @@ object ProtonApiClient {
             ).firstOrNull()
             val ovpnUrls = buildList {
                 if (firstServer?.logicalId?.isNotBlank() == true) {
-                    add("$activeBase/api/vpn/config?Platform=Android&LogicalID=${firstServer.logicalId}&Protocol=udp")
+                    add(
+                        buildOpenVpnConfigUrl(
+                            activeBase,
+                            platform = "Android",
+                            protocol = "udp",
+                            logicalId = firstServer.logicalId,
+                        ),
+                    )
                 }
                 if (firstServer?.countryCode?.isNotBlank() == true) {
-                    add("$activeBase/api/vpn/config?Country=${firstServer.countryCode}&Platform=Linux&Protocol=udp")
+                    add(
+                        buildOpenVpnConfigUrl(
+                            activeBase,
+                            platform = "Linux",
+                            protocol = "udp",
+                            country = firstServer.countryCode,
+                        ),
+                    )
                 }
-                add("$activeBase/api/vpn/config?Country=NL&Platform=Linux&Protocol=udp")
+                add(buildOpenVpnConfigUrl(activeBase, platform = "Linux", protocol = "udp", country = "NL"))
             }
             for (u in ovpnUrls) {
                 val req = Request.Builder()

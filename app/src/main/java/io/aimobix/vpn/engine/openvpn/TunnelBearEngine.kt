@@ -238,7 +238,9 @@ class TunnelBearEngine : VpnMethodEngine {
             )
             val attemptJob = engineScope.launch {
                 val code = try {
-                    OpenVpnNative.nativeRun(profile.content, email, password, callback)
+                    val compressionMode = TunnelBearProfileParser.compressionModeForOpenVpn3(profile.content)
+                    AppLog.info(LogCategory.VPN, "OpenVPN3 compression compatibility=${compressionMode.ifBlank { "default-off" }}")
+                    OpenVpnNative.nativeRun(profile.content, email, password, callback, compressionMode)
                 } catch (t: Throwable) {
                     AppLog.warn(LogCategory.VPN, "OpenVPN native failure: ${t.message}")
                     -1
