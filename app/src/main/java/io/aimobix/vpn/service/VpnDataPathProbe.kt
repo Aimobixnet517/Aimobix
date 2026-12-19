@@ -31,10 +31,13 @@ object VpnDataPathProbe {
     private const val MAX_CALL_TIMEOUT_MS = 3_500L
     private const val RETRY_DELAY_MS = 250L
 
+    // Put Google first: the attached device log shows Google returns HTTP 204 through
+    // Proton on this carrier while Cloudflare times out. The old order spent the entire
+    // 7s verification budget on gstatic + Cloudflare without reaching the known-good URL.
     private val endpoints = listOf(
+        "https://www.google.com/generate_204",
         "https://www.gstatic.com/generate_204",
         "https://cp.cloudflare.com/generate_204",
-        "https://www.google.com/generate_204",
         "https://www.msftconnecttest.com/connecttest.txt",
     )
 
