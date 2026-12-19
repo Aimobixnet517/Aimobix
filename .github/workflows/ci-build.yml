@@ -245,7 +245,28 @@ jobs:
         run: |
           set -o pipefail
           echo "::notice title=Version Code::AIMOBIX_VERSION_CODE=${AIMOBIX_VERSION_CODE}"
-          if ! AIMOBIX_VERSION_CODE="${{ github.run_number }}" gradle --no-daemon --stacktrace testDebugUnitTest assembleRelease 2>&1 | tee /tmp/gradle.log; then
+          : > /tmp/gradle.log
+          FAILED=0
+          if AIMOBIX_VERSION_CODE="${{ github.run_number }}" gradle --no-daemon --stacktrace testDebugUnitTest assembleRelease -PtargetAbi=arm64-v8a 2>&1 | tee -a /tmp/gradle.log; then
+            cp app/build/outputs/apk/release/app-release.apk /tmp/stage-arm64-v8a.apk
+          else
+            FAILED=1
+          fi
+          if [ "${FAILED}" -eq 0 ]; then
+            if AIMOBIX_VERSION_CODE="${{ github.run_number }}" gradle --no-daemon --stacktrace assembleRelease -PtargetAbi=armeabi-v7a 2>&1 | tee -a /tmp/gradle.log; then
+              cp app/build/outputs/apk/release/app-release.apk /tmp/stage-armeabi-v7a.apk
+            else
+              FAILED=1
+            fi
+          fi
+          if [ "${FAILED}" -eq 0 ]; then
+            if AIMOBIX_VERSION_CODE="${{ github.run_number }}" gradle --no-daemon --stacktrace assembleRelease 2>&1 | tee -a /tmp/gradle.log; then
+              cp app/build/outputs/apk/release/app-release.apk /tmp/stage-universal.apk
+            else
+              FAILED=1
+            fi
+          fi
+          if [ "${FAILED}" -ne 0 ]; then
             python3 - <<'PY'
           import glob, re, xml.etree.ElementTree as ET
           for xf in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
@@ -305,14 +326,13 @@ jobs:
           mkdir -p dist-apks
           cp engine/lantern-manifest.json dist-apks/
           BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0"
-          REL_DIR="app/build/outputs/apk/release"
 
           package_one() {
             local SRC="$1" NAME="$2" WANT="$3" FORBID="$4"
             local OUT="dist-apks/${NAME}"
             if [[ ! -f "${SRC}" ]]; then
               echo "::error title=APK::Missing ${SRC}"
-              find "${REL_DIR}" -maxdepth 1 -type f -print || true
+              ls -la /tmp/stage-*.apk 2>/dev/null || true
               exit 1
             fi
             cp "${SRC}" "${OUT}"
@@ -320,10 +340,14 @@ jobs:
             local BADGING ABIS
             BADGING=$("${BUILD_TOOLS}/aapt2" dump badging "${OUT}")
             ABIS=$(echo "${BADGING}" | grep '^native-code:' || true)
-            if [[ -n "${WANT}" && "${ABIS}" != *"${WANT}"* ]]; then
-              echo "::error title=APK ABI::${NAME} must contain ${WANT}, got ${ABIS}"
-              exit 1
-            fi
+            local IFS=','
+            local w
+            for w in ${WANT}; do
+              if [[ -n "${w}" && "${ABIS}" != *"${w}"* ]]; then
+                echo "::error title=APK ABI::${NAME} must contain ${w}, got ${ABIS}"
+                exit 1
+              fi
+            done
             if [[ -n "${FORBID}" && "${ABIS}" == *"${FORBID}"* ]]; then
               echo "::error title=APK ABI::${NAME} must not contain ${FORBID}, got ${ABIS}"
               exit 1
@@ -351,9 +375,9 @@ jobs:
           }
 
           Vc="${AIMOBIX_VERSION_CODE}"
-          package_one "${REL_DIR}/app-arm64-v8a-release.apk"      "Aimobix-1.0.0-Vc${Vc}-arm64-v8a.apk"   "arm64-v8a"   "armeabi-v7a"
-          package_one "${REL_DIR}/app-armeabi-v7a-release.apk"    "Aimobix-1.0.0-Vc${Vc}-armeabi-v7a.apk" "armeabi-v7a" "arm64-v8a"
-          package_one "${REL_DIR}/app-universal-release.apk"      "Aimobix-1.0.0-Vc${Vc}-universal.apk"   "arm64-v8a"   ""
+          package_one "/tmp/stage-arm64-v8a.apk"    "Aimobix-1.0.0-Vc${Vc}-arm64-v8a.apk"   "arm64-v8a"          "armeabi-v7a"
+          package_one "/tmp/stage-armeabi-v7a.apk"  "Aimobix-1.0.0-Vc${Vc}-armeabi-v7a.apk" "armeabi-v7a"        "arm64-v8a"
+          package_one "/tmp/stage-universal.apk"    "Aimobix-1.0.0-Vc${Vc}-universal.apk"   "arm64-v8a,armeabi-v7a" ""
 
           (cd dist-apks && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
           cat dist-apks/SHA256SUMS.txt

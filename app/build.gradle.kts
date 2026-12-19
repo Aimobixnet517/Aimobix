@@ -61,8 +61,15 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
-        // Native build targets for both shipped ABIs (splits below packages them).
-        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
+        // Three install targets, built as three separate APKs by CI:
+        //   -PtargetAbi=arm64-v8a | -PtargetAbi=armeabi-v7a | no property = universal (both).
+        // (AGP's `splits {}` path feeds CMake a legacy ABI list on this toolchain — CXX1201 —
+        // so ABI selection stays on the proven abiFilters mechanism.)
+        val targetAbiFilter = providers.gradleProperty("targetAbi").orNull
+        ndk {
+            if (targetAbiFilter != null) abiFilters += targetAbiFilter
+            else abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+        }
 
         buildConfigField("boolean", "IS_DRAFT", "false")
         buildConfigField("boolean", "LANTERN_CORE_BUNDLED", hasLanternAar.toString())
@@ -170,17 +177,6 @@ android {
     }
 
     sourceSets.getByName("main").assets.srcDir(rootProject.file("engine"))
-
-    // Ship all three install targets: armeabi-v7a, arm64-v8a and a universal APK.
-    // NOTE: the DSL method is include(...) — a bare setOf(...) is the stdlib function and
-    // silently leaves the split set empty (= every legacy ABI, which NDK 28 rejects).
-    splits {
-        abi {
-            isEnable = true
-            include("armeabi-v7a", "arm64-v8a")
-            isUniversalApk = true
-        }
-    }
 }
 
 // Assign distinct monotonic versionCodes per ABI split so arm64-v8a & armeabi-v7a coexist cleanly.
