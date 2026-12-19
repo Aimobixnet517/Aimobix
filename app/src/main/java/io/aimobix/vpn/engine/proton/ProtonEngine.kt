@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.LogCategory
@@ -503,6 +504,9 @@ class ProtonEngine : VpnMethodEngine {
         preserveConnectedStateOnStop: Boolean = false,
     ) {
         if (candidates.isEmpty()) throw IllegalStateException("No usable Proton OpenVPN endpoint is available")
+        // Leave a little margin inside AimobixVpnService's 95-second connect deadline for
+        // profile fetch, switching the active tunnel, and verifying HTTPS after OpenVPN connects.
+        val operationDeadlineMs = SystemClock.elapsedRealtime() + 90_000L
         val target = candidates.first()
         if (!target.isCustomImported && !session.hasOpenVpnCreds) {
             throw IllegalStateException("Proton OpenVPN credentials are missing — sign in and refresh the Proton account data")
@@ -562,6 +566,18 @@ class ProtonEngine : VpnMethodEngine {
                 lastFailure = IllegalStateException("Proton returned an empty OpenVPN profile for ${server.name}")
                 continue
             }
+            val remoteCount = ProtonConfigBuilder.openVpnRemoteCount(profile)
+            val desiredHandshakeTimeoutMs = (24_000L + remoteCount.coerceAtMost(10) * 5_000L)
+                .coerceIn(34_000L, 70_000L)
+            val attemptsRemaining = (candidates.size - index).coerceAtLeast(1)
+            val sharedAttemptBudgetMs = (
+                operationDeadlineMs - SystemClock.elapsedRealtime() - 8_000L
+            ).coerceAtLeast(0L) / attemptsRemaining
+            val handshakeTimeoutMs = minOf(desiredHandshakeTimeoutMs, sharedAttemptBudgetMs)
+            if (handshakeTimeoutMs < 10_000L) {
+                lastFailure = IllegalStateException("Not enough connect time remains to test ${server.name}")
+                continue
+            }
             ProtonStore.writeExportFiles(server, wgConf = "", ovpnConf = profile)
             val locationName = server.country.ifBlank { server.countryCode.ifBlank { server.name } }
             val location = "${SpeedConfigProfile.countryFlagEmoji(server.countryCode)} $locationName".trim()
@@ -570,7 +586,11 @@ class ProtonEngine : VpnMethodEngine {
             openVpnCoreError = ""
             openVpnStopping = false
             VpnStateBus.updateDetail("Testing ${server.name} (${server.protocol.badge})…")
-            AppLog.info(LogCategory.PROTON, "Starting Proton ${server.protocol.badge} on ${server.name} (candidate ${index + 1}/${candidates.size})")
+            AppLog.info(
+                LogCategory.PROTON,
+                "Starting Proton ${server.protocol.badge} on ${server.name} " +
+                    "(candidate ${index + 1}/${candidates.size}, $remoteCount remote entries, handshake budget=${handshakeTimeoutMs / 1_000}s)",
+            )
 
             val callback = OpenVpnTunnelCallbackAdapter(
                 builder = createBuilder(),
@@ -622,12 +642,15 @@ class ProtonEngine : VpnMethodEngine {
             openVpnJob = nativeJob
 
             try {
-                val connected = withTimeoutOrNull(34_000L) {
+                val connected = withTimeoutOrNull(handshakeTimeoutMs) {
                     connectSignal.await()
                     true
                 } ?: false
                 if (!connected) {
-                    throw IllegalStateException("Timed out waiting for Proton ${server.protocol.badge} handshake")
+                    throw IllegalStateException(
+                        "Timed out after ${handshakeTimeoutMs / 1_000}s waiting for Proton ${server.protocol.badge} handshake " +
+                            "across $remoteCount remote entries",
+                    )
                 }
                 if (!nativeJob.isActive) {
                     throw IllegalStateException(openVpnCoreError.ifBlank { "Proton OpenVPN stopped during handshake" })
@@ -1077,11 +1100,7 @@ class ProtonEngine : VpnMethodEngine {
                 server.customOvpnConf.isNotBlank()
             } else {
                 (server.entryIp.isNotBlank() || server.domain.isNotBlank()) &&
-                    (!requireOpenVpnCredentials || (
-                        session.hasOpenVpnCreds &&
-                            session.ovpnCaCertPem.isNotBlank() &&
-                            session.ovpnTlsCryptPem.isNotBlank()
-                        ))
+                    (!requireOpenVpnCredentials || session.hasOpenVpnCreds)
             }
         }
     }
