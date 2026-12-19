@@ -663,7 +663,8 @@ class TunnelBearEngine : VpnMethodEngine {
         }
         return kotlinx.coroutines.coroutineScope {
             val results = addresses.map { addr ->
-                kotlinx.coroutines.async(Dispatchers.IO) {
+                // coroutineScope receiver provides async; FQN form is illegal for extensions.
+                async(Dispatchers.IO) {
                     val t0 = System.nanoTime()
                     val ok = try {
                         java.net.Socket().use { socket ->
