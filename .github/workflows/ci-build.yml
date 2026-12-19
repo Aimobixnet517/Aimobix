@@ -393,7 +393,23 @@ jobs:
             fi
             COUNT=$((COUNT + 1))
           done
-          echo "::notice title=Split Summary::Packaged ${COUNT} lean per-ABI APKs"
+          UNIVERSAL_SRC=$(find app/build/outputs/apk/release -maxdepth 1 -type f -iname '*universal*.apk' | head -n 1)
+          if [[ -z "${UNIVERSAL_SRC}" || ! -f "${UNIVERSAL_SRC}" ]]; then
+            echo "::error title=Universal APK::Gradle did not produce the universal APK"
+            ls -la app/build/outputs/apk/release/
+            exit 1
+          fi
+          UNIVERSAL_NAME="Aimobix-1.0.0-Vc${AIMOBIX_VERSION_CODE}-universal.apk"
+          cp "${UNIVERSAL_SRC}" "dist-apks/${UNIVERSAL_NAME}"
+          unzip -tq "dist-apks/${UNIVERSAL_NAME}" >/dev/null
+          "${BUILD_TOOLS}/apksigner" verify --verbose --min-sdk-version 21 --max-sdk-version 36 "dist-apks/${UNIVERSAL_NAME}"
+          UNIVERSAL_ABIS=$("${BUILD_TOOLS}/aapt2" dump badging "dist-apks/${UNIVERSAL_NAME}" | grep '^native-code:' || true)
+          if [[ "${UNIVERSAL_ABIS}" != *arm64-v8a* || "${UNIVERSAL_ABIS}" != *armeabi-v7a* ]]; then
+            echo "::error title=Universal APK::Universal APK missing one or more ABIs: ${UNIVERSAL_ABIS}"
+            exit 1
+          fi
+          echo "::notice title=Universal APK::${UNIVERSAL_NAME} $(ls -lh "dist-apks/${UNIVERSAL_NAME}" | awk '{print $5}') ${UNIVERSAL_ABIS}"
+          echo "::notice title=Split Summary::Packaged ${COUNT} lean per-ABI APKs plus universal APK"
           if [[ -s dist-apks/SIGNATURE_INFO.txt ]]; then
             cat dist-apks/SIGNATURE_INFO.txt
           fi
@@ -408,13 +424,15 @@ jobs:
           TAG="v1.0.0-draft"
           ARM64_NAME="Aimobix-1.0.0-Vc${{ github.run_number }}-arm64-v8a.apk"
           ARM32_NAME="Aimobix-1.0.0-Vc${{ github.run_number }}-armeabi-v7a.apk"
+          UNIVERSAL_NAME="Aimobix-1.0.0-Vc${{ github.run_number }}-universal.apk"
           ARM64_SZ=$(ls -lh "dist-apks/${ARM64_NAME}" | awk '{print $5}')
           ARM32_SZ=$(ls -lh "dist-apks/${ARM32_NAME}" | awk '{print $5}')
-          NOTES="Aimobix 1.0.0 — Draft Vc${{ github.run_number }} (${ARM64_NAME} ${ARM64_SZ}, ${ARM32_NAME} ${ARM32_SZ})"
+          UNIVERSAL_SZ=$(ls -lh "dist-apks/${UNIVERSAL_NAME}" | awk '{print $5}')
+          NOTES="Aimobix 1.0.0 — Draft Vc${{ github.run_number }} (Universal ${UNIVERSAL_SZ}; ${ARM64_NAME} ${ARM64_SZ}; ${ARM32_NAME} ${ARM32_SZ})"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release delete "${TAG}" --yes || true
           fi
-          gh release create "${TAG}" "dist-apks/${ARM64_NAME}" "dist-apks/${ARM32_NAME}" dist-apks/SHA256SUMS.txt --draft --prerelease --target "${GITHUB_SHA}" --title "Draft Vc${{ github.run_number }}" --notes "${NOTES}"
+          gh release create "${TAG}" "dist-apks/${UNIVERSAL_NAME}" "dist-apks/${ARM64_NAME}" "dist-apks/${ARM32_NAME}" dist-apks/SHA256SUMS.txt --draft --prerelease --target "${GITHUB_SHA}" --title "Draft Vc${{ github.run_number }}" --notes "${NOTES}"
           echo "::notice title=Draft Release::Published ${ARM64_NAME} (${ARM64_SZ}) & ${ARM32_NAME} (${ARM32_SZ})"
 
       - name: Upload Aimobix v1.0.0-draft split APKs

@@ -95,7 +95,10 @@ android {
             isEnable = true
             reset()
             include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = false
+            // Keep ABI-specific APKs, and also emit a single installable universal APK.
+            // Some OEM package installers incorrectly reject Gradle ABI-split APKs downloaded
+            // directly; the universal artifact avoids split metadata/ABI selection issues.
+            isUniversalApk = true
         }
     }
 
