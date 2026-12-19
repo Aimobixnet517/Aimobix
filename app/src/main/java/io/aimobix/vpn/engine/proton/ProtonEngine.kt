@@ -1035,9 +1035,14 @@ class ProtonEngine : VpnMethodEngine {
                         .map { "remote [$v6] ${it.groupValues[3].trim()}" }
                         .distinct()
                         .joinToString("\n")
-                    if (v6Remotes.isNotBlank()) {
+                    val firstRemote = remoteLine.find(profile)
+                    if (v6Remotes.isNotBlank() && firstRemote != null) {
                         // IPv6-first: openvpn3 honours file order when remote-random is absent.
-                        profile = profile.replaceFirst(remoteLine) { m -> "$v6Remotes\n${m.value}" }
+                        profile = profile.replaceRange(
+                            firstRemote.range.first,
+                            firstRemote.range.first,
+                            "$v6Remotes\n",
+                        )
                     }
                 }
             }
