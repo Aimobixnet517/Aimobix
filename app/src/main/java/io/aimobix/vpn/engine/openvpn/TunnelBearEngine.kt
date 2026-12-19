@@ -698,16 +698,32 @@ internal fun openVpnTunConfigurationError(
     if (addresses.isEmpty()) return "OpenVPN did not provide a TUN address"
     if (routes.isEmpty()) return "OpenVPN did not provide any TUN routes"
     if (requireFullTunnelRoute) {
-        val missingFamily = addresses.map { it.third }.distinct().firstOrNull { familyIsIpv6 ->
-            !hasOpenVpnInternetRoute(routes, familyIsIpv6)
-        }
-        if (missingFamily != null) {
-            val family = if (missingFamily) "IPv6" else "IPv4"
+        // The internet-carrying family must have its full-tunnel route: IPv4 whenever the
+        // session holds a v4 address, otherwise IPv6. Servers such as TunnelBear and
+        // Proton OpenVPN assign an IPv6 address WITHOUT pushing ::/0 — that is not fatal,
+        // because tunEstablish installs a catch-all IPv6 route into the TUN (see
+        // shouldInstallIpv6CatchAllRoute). Rejecting it here killed every OpenVPN
+        // connection right after a successful TLS handshake ("cannot acquire tun
+        // interface socket") on profiles that are otherwise perfectly healthy.
+        val primaryFamilyIsIpv6 = addresses.all { it.third }
+        if (!hasOpenVpnInternetRoute(routes, primaryFamilyIsIpv6)) {
+            val family = if (primaryFamilyIsIpv6) "IPv6" else "IPv4"
             return "OpenVPN did not install a full-tunnel $family route"
         }
     }
     return null
 }
+
+/**
+ * True when a full-tunnel OpenVPN session must carry IPv6 itself: the profile pushed no
+ * IPv6 route at all, so without a TUN catch-all the device's native IPv6 would bypass the
+ * tunnel (leak). Any pushed v6 route — including non-default ones like `2000::/3` — is
+ * trusted as-is to avoid overlapping routes on the TUN.
+ */
+internal fun shouldInstallIpv6CatchAllRoute(
+    routes: List<Triple<String, Int, Boolean>>,
+    requireFullTunnelRoute: Boolean,
+): Boolean = requireFullTunnelRoute && routes.none { it.third }
 
 /**
  * Native-core → Android bridge for one OpenVPN session. Accumulates the
@@ -828,6 +844,22 @@ internal class OpenVpnTunnelCallbackAdapter(
             }
             state.routes.distinct().forEach { (address, prefix, _) ->
                 builder.addRoute(checkNotNull(parseOpenVpnIpLiteral(address)), prefix)
+            }
+
+            // IPv6 leak guard: a full-tunnel session whose profile pushed no IPv6 route
+            // carries ALL IPv6 inside the TUN (packets end there on v4-only servers)
+            // instead of letting the device's native IPv6 bypass the VPN on the physical
+            // uplink. Servers that assign a v6 address without ::/0 — TunnelBear and
+            // Proton OpenVPN both do — now connect instead of failing TUN establishment.
+            if (shouldInstallIpv6CatchAllRoute(state.routes, requireFullTunnelRoute)) {
+                val catchAllV6 = parseOpenVpnIpLiteral("::")
+                if (catchAllV6 != null) {
+                    builder.addRoute(catchAllV6, 0)
+                    AppLog.info(
+                        LogCategory.VPN,
+                        "OpenVPN TUN installed IPv6 catch-all ::/0 (profile pushed no v6 route)",
+                    )
+                }
             }
 
             // DNS: honor the app's plain-IP setting, otherwise use profile-pushed DNS.

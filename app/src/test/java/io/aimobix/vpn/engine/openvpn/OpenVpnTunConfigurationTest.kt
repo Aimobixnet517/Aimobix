@@ -60,4 +60,67 @@ class OpenVpnTunConfigurationTest {
         assertNull(openVpnTunConfigurationError(v4Address, partialRoute, requireFullTunnelRoute = false))
         assertNull(openVpnTunConfigurationError(v4Address, v4Default, requireFullTunnelRoute = true))
     }
+
+    @Test
+    fun `v6 address without pushed v6 default is not fatal while v4 default stays required`() {
+        val v4Address = Triple("10.8.0.2", 32, false)
+        val v6Address = Triple("2001:db8::2", 128, true)
+        val v4Default = listOf(Triple("0.0.0.0", 0, false))
+        val v6Default = listOf(Triple("::", 0, true))
+        val partialRoute = listOf(Triple("10.8.0.0", 24, false))
+
+        // TunnelBear / Proton OpenVPN: v4+v6 addresses, only a v4 default route pushed.
+        // The v6 side is covered by the TUN catch-all, so establishing must proceed.
+        assertNull(
+            openVpnTunConfigurationError(
+                listOf(v4Address, v6Address),
+                v4Default,
+                requireFullTunnelRoute = true,
+            ),
+        )
+        // The internet-carrying IPv4 family is still strictly required.
+        assertEquals(
+            "OpenVPN did not install a full-tunnel IPv4 route",
+            openVpnTunConfigurationError(
+                listOf(v4Address, v6Address),
+                partialRoute,
+                requireFullTunnelRoute = true,
+            ),
+        )
+        // A v6-only session still demands an IPv6 internet route.
+        assertEquals(
+            "OpenVPN did not install a full-tunnel IPv6 route",
+            openVpnTunConfigurationError(
+                listOf(v6Address),
+                v4Default,
+                requireFullTunnelRoute = true,
+            ),
+        )
+        assertNull(
+            openVpnTunConfigurationError(
+                listOf(v6Address),
+                v6Default,
+                requireFullTunnelRoute = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `ipv6 catch-all only when a full-tunnel session pushed no v6 route at all`() {
+        val v4Default = listOf(Triple("0.0.0.0", 0, false))
+        val v6Default = listOf(Triple("::", 0, true))
+        val v6GlobalUnicast = listOf(Triple("2000::", 3, true))
+
+        assertTrue(shouldInstallIpv6CatchAllRoute(v4Default, requireFullTunnelRoute = true))
+        assertTrue(shouldInstallIpv6CatchAllRoute(emptyList(), requireFullTunnelRoute = true))
+        // Any pushed v6 route is trusted as-is (avoids overlapping TUN routes).
+        assertFalse(
+            shouldInstallIpv6CatchAllRoute(v4Default + v6Default, requireFullTunnelRoute = true),
+        )
+        assertFalse(
+            shouldInstallIpv6CatchAllRoute(v4Default + v6GlobalUnicast, requireFullTunnelRoute = true),
+        )
+        // Imported/custom profiles keep full control of their own routing.
+        assertFalse(shouldInstallIpv6CatchAllRoute(v4Default, requireFullTunnelRoute = false))
+    }
 }
