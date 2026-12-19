@@ -16,8 +16,8 @@ enum class ProtonProtocol(
     val defaultPorts: List<Int>,
 ) {
     WIREGUARD("wireguard", "WireGuard", true, listOf(51820, 443, 88, 1224, 500, 4500)),
-    OPENVPN_UDP("openvpn_udp", "OpenVPN UDP", false, listOf(1194, 4569, 5060, 51820, 80)),
-    OPENVPN_TCP("openvpn_tcp", "OpenVPN TCP", false, listOf(443, 7770, 8443));
+    OPENVPN_UDP("openvpn_udp", "OpenVPN UDP", true, listOf(1194, 4569, 5060, 51820, 80)),
+    OPENVPN_TCP("openvpn_tcp", "OpenVPN TCP", true, listOf(443, 7770, 8443));
 
     companion object {
         fun fromKey(raw: String?): ProtonProtocol =

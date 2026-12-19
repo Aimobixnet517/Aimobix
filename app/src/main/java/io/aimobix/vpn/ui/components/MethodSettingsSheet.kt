@@ -343,9 +343,9 @@ fun MethodSettingsSheet(
                             }
                             Text(
                                 text = if (isFa) {
-                                    "Stealth ترافیک WireGuard را درون TLS پورت ۴۴۳ پنهان می‌کند تا بلاک‌هول UDP ایران دور زده شود. (پروفایل‌های OpenVPN UDP/TCP در لیست سرورها فقط برای خروجی .ovpn هستند.)"
+                                    "Stealth ترافیک WireGuard را درون TLS پورت ۴۴۳ پنهان می‌کند تا بلاک‌هول UDP ایران دور زده شود. (اتصال OpenVPN UDP/TCP با هسته OpenVPN3 داخل برنامه انجام می‌شود — نیازمند Sync وب برای استخراج نام‌کاربری/رمز.)"
                                 } else {
-                                    "Stealth wraps WireGuard inside TLS on TCP 443 to bypass UDP filtering. (OpenVPN UDP/TCP entries in the server list are for .ovpn export only.)"
+                                    "Stealth wraps WireGuard inside TLS on TCP 443 to bypass UDP filtering. (OpenVPN UDP/TCP rows connect in-app via the OpenVPN3 core — run web Sync once to extract credentials.)"
                                 },
                                 fontSize = 10.5.sp,
                                 color = AimobixColors.TextSecondary,

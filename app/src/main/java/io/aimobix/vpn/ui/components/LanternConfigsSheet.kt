@@ -508,8 +508,8 @@ fun LanternConfigsSheet(
                             if (copy.protonFilterAll == "همه") "تست مستقیم TCP مسدود است (0/${protonFiltered.size}) — روی Auto و دکمهٔ اتصال بزن تا با WireGuard واقعی تست و وصل شود، یا اول Lantern را روشن کن."
                             else "Direct TCP test blocked (0/${protonFiltered.size}) — tap Auto & Connect to test real WireGuard directly, or enable Lantern first."
                         isOvpnTab ->
-                            if (copy.protonFilterAll == "همه") "این تب مخصوص خروجی .ovpn (نگه‌داشتن طولانی) است؛ اتصال مستقیم درون برنامه از WireGuard استفاده می‌کند."
-                            else "OpenVPN rows are for .ovpn export (long-press). In-app connections run WireGuard."
+                            if (copy.protonFilterAll == "همه") "اتصال OpenVPN UDP/TCP اکنون داخل برنامه با هسته OpenVPN3 انجام می‌شود (یک بار Sync وب بزن تا نام‌کاربری/رمز OpenVPN استخراج شود). نگه‌داشتن طولانی = خروجی .ovpn."
+                            else "OpenVPN UDP/TCP rows now connect in-app through the OpenVPN3 core (run web Sync once to extract OpenVPN credentials). Long-press still exports .ovpn."
                         else -> copy.protonLongPressHint
                     }
                     Text(

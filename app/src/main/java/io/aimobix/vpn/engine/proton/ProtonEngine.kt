@@ -18,7 +18,12 @@ import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.ProtonTunnelService
 import io.aimobix.vpn.service.VpnStateBus
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -26,6 +31,8 @@ import io.aimobix.vpn.engine.core.DnsConfigHelper
 import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.engine.core.VpnMethodEngine
+import io.aimobix.vpn.engine.openvpn.OpenVpnNative
+import io.aimobix.vpn.engine.openvpn.OpenVpnTunnelBridge
 
 /**
  * Second real connection method for Aimobix: **Proton VPN**.
@@ -83,6 +90,30 @@ class ProtonEngine : VpnMethodEngine {
 
     @Volatile
     private var pendingConnect: CompletableDeferred<Result<String>>? = null
+
+    // --- Proton OpenVPN (UDP/TCP rows) session state: shares the OpenVPN3 core
+    // with TunnelBear but runs its own session/lifecycle ---
+    @Volatile
+    private var openVpnActive: Boolean = false
+
+    @Volatile
+    private var openVpnStopping: Boolean = false
+
+    @Volatile
+    private var openVpnEstablished: Boolean = false
+
+    @Volatile
+    private var openVpnLastError: String = ""
+
+    @Volatile
+    private var activeVpnService: VpnService? = null
+
+    @Volatile
+    private var activeCreateBuilder: (() -> VpnService.Builder)? = null
+
+    private val openVpnScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private var openVpnJob: Job? = null
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -178,6 +209,8 @@ class ProtonEngine : VpnMethodEngine {
         withContext(Dispatchers.IO) {
             val ctx = vpnService.applicationContext
             appContext = ctx
+            activeVpnService = vpnService
+            activeCreateBuilder = createBuilder
             currentPolicy = policy
             ensureReceiver(ctx)
             ProtonStore.init(ctx)
@@ -200,6 +233,13 @@ class ProtonEngine : VpnMethodEngine {
                 ?: throw IllegalStateException(
                     "No Proton config available — tap Sign In / Up on Home or import a .conf file"
                 )
+
+            // OpenVPN UDP/TCP rows run through the SAME OpenVPN3 core TunnelBear
+            // uses — skip the WireGuard certificate dance entirely for them.
+            if (target.protocol == ProtonProtocol.OPENVPN_UDP || target.protocol == ProtonProtocol.OPENVPN_TCP) {
+                startOpenVpnSession(target, policy, ctx, vpnService, createBuilder)
+                return@withContext
+            }
 
             // Guarantee a genuine Ed25519 certificate is registered BEFORE trying WireGuard handshake.
             if (!target.isCustomImported) {
@@ -381,6 +421,9 @@ class ProtonEngine : VpnMethodEngine {
     override suspend fun stop() {
         withContext(Dispatchers.IO) {
             ProtonApiClient.cancelInFlightCalls()
+            if (openVpnActive || openVpnJob?.isActive == true) {
+                stopOpenVpnSession()
+            }
             pendingConnect?.complete(Result.failure(IllegalStateException("Cancelled")))
             pendingConnect = null
             val wasUp = tunnelUp
@@ -392,6 +435,154 @@ class ProtonEngine : VpnMethodEngine {
                 if (wasUp) delay(150L)
             }
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // Proton OpenVPN (UDP/TCP rows) — runs the shared OpenVPN3 core in-process,
+    // exactly like TunnelBear, instead of the isolated :proton WireGuard service.
+    // ---------------------------------------------------------------------
+
+    private suspend fun startOpenVpnSession(
+        target: ProtonServer,
+        policy: GlobalVpnPolicy,
+        ctx: Context,
+        vpnService: VpnService,
+        createBuilder: () -> VpnService.Builder,
+    ) {
+        if (openVpnJob?.isActive == true) stopOpenVpnSession()
+        val session = ProtonStore.getSession()
+        if (!session.hasOpenVpnCreds) {
+            throw IllegalStateException(
+                "OpenVPN username/password not extracted yet — open Proton Sign-In and run web Sync once.",
+            )
+        }
+        val profile = ProtonConfigBuilder.buildOpenVpnProfile(target, policy.protonSettings, session)
+        if (!profile.contains(Regex("(?m)^\\s*remote\\s+"))) {
+            throw IllegalStateException("OpenVPN profile for ${target.name} has no remote endpoint — re-sync configs.")
+        }
+        val label = target.country.ifBlank { target.countryCode.ifBlank { target.name } }
+        val loc = "${SpeedConfigProfile.countryFlagEmoji(target.countryCode)} $label".trim()
+        val user = openVpnUsernameFor(session, policy.protonSettings)
+        val pass = session.openVpnPassword
+
+        val builder = createBuilder()
+        val connected = CompletableDeferred<Unit>()
+        openVpnStopping = false
+        openVpnEstablished = false
+        openVpnLastError = ""
+        activeVpnService = vpnService
+        activeCreateBuilder = createBuilder
+
+        val callback = OpenVpnTunnelBridge(
+            builder = builder,
+            vpnService = vpnService,
+            policy = policy,
+            context = ctx,
+            profileCountry = label,
+            onConnected = {
+                openVpnEstablished = true
+                if (!connected.isCompleted) connected.complete(Unit)
+            },
+            onCoreError = { message ->
+                openVpnLastError = message
+                if (!connected.isCompleted) connected.completeExceptionally(IllegalStateException(message))
+            },
+        )
+
+        AppLog.info(LogCategory.PROTON, "Proton OpenVPN starting: ${target.protocol.badge} -> ${target.name}")
+        VpnStateBus.updateDetail("OpenVPN ${target.protocol.badge} → ${target.name}…")
+        openVpnJob = openVpnScope.launch {
+            val code = try {
+                OpenVpnNative.nativeRun(profile, user, pass, callback)
+            } catch (t: Throwable) {
+                AppLog.warn(LogCategory.PROTON, "Proton OpenVPN native failure: ${t.message}")
+                -1
+            }
+            AppLog.warn(LogCategory.PROTON, "Proton OpenVPN session ended code=$code error=$openVpnLastError")
+            val wasEstablished = openVpnEstablished
+            if (!connected.isCompleted) {
+                connected.completeExceptionally(
+                    IllegalStateException(openVpnLastError.ifBlank { "OpenVPN disconnected (code $code)" }),
+                )
+            } else if (!openVpnStopping && wasEstablished) {
+                VpnStateBus.setError(openVpnLastError.ifBlank { "OpenVPN session ended unexpectedly (code $code)" })
+            }
+        }
+
+        val ok = withTimeoutOrNull(SpeedConfigProfile.CONNECT_TIMEOUT_MS) {
+            connected.await()
+            true
+        }
+        if (ok != true) {
+            stopOpenVpnSession()
+            throw IllegalStateException("Proton OpenVPN timed out connecting to ${target.name}")
+        }
+        openVpnActive = true
+        tunnelUp = true
+        activeServer = target
+        activeLocation = loc
+        VpnStateBus.updateLocation(loc)
+        pushServersToBus(isTesting = false)
+        AppLog.info(LogCategory.PROTON, "Proton OpenVPN connected -> ${target.name} (${target.protocol.badge})")
+    }
+
+    private suspend fun stopOpenVpnSession() {
+        openVpnStopping = true
+        runCatching { OpenVpnNative.nativeStop() }
+        val job = openVpnJob
+        if (job != null) {
+            withTimeoutOrNull(4_000L) { job.cancelAndJoin() } ?: job.cancel()
+        }
+        openVpnJob = null
+        openVpnActive = false
+        openVpnEstablished = false
+        AppLog.info(LogCategory.PROTON, "Proton OpenVPN stopped")
+    }
+
+    /** Cross-core hot switch: tear down whichever Proton core is up, start the other. */
+    private suspend fun switchProtonSession(target: ProtonServer, ctx: Context) {
+        val newIsOvpn = target.protocol == ProtonProtocol.OPENVPN_UDP ||
+            target.protocol == ProtonProtocol.OPENVPN_TCP
+        if (openVpnActive || openVpnJob?.isActive == true) {
+            stopOpenVpnSession()
+        } else {
+            runCatching { ProtonTunnelService.stop(ctx) }
+            delay(200L)
+        }
+        if (newIsOvpn) {
+            val vs = activeVpnService
+            val cb = activeCreateBuilder
+            if (vs == null || cb == null) {
+                tunnelUp = false
+                VpnStateBus.setError("Switching to OpenVPN needs a fresh start — disconnect, then connect again")
+                return
+            }
+            runCatching { startOpenVpnSession(target, currentPolicy, ctx, vs, cb) }
+                .onFailure { t ->
+                    tunnelUp = false
+                    VpnStateBus.setError(t.message ?: "OpenVPN switch failed")
+                }
+        } else {
+            val mtu = computeMtu(ctx, currentPolicy.protonSettings)
+            val cands = buildCandidates(target, ProtonStore.getServers(), false, ProtonStore.getSession(), currentPolicy, mtu, ctx.packageName)
+            ProtonTunnelService.startWithCandidates(ctx, cands, cands.first().location, "Switching to ${cands.first().label}…", reload = false)
+            tunnelUp = true
+            activeServer = target
+            activeLocation = cands.first().location
+            VpnStateBus.updateLocation(cands.first().location)
+        }
+    }
+
+    /** NetShield / moderate-NAT are encoded as username suffixes (+f1/+f2/+nr) on Proton OpenVPN. */
+    private fun openVpnUsernameFor(session: ProtonSession, s: ProtonSettings): String {
+        val base = session.openVpnUsername.trim()
+        if (base.isEmpty() || base.contains('+')) return base
+        val suffix = buildString {
+            if (s.netShieldLevel == 1) append("+f1")
+            else if (s.netShieldLevel >= 2) append("+f2")
+            if (s.moderateNat) append("+nr")
+        }
+        return base + suffix
     }
 
     override suspend fun refreshConfig() {
@@ -409,6 +600,10 @@ class ProtonEngine : VpnMethodEngine {
             currentPolicy = policy
             val ctx = appContext ?: return@withContext
             val srv = activeServer ?: return@withContext
+            if (openVpnActive) {
+                AppLog.info(LogCategory.PROTON, "OpenVPN session active — policy applies on next reconnect")
+                return@withContext
+            }
             if (!tunnelUp || !restartIfNeeded) return@withContext
             runCatching {
                 val mtu = computeMtu(ctx, policy.protonSettings)
@@ -509,12 +704,18 @@ class ProtonEngine : VpnMethodEngine {
             if (tunnelUp && ctx != null) {
                 val target = resolveTargetServer(ProtonStore.getServers(), clean, currentPolicy.protonSettings)
                 if (target != null) {
-                    val mtu = computeMtu(ctx, currentPolicy.protonSettings)
-                    val cands = buildCandidates(target, ProtonStore.getServers(), false, ProtonStore.getSession(), currentPolicy, mtu, ctx.packageName)
-                    ProtonTunnelService.startWithCandidates(ctx, cands, cands.first().location, "Switching to ${cands.first().label}…", reload = true)
-                    activeServer = target
-                    activeLocation = cands.first().location
-                    VpnStateBus.updateLocation(cands.first().location)
+                    val newIsOvpn = target.protocol == ProtonProtocol.OPENVPN_UDP ||
+                        target.protocol == ProtonProtocol.OPENVPN_TCP
+                    if (newIsOvpn || openVpnActive) {
+                        switchProtonSession(target, ctx)
+                    } else {
+                        val mtu = computeMtu(ctx, currentPolicy.protonSettings)
+                        val cands = buildCandidates(target, ProtonStore.getServers(), false, ProtonStore.getSession(), currentPolicy, mtu, ctx.packageName)
+                        ProtonTunnelService.startWithCandidates(ctx, cands, cands.first().location, "Switching to ${cands.first().label}…", reload = true)
+                        activeServer = target
+                        activeLocation = cands.first().location
+                        VpnStateBus.updateLocation(cands.first().location)
+                    }
                 }
             }
             pushServersToBus(isTesting = false)
@@ -532,6 +733,8 @@ class ProtonEngine : VpnMethodEngine {
         if (selectedTag.isNotBlank() && selectedTag != ProtonConfigBuilder.AUTO_TAG) {
             val exact = servers.firstOrNull { it.tag == selectedTag }
             if (exact != null) {
+                // OpenVPN UDP/TCP rows (incl. imported .ovpn) connect as themselves.
+                if (exact.protocol != ProtonProtocol.WIREGUARD) return exact
                 if (exact.publicKey.isNotBlank() || exact.customWgConf.isNotBlank()) return exact
                 servers.firstOrNull {
                     it.countryCode.equals(exact.countryCode, ignoreCase = true) &&

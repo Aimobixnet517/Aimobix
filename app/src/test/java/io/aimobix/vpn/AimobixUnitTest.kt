@@ -411,7 +411,8 @@ class AimobixUnitTest {
         val udpItem = expanded[1].toConfigItem("", false)
         val tcpItem = expanded[2].toConfigItem("", false)
         assertTrue(wgItem.isConnectableInApp)
-        assertFalse(udpItem.isConnectableInApp)
+        assertTrue(udpItem.isConnectableInApp)
+        assertTrue(tcpItem.isConnectableInApp)
         assertEquals("WireGuard", wgItem.protocolBadge)
         assertEquals("OpenVPN UDP", udpItem.protocolBadge)
         assertEquals("OpenVPN TCP", tcpItem.protocolBadge)
@@ -760,8 +761,17 @@ class AimobixUnitTest {
         assertTrue(XboxDomains.CORE_CONSOLE_ENDPOINTS.contains("licensing.mp.microsoft.com"))
         assertFalse("Must test real console endpoints, not just xbox.com", XboxDomains.CORE_CONSOLE_ENDPOINTS.contains("xbox.com"))
 
-        val dnsEngine = MethodRegistry.engineFor(DnsScannerEngine.ID)
-        assertFalse("DNS Scanner must NEVER behave as a VPN tunnel", dnsEngine.capabilities.isVpnTunnel)
+        // DNS Scanner is temporarily unregistered from MethodRegistry (user request);
+        // the engine class stays in the tree but must not appear in the roster.
+        assertTrue(
+            "DNS Scanner must be absent from the registry",
+            MethodRegistry.methods.none { it.id == DnsScannerEngine.ID },
+        )
+        assertEquals(
+            "Unknown ids fall back to the first (Lantern) engine",
+            LanternEngine.ID,
+            MethodRegistry.engineFor(DnsScannerEngine.ID).descriptor.id,
+        )
         assertTrue(MethodRegistry.engineFor(LanternEngine.ID).capabilities.isVpnTunnel)
         assertTrue(MethodRegistry.engineFor(ProtonEngine.ID).capabilities.isVpnTunnel)
     }

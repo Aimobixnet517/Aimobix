@@ -2,7 +2,6 @@ package io.aimobix.vpn.engine
 
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.engine.core.VpnMethodEngine
-import io.aimobix.vpn.engine.dnsscanner.DnsScannerEngine
 import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
 import io.aimobix.vpn.engine.proton.ProtonEngine
@@ -17,7 +16,8 @@ object MethodRegistry {
         LanternEngine(),
         ProtonEngine(),
         TunnelBearEngine(),
-        DnsScannerEngine(),
+        // DnsScannerEngine temporarily removed from the roster (user request, 2026-12-15):
+        // its classes stay in the tree, only the method entry is unregistered.
         // Future methods plug in here seamlessly without modifying UI screens.
     )
 

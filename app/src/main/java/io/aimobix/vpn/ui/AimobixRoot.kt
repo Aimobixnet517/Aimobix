@@ -63,7 +63,6 @@ import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
-import io.aimobix.vpn.engine.dnsscanner.DnsScannerEngine
 import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
 import io.aimobix.vpn.engine.proton.ProtonApiClient
 import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
@@ -98,7 +97,6 @@ import io.aimobix.vpn.ui.components.ProtonAccessStep
 import io.aimobix.vpn.ui.components.ProtonAuthWebViewDialog
 import io.aimobix.vpn.ui.components.SplashOverlay
 import io.aimobix.vpn.ui.components.YouTubeChooserDialog
-import io.aimobix.vpn.ui.screens.DnsScannerScreen
 import io.aimobix.vpn.ui.screens.HomeScreen
 import io.aimobix.vpn.ui.screens.SettingsScreen
 import io.aimobix.vpn.ui.strings.AimobixLinks
@@ -365,10 +363,12 @@ fun AimobixRoot(
     }
 
     LaunchedEffect(settings.selectedMethodId) {
-        if (MethodRegistry.engineFor(settings.selectedMethodId).capabilities.isVpnTunnel) {
+        // If a removed method (e.g. the temporarily hidden DNS Scanner) is still the
+        // persisted selection, snap back to the first available method.
+        if (MethodRegistry.methods.none { it.id == settings.selectedMethodId }) {
+            preferencesStore.setSelectedMethod(MethodRegistry.methods.first().id)
+        } else if (MethodRegistry.engineFor(settings.selectedMethodId).capabilities.isVpnTunnel) {
             AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = false)
-        } else {
-            DnsScannerEngine.ensureInitialized(context)
         }
     }
 
@@ -432,9 +432,7 @@ fun AimobixRoot(
                     label = "screenSwitch",
                 ) { screen ->
                     when (screen) {
-                        AppScreen.HOME -> if (activeMethod.id == DnsScannerEngine.ID) {
-                            DnsScannerScreen(language = settings.language)
-                        } else HomeScreen(
+                        AppScreen.HOME -> HomeScreen(
                             vpnState = vpnState,
                             ipInfo = ipInfo,
                             activeMethod = activeMethod,
