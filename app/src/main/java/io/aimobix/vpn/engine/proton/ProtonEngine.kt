@@ -19,13 +19,10 @@ import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.ProtonTunnelService
 import io.aimobix.vpn.service.VpnDataPathProbe
 import io.aimobix.vpn.service.VpnStateBus
+import io.aimobix.vpn.engine.openvpn.OpenVpnLinkRuntime
 import io.aimobix.vpn.engine.openvpn.OpenVpnNative
+import io.aimobix.vpn.engine.openvpn.OpenVpnSplitRelay
 import io.aimobix.vpn.engine.openvpn.OpenVpnTunnelCallbackAdapter
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.net.Inet4Address
-import java.net.InetAddress
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -519,14 +516,11 @@ class ProtonEngine : VpnMethodEngine {
         currentPolicy = policy
         ensureReceiver(vpnService.applicationContext)
 
-        // Fetch the first server's real profile while any previous tunnel is still intact.
-        // Proton's logical EntryIP/port list is not an OpenVPN service endpoint list.
-        VpnStateBus.updateDetail("Loading official Proton ${target.protocol.badge} profile…")
-        val initialProfile = if (target.isCustomImported) {
-            target.customOvpnConf
-        } else {
-            ProtonApiClient.fetchOpenVpnProfile(target, session, vpnService.applicationContext)
-        }
+        // Prepare the first server's profile while any previous tunnel is still intact:
+        // built locally from the synced session when possible (direct, no API round-trip),
+        // fetched from Proton only as a fallback before the certificates exist.
+        VpnStateBus.updateDetail("Preparing Proton ${target.protocol.badge} profile…")
+        val initialProfile = loadOpenVpnProfile(target, session, policy, vpnService.applicationContext)
         if (initialProfile.isBlank()) {
             throw IllegalStateException("Proton returned an empty OpenVPN profile for ${target.name}")
         }
@@ -552,8 +546,7 @@ class ProtonEngine : VpnMethodEngine {
                 initialProfile
             } else {
                 try {
-                    if (server.isCustomImported) server.customOvpnConf
-                    else ProtonApiClient.fetchOpenVpnProfile(server, session, vpnService.applicationContext)
+                    loadOpenVpnProfile(server, session, policy, vpnService.applicationContext)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
@@ -570,7 +563,34 @@ class ProtonEngine : VpnMethodEngine {
                 lastFailure = IllegalStateException("Proton returned an empty OpenVPN profile for ${server.name}")
                 continue
             }
-            val remoteCount = ProtonConfigBuilder.openVpnRemoteCount(profile)
+            // Direct link, no middleman: the core dials loopback, the relay dials the
+            // server's raw addresses directly (protect()ed), reshaping only the opening
+            // bytes past the TLS filter — no second tunnel, no proxy, no API call.
+            val relay: OpenVpnSplitRelay? = withContext(Dispatchers.IO) {
+                if (policy.protonSettings.openvpnRelay && !server.isCustomImported) {
+                    val relayHosts = listOf(server.entryIpv6, server.entryIp, server.domain)
+                        .map { it.trim().removeSurrounding("[") }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                    relayHosts.takeIf { it.isNotEmpty() }?.let { hosts ->
+                        OpenVpnSplitRelay(vpnService, hosts, OpenVpnLinkRuntime.PROTON_TCP_PORT).also { it.start() }
+                    }
+                } else {
+                    null
+                }
+            }
+            val runProfile = relay?.let {
+                OpenVpnLinkRuntime.effective(profile, tcp = true, relayPort = it.localPort)
+            } ?: OpenVpnLinkRuntime.effective(profile, tcp = false)
+            AppLog.info(
+                LogCategory.PROTON,
+                "Proton OpenVPN link=" + if (relay != null) {
+                    "split-relay TCP ${OpenVpnLinkRuntime.PROTON_TCP_PORT} (direct to raw addresses)"
+                } else {
+                    "direct"
+                },
+            )
+            val remoteCount = ProtonConfigBuilder.openVpnRemoteCount(runProfile)
             val desiredHandshakeTimeoutMs = (24_000L + remoteCount.coerceAtMost(10) * 5_000L)
                 .coerceIn(34_000L, 70_000L)
             val attemptsRemaining = (candidates.size - index).coerceAtLeast(1)
@@ -579,6 +599,7 @@ class ProtonEngine : VpnMethodEngine {
             ).coerceAtLeast(0L) / attemptsRemaining
             val handshakeTimeoutMs = minOf(desiredHandshakeTimeoutMs, sharedAttemptBudgetMs)
             if (handshakeTimeoutMs < 10_000L) {
+                relay?.close()
                 lastFailure = IllegalStateException("Not enough connect time remains to test ${server.name}")
                 continue
             }
@@ -616,13 +637,14 @@ class ProtonEngine : VpnMethodEngine {
                 },
             )
             val nativeJob = openVpnScope.launch {
+                try {
                 val code = try {
                     val username = if (server.isCustomImported) {
                         session.openVpnUsername
                     } else {
                         ProtonConfigBuilder.openVpnUsername(session, policy.protonSettings)
                     }
-                    OpenVpnNative.nativeRun(profile, username, session.openVpnPassword, callback, "")
+                    OpenVpnNative.nativeRun(runProfile, username, session.openVpnPassword, callback, "")
                 } catch (t: Throwable) {
                     openVpnCoreError = t.message ?: t::class.java.simpleName
                     -1
@@ -642,6 +664,9 @@ class ProtonEngine : VpnMethodEngine {
                         ID,
                         "Proton OpenVPN session ended unexpectedly",
                     )
+                }
+                } finally {
+                    relay?.close()
                 }
             }
             openVpnJob = nativeJob
@@ -692,6 +717,7 @@ class ProtonEngine : VpnMethodEngine {
                 throw ce
             } catch (t: Throwable) {
                 lastFailure = t
+                relay?.close()
                 val errorText = listOfNotNull(t.message, openVpnCoreError).joinToString(" ")
                 AppLog.warn(LogCategory.PROTON, "Proton ${server.protocol.badge} failed on ${server.name}: ${errorText.take(180)}")
                 stopOpenVpnNativeSession(resetStopping = true)
@@ -1010,87 +1036,61 @@ class ProtonEngine : VpnMethodEngine {
     override fun currentLocation(): String = activeLocation
 
     /**
-     * Dual network reality on the user's carrier, observed in the field:
-     *  1) Proton IPv4 OpenVPN endpoints get black-holed on every TCP port (443/7770/8443
-     *     all time out) while the device's native IPv6 path still reaches the internet —
-     *     WireGuard works precisely because it dials raw IPs. For dual-stack servers the
-     *     EntryIPv6 is therefore prepended as extra `remote [v6] port` entries so the
-     *     handshake can succeed over IPv6 before falling back to the v4 entries.
-     *  2) Carrier DNS hijacks sanctioned hostnames while raw-IP tunnels keep working —
-     *     hostname remotes are rewritten to IPv4 literals via DoH (dns.google), with the
-     *     system resolver as fallback.
+     * IPv6-first extra remotes: the carrier black-holes Proton's v4 TCP endpoints while the
+     * device's native IPv6 still reaches the internet. Raw addresses only — no DNS lookup,
+     * no DoH, no middleman: the core (or the local split-relay) dials exactly what is
+     * written here.
      */
-    private suspend fun enhanceOpenVpnRemotes(rawProfile: String, server: ProtonServer): String =
-        withContext(Dispatchers.IO) {
-            // Imported profiles are the user's own file — never rewrite them.
-            if (server.isCustomImported) return@withContext rawProfile
-            var profile = rewriteHostnameRemotesToIpv4(rawProfile)
-            val v6 = server.entryIpv6.trim().removeSurrounding("[")
-            if (v6.isNotBlank() && v6.contains(':')) {
-                val remoteLine = Regex("(?m)^(\\s*remote\\s+)(\\S+)(\\s+\\d+.*)$")
-                val existingV6 = remoteLine.findAll(profile).any { it.groupValues[2].contains(':') }
-                if (!existingV6) {
-                    val v6Remotes = remoteLine.findAll(profile)
-                        .filter { !it.groupValues[2].contains(':') }
-                        .map { "remote [$v6] ${it.groupValues[3].trim()}" }
-                        .distinct()
-                        .joinToString("\n")
-                    val firstRemote = remoteLine.find(profile)
-                    if (v6Remotes.isNotBlank() && firstRemote != null) {
-                        // IPv6-first: openvpn3 honours file order when remote-random is absent.
-                        profile = profile.replaceRange(
-                            firstRemote.range.first,
-                            firstRemote.range.first,
-                            "$v6Remotes\n",
-                        )
-                    }
+    private fun enhanceOpenVpnRemotes(rawProfile: String, server: ProtonServer): String {
+        // Imported profiles are the user's own file — never rewrite them.
+        if (server.isCustomImported) return rawProfile
+        var profile = rawProfile
+        val v6 = server.entryIpv6.trim().removeSurrounding("[")
+        if (v6.isNotBlank() && v6.contains(':')) {
+            val remoteLine = Regex("(?m)^(\\s*remote\\s+)(\\S+)(\\s+\\d+.*)$")
+            val existingV6 = remoteLine.findAll(profile).any { it.groupValues[2].contains(':') }
+            if (!existingV6) {
+                val v6Remotes = remoteLine.findAll(profile)
+                    .filter { !it.groupValues[2].contains(':') }
+                    .map { "remote [$v6] ${it.groupValues[3].trim()}" }
+                    .distinct()
+                    .joinToString("\n")
+                val firstRemote = remoteLine.find(profile)
+                if (v6Remotes.isNotBlank() && firstRemote != null) {
+                    // IPv6-first: openvpn3 honours file order when remote-random is absent.
+                    profile = profile.replaceRange(
+                        firstRemote.range.first,
+                        firstRemote.range.first,
+                        "$v6Remotes\n",
+                    )
                 }
             }
-            profile
         }
-
-    private fun rewriteHostnameRemotesToIpv4(profile: String): String {
-        val remoteLine = Regex("(?m)^(\\s*remote\\s+)([^\\s]+)(\\s+\\d+.*)$")
-        val ipv4 = Regex("\\d{1,3}(\\.\\d{1,3}){3}")
-        val hosts = remoteLine.findAll(profile)
-            .map { it.groupValues[2] }
-            .filter { !ipv4.matches(it) && !it.startsWith("[") }
-            .distinct()
-            .toList()
-        if (hosts.isEmpty()) return profile
-        val resolved = hosts.associateWith { resolveOpenVpnHostToIpv4(it) }
-        if (resolved.values.none { it != null }) return profile
-        return remoteLine.replace(profile) { m ->
-            val ip = resolved[m.groupValues[2]]
-            if (ip == null) m.value else m.groupValues[1] + ip + m.groupValues[3]
-        }
+        return profile
     }
 
-    private fun resolveOpenVpnHostToIpv4(host: String): String? {
-        // DoH first: bypasses carrier DNS hijack of sanctioned domains.
-        runCatching {
-            val request = Request.Builder()
-                .url("https://dns.google/resolve?name=$host&type=A")
-                .header("Accept", "application/dns-json")
-                .build()
-            openVpnDohClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val body = response.body?.string().orEmpty()
-                Regex("\"data\"\\s*:\\s*\"(\\d{1,3}(?:\\.\\d{1,3}){3})\"")
-                    .find(body)?.groupValues?.get(1)
-            }
-        }.getOrNull()?.let { return it }
-        return runCatching {
-            InetAddress.getAllByName(host).firstOrNull { it is Inet4Address }?.hostAddress
-        }.getOrNull()
-    }
-
-    private val openVpnDohClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(false)
-            .build()
+    /**
+     * Direct-to-config loading: when the OpenVPN credentials and CA/tls-crypt blocks are
+     * already synced into the session, the profile is built locally — no Proton API
+     * round-trip, no intermediary at connect time. The API is only a fallback for sessions
+     * that have not synced certificates yet (its response also fills the session for the
+     * next connect).
+     */
+    private suspend fun loadOpenVpnProfile(
+        server: ProtonServer,
+        session: ProtonSession,
+        policy: GlobalVpnPolicy,
+        context: Context,
+    ): String {
+        if (server.isCustomImported) return server.customOvpnConf
+        if (session.ovvpnCaCertPem.isNotBlank() && session.hasOpenVpnCreds) {
+            runCatching {
+                val built = ProtonConfigBuilder.buildOpenVpnProfile(server, policy.protonSettings, session)
+                ProtonConfigBuilder.prepareOfficialOpenVpnProfile(built, server.protocol)
+                    ?.takeIf { it.isNotBlank() }
+            }.getOrNull()?.let { return it }
+        }
+        return ProtonApiClient.fetchOpenVpnProfile(server, session, context)
     }
 
     private fun resolveTargetServer(

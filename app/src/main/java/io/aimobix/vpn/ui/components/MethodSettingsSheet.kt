@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
 import io.aimobix.vpn.engine.lantern.LanternEngine
+import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
 import io.aimobix.vpn.engine.proton.ProtonEngine
 import io.aimobix.vpn.engine.proton.ProtonUiState
 import io.aimobix.vpn.model.AppLanguage
@@ -90,11 +91,13 @@ fun MethodSettingsSheet(
     activeMethod: VpnMethodDescriptor,
     language: AppLanguage,
     smartRouting: Boolean,
+    tunnelBearLinkMode: String = "relay",
     protonSettings: ProtonSettings,
     protonState: ProtonUiState,
     isProtonConnected: Boolean = false,
     copy: AimobixCopy,
     onToggleSmartRouting: (Boolean) -> Unit,
+    onUpdateTunnelBearLink: (String) -> Unit = {},
     onUpdateProtonSettings: (ProtonSettings) -> Unit,
     onOpenProtonAuth: () -> Unit,
     onImportProtonConfig: () -> Unit,
@@ -351,6 +354,18 @@ fun MethodSettingsSheet(
                                 color = AimobixColors.TextSecondary,
                             )
                         }
+
+                        // OpenVPN Split-Relay: direct TCP 443 with uncuttable opening bytes
+                        MethodToggleCard(
+                            title = if (isFa) "محافظ Split-Relay (اوپن‌وی‌پی‌ان)" else "OpenVPN Split-Relay shield",
+                            subtitle = if (isFa) {
+                                "اتصال مستقیم TCP443 بدون هیچ واسطه‌ای؛ بایت‌های اول TLS با برش‌های تصادفی تا از فیلتر عبور کنند"
+                            } else {
+                                "Direct TCP 443 with no middleman — opening TLS bytes split at random offsets to pass the filter"
+                            },
+                            checked = protonSettings.openvpnRelay,
+                            onCheckedChange = { onUpdateProtonSettings(protonSettings.copy(openvpnRelay = it)) },
+                        )
 
                         // IP Version Priority (actually drives ProtonStealthRelay IPv6 vs IPv4 lanes)
                         Column(
@@ -663,11 +678,55 @@ fun MethodSettingsSheet(
                                 onClick = onLogoutProton,
                             )
                         }
+                    } else if (activeMethod.id == TunnelBearEngine.ID) {
+                        // TunnelBear (OpenVPN): the connection itself is ALWAYS direct to the
+                        // config's server (no remote middleman) — this chooses HOW the opening
+                        // bytes reach it past the TLS filter.
+                        val isFa = language == AppLanguage.FA
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF141826).copy(alpha = 0.90f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                                .padding(13.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (isFa) "روش اتصال" else "Connection method",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.AmberGold,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                MethodChip(
+                                    label = "Split-Relay · TCP 7011",
+                                    selected = tunnelBearLinkMode != "direct",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onUpdateTunnelBearLink("relay") },
+                                )
+                                MethodChip(
+                                    label = if (isFa) "مستقیم · UDP 443" else "Direct · UDP 443",
+                                    selected = tunnelBearLinkMode == "direct",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onUpdateTunnelBearLink("direct") },
+                                )
+                            }
+                            Text(
+                                text = if (isFa) {
+                                    "اتصال همیشه مستقیم به سرورِ خودِ کانفیگ است — هیچ واسطه‌ای در میان نیست. Split-Relay فقط بایت‌های اول TLS را با برش‌های نامنظم می‌فرستد تا دست‌دادن TLS از فیلتر عبور کند (الگوی اندازه‌گیری‌شدهٔ mlmvpn)؛ UDP 443 مستقیم برای شبکه‌های بدون فیلتر است."
+                                } else {
+                                    "The link is always direct to the config's own server — no middleman. Split-Relay only sends the opening TLS bytes in misaligned segments so the handshake passes the filter (mlmvpn's measured pattern); plain UDP 443 suits unfiltered networks."
+                                },
+                                fontSize = 10.5.sp,
+                                lineHeight = 15.sp,
+                                color = AimobixColors.TextSecondary,
+                            )
+                        }
                     } else {
-                        // TunnelBear (OpenVPN): no method-specific toggles. Everything
-                        // this method honors (DNS mode, split tunnel, MTU) is applied
-                        // from global Settings; unsupported options are locked there
-                        // through MethodCapabilities — never shown as working toggles.
                         Text(
                             text = if (language == AppLanguage.FA) {
                                 "این روش کلید خاص خودش را ندارد؛ همهٔ گزینه‌های پشتیبانی‌شده از تنظیمات سراسری برنامه اعمال می‌شوند."

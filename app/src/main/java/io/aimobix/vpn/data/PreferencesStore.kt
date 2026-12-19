@@ -51,6 +51,7 @@ class PreferencesStore(context: Context) {
             persistentKeepaliveSec = prefs.getInt(KEY_PRT_KEEPALIVE, 25),
             freeOnly = prefs.getBoolean(KEY_PRT_FREE_ONLY, false),
             hideHighLoad = prefs.getBoolean(KEY_PRT_HIDE_HIGH_LOAD, false),
+            openvpnRelay = prefs.getBoolean(KEY_PRT_OVPN_RELAY, true),
         )
         return AppSettings(
             language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),
@@ -63,6 +64,7 @@ class PreferencesStore(context: Context) {
             autoRefreshIp = prefs.getBoolean(KEY_AUTO_IP, true),
             dailyEngineSync = prefs.getBoolean(KEY_DAILY_SYNC, true),
             selectedMethodId = prefs.getString(KEY_METHOD_ID, "lantern") ?: "lantern",
+            tunnelBearLinkMode = prefs.getString(KEY_TB_LINK_MODE, "relay") ?: "relay",
             themeId = prefs.getString(KEY_THEME_ID, "amber") ?: "amber",
             customThemeMono = prefs.getBoolean(KEY_THEME_CUSTOM_MONO, false),
             customThemePrimaryArgb = prefs.getInt(KEY_THEME_CUSTOM_PRIMARY, 0xFFFF6D00.toInt()),
@@ -128,6 +130,7 @@ class PreferencesStore(context: Context) {
             .putInt(KEY_PRT_KEEPALIVE, proton.persistentKeepaliveSec)
             .putBoolean(KEY_PRT_FREE_ONLY, proton.freeOnly)
             .putBoolean(KEY_PRT_HIDE_HIGH_LOAD, proton.hideHighLoad)
+            .putBoolean(KEY_PRT_OVPN_RELAY, proton.openvpnRelay)
             .apply()
         _settings.value = readSettings()
         AppLog.info(
@@ -144,6 +147,12 @@ class PreferencesStore(context: Context) {
     fun setDailyEngineSync(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DAILY_SYNC, enabled).apply()
         _settings.value = readSettings()
+    }
+
+    fun setTunnelBearLinkMode(mode: String) {
+        prefs.edit().putString(KEY_TB_LINK_MODE, if (mode == "direct") "direct" else "relay").apply()
+        _settings.value = readSettings()
+        AppLog.info(LogCategory.VPN, "TunnelBear link mode -> ${if (mode == "direct") "direct UDP 443" else "split-relay TCP 7011"}")
     }
 
     fun setSelectedMethod(methodId: String) {
@@ -278,6 +287,8 @@ class PreferencesStore(context: Context) {
         private const val KEY_PRT_KEEPALIVE = "prt_keepalive"
         private const val KEY_PRT_FREE_ONLY = "prt_free_only"
         private const val KEY_PRT_HIDE_HIGH_LOAD = "prt_hide_high_load"
+        private const val KEY_PRT_OVPN_RELAY = "prt_ovpn_relay"
+        private const val KEY_TB_LINK_MODE = "tb_link_mode"
         private const val KEY_AUTO_IP = "auto_ip"
         private const val KEY_DAILY_SYNC = "daily_sync"
         private const val KEY_METHOD_ID = "selected_method"

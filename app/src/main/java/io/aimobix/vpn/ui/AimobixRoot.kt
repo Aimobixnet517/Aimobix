@@ -742,12 +742,17 @@ fun AimobixRoot(
                 activeMethod = activeMethod,
                 language = settings.language,
                 smartRouting = settings.smartRouting,
+                tunnelBearLinkMode = settings.tunnelBearLinkMode,
                 protonSettings = settings.protonSettings,
                 protonState = protonState,
                 isProtonConnected = isConnected && isProtonSelected,
                 copy = copy,
                 onToggleSmartRouting = { enabled ->
                     preferencesStore.setSmartRouting(enabled)
+                    if (isConnected) pendingSettingsRestart = true
+                },
+                onUpdateTunnelBearLink = { mode ->
+                    preferencesStore.setTunnelBearLinkMode(mode)
                     if (isConnected) pendingSettingsRestart = true
                 },
                 onUpdateProtonSettings = { updated ->

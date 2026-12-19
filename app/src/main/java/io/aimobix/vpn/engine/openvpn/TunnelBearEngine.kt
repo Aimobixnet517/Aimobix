@@ -27,6 +27,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -128,6 +129,7 @@ class TunnelBearEngine : VpnMethodEngine {
     private var established: Boolean = false
 
     private var runJob: Job? = null
+    private var activeRelay: OpenVpnSplitRelay? = null
     private var sessionSignal: CompletableDeferred<Unit>? = null
 
     override suspend fun warmUp(context: Context) {
@@ -265,11 +267,43 @@ class TunnelBearEngine : VpnMethodEngine {
                     "(attempt $attempts/$MAX_PROFILE_ATTEMPTS, remote entries=$remoteCount, " +
                     "handshake budget=${handshakeBudgetMs / 1_000}s)",
             )
+            // Direct link, no middleman: with Split-Relay the core dials loopback and the
+            // relay dials the server's own addresses directly (protect()ed), reshaping only
+            // the opening bytes past the TLS filter — no second tunnel, no proxy.
+            activeRelay?.close()
+            val tbRelay = withContext(Dispatchers.IO) {
+                if (policy.tunnelBearLinkMode != "direct") {
+                    val relayHosts = REMOTE_LINE.findAll(profile.content)
+                        .map { it.groupValues[1] }
+                        .distinct()
+                        .filter { it.isNotBlank() }
+                        .toList()
+                    relayHosts.takeIf { it.isNotEmpty() }?.let { hosts ->
+                        OpenVpnSplitRelay(vpnService, hosts, OpenVpnLinkRuntime.TUNNELBEAR_TCP_PORT).also { it.start() }
+                    }
+                } else {
+                    null
+                }
+            }
+            activeRelay = tbRelay
+            val runContent = OpenVpnLinkRuntime.effective(
+                profile.content,
+                tcp = tbRelay != null,
+                relayPort = tbRelay?.localPort,
+            )
+            AppLog.info(
+                LogCategory.VPN,
+                "TunnelBear link=" + if (tbRelay != null) {
+                    "split-relay TCP ${OpenVpnLinkRuntime.TUNNELBEAR_TCP_PORT} (direct, ${REMOTE_LINE.findAll(profile.content).count()} remote entries)"
+                } else {
+                    "direct UDP"
+                },
+            )
             val attemptJob = engineScope.launch {
                 val code = try {
                     val compressionMode = TunnelBearProfileParser.compressionModeForOpenVpn3(profile.content)
                     AppLog.info(LogCategory.VPN, "OpenVPN3 compression compatibility=${compressionMode.ifBlank { "default-off" }}")
-                    OpenVpnNative.nativeRun(profile.content, email, password, callback, compressionMode)
+                    OpenVpnNative.nativeRun(runContent, email, password, callback, compressionMode)
                 } catch (t: Throwable) {
                     AppLog.warn(LogCategory.VPN, "OpenVPN native failure: ${t.message}")
                     -1
@@ -444,6 +478,8 @@ class TunnelBearEngine : VpnMethodEngine {
 
     override suspend fun stop() {
         stopping = true
+        activeRelay?.close()
+        activeRelay = null
         runCatching { OpenVpnNative.nativeStop() }
         val job = runJob
         if (job != null) {
