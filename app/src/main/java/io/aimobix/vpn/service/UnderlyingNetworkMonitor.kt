@@ -60,6 +60,9 @@ internal object UnderlyingNetworkMonitor {
             }
     }
 
+    /** The current physical (non-VPN) network, for VpnService.setUnderlyingNetworks. */
+    fun currentPhysicalNetwork(): android.net.Network? = currentIdentity.network
+
     fun hasPhysicalNetwork(): Boolean {
         val cm = connectivityManager ?: return false
         val identity = resolveIdentity(cm)

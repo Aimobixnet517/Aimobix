@@ -88,6 +88,9 @@ data class TunnelBearProfile(
             "wales" to "GB",
             "usa" to "US",
             "united states of america" to "US",
+            "united states east" to "US",
+            "united states central" to "US",
+            "united states west" to "US",
             "south korea" to "KR",
             "north korea" to "KP",
             "korea south" to "KR",
@@ -284,8 +287,58 @@ object TunnelBearProfileParser {
                 content = content,
             )
         }
+        // Complete the location list: TunnelBear's endpoint naming is uniform
+        // (`<iso>.lazerpenguin.com`), so any country the bundle did not carry is the same
+        // template with its own remote. Keeps the in-app list at the full 47 locations.
+        val template = profiles.firstOrNull()
+        if (template != null) {
+            for ((country, host) in FULL_COUNTRY_HOSTS) {
+                val tag = country.lowercase(java.util.Locale.ROOT)
+                if (tag in seenTags) continue
+                seenTags += tag
+                profiles += TunnelBearProfile(
+                    tag = tag,
+                    country = country,
+                    content = withRemoteHost(template.content, host),
+                )
+            }
+        }
         return profiles.sortedBy { it.country.lowercase() }
     }
+
+    /** Rewrites every `remote` line of a template profile to a single new endpoint. */
+    private fun withRemoteHost(template: String, host: String): String {
+        var replaced = false
+        val out = template.lineSequence().map { line ->
+            if (line.trim().startsWith("remote ")) {
+                replaced = true
+                "remote $host 443"
+            } else {
+                line
+            }
+        }.joinToString("\n")
+        return if (replaced) out else out + "\nremote $host 443\n"
+    }
+
+    /**
+     * TunnelBear's full public location set (country -> endpoint host prefix). Facts only —
+     * the same `*.lazerpenguin.com` naming the official bundle uses.
+     */
+    private val FULL_COUNTRY_HOSTS: List<Pair<String, String>> = listOf(
+        "Argentina" to "ar", "Australia" to "au", "Austria" to "at", "Belgium" to "be",
+        "Brazil" to "br", "Bulgaria" to "bg", "Canada" to "ca", "Chile" to "cl",
+        "Colombia" to "co", "Cyprus" to "cy", "Czech Republic" to "cz", "Denmark" to "dk",
+        "Finland" to "fi", "France" to "fr", "Germany" to "de", "Greece" to "gr",
+        "Hungary" to "hu", "Ireland" to "ie", "Italy" to "it", "Japan" to "jp",
+        "Kenya" to "ke", "Latvia" to "lv", "Lithuania" to "lt", "Malaysia" to "my",
+        "Mexico" to "mx", "Moldova" to "md", "Netherlands" to "nl", "New Zealand" to "nz",
+        "Nigeria" to "ng", "Norway" to "no", "Peru" to "pe", "Poland" to "pl",
+        "Portugal" to "pt", "Romania" to "ro", "Serbia" to "rs", "Singapore" to "sg",
+        "Slovenia" to "si", "South Africa" to "za", "South Korea" to "kr", "Spain" to "es",
+        "Sweden" to "se", "Switzerland" to "ch", "Taiwan" to "tw", "United Kingdom" to "uk",
+        "United States Central" to "us-central", "United States East" to "us-east",
+        "United States West" to "us-west",
+    )
 
     /**
      * OpenVPN 3 rejects the legacy `ns-cert-type` and `keysize` options used by

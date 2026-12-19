@@ -245,7 +245,7 @@ jobs:
         run: |
           set -o pipefail
           echo "::notice title=Version Code::AIMOBIX_VERSION_CODE=${AIMOBIX_VERSION_CODE}"
-          if ! gradle --no-daemon --stacktrace testDebugUnitTest assembleRelease 2>&1 | tee /tmp/gradle.log; then
+          if ! AIMOBIX_VERSION_CODE="${{ github.run_number }}" gradle --no-daemon --stacktrace testDebugUnitTest assembleRelease 2>&1 | tee /tmp/gradle.log; then
             python3 - <<'PY'
           import glob, re, xml.etree.ElementTree as ET
           for xf in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
@@ -297,65 +297,90 @@ jobs:
             exit 1
           fi
 
-      - name: Package standalone arm64 APK and verify install metadata, native ABI & signature
+      - name: Package arm64-v8a, armeabi-v7a & universal APKs and verify metadata, native ABIs & signature
         env:
           AIMOBIX_VERSION_CODE: ${{ github.run_number }}
         run: |
           set -euo pipefail
           mkdir -p dist-apks
           cp engine/lantern-manifest.json dist-apks/
-          SRC_APK="app/build/outputs/apk/release/app-release.apk"
-          APK_NAME="Aimobix-1.0.0-Vc${AIMOBIX_VERSION_CODE}-arm64-v8a.apk"
-          OUT_APK="dist-apks/${APK_NAME}"
-          if [[ ! -f "${SRC_APK}" ]]; then
-            echo "::error title=APK::Missing standalone release APK"
-            find app/build/outputs/apk/release -maxdepth 1 -type f -print
-            exit 1
-          fi
-          cp "${SRC_APK}" "${OUT_APK}"
-          unzip -tq "${OUT_APK}" >/dev/null
           BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0"
-          BADGING=$("${BUILD_TOOLS}/aapt2" dump badging "${OUT_APK}")
-          ABIS=$(echo "${BADGING}" | grep '^native-code:' || true)
-          if [[ "${ABIS}" != *arm64-v8a* || "${ABIS}" == *armeabi-v7a* ]]; then
-            echo "::error title=APK ABI::Expected arm64-only APK, got ${ABIS}"
-            exit 1
-          fi
-          if echo "${BADGING}" | grep -q 'testOnly=true'; then
-            echo "::error title=APK Manifest::Unexpected testOnly"
-            exit 1
-          fi
-          "${BUILD_TOOLS}/zipalign" -c 4 "${OUT_APK}"
-          "${BUILD_TOOLS}/apksigner" verify --verbose --min-sdk-version 21 --max-sdk-version 36 --print-certs "${OUT_APK}"
-          python3 - "${OUT_APK}" <<'PYAPK'
+          REL_DIR="app/build/outputs/apk/release"
+
+          package_one() {
+            local SRC="$1" NAME="$2" WANT="$3" FORBID="$4"
+            local OUT="dist-apks/${NAME}"
+            if [[ ! -f "${SRC}" ]]; then
+              echo "::error title=APK::Missing ${SRC}"
+              find "${REL_DIR}" -maxdepth 1 -type f -print || true
+              exit 1
+            fi
+            cp "${SRC}" "${OUT}"
+            unzip -tq "${OUT}" >/dev/null
+            local BADGING ABIS
+            BADGING=$("${BUILD_TOOLS}/aapt2" dump badging "${OUT}")
+            ABIS=$(echo "${BADGING}" | grep '^native-code:' || true)
+            if [[ -n "${WANT}" && "${ABIS}" != *"${WANT}"* ]]; then
+              echo "::error title=APK ABI::${NAME} must contain ${WANT}, got ${ABIS}"
+              exit 1
+            fi
+            if [[ -n "${FORBID}" && "${ABIS}" == *"${FORBID}"* ]]; then
+              echo "::error title=APK ABI::${NAME} must not contain ${FORBID}, got ${ABIS}"
+              exit 1
+            fi
+            if echo "${BADGING}" | grep -q 'testOnly=true'; then
+              echo "::error title=APK Manifest::${NAME} unexpected testOnly"
+              exit 1
+            fi
+            "${BUILD_TOOLS}/zipalign" -c 4 "${OUT}"
+            "${BUILD_TOOLS}/apksigner" verify --verbose --min-sdk-version 21 --max-sdk-version 36 --print-certs "${OUT}" >/dev/null
+            python3 - "${OUT}" "${WANT}" "${FORBID}" <<'PYAPK'
           import sys, zipfile
-          with zipfile.ZipFile(sys.argv[1]) as z:
-              names=set(z.namelist())
+          path, want, forbid = sys.argv[1], sys.argv[2], sys.argv[3]
+          with zipfile.ZipFile(path) as z:
+              names = set(z.namelist())
               assert 'AndroidManifest.xml' in names
-              assert any(n.startswith('lib/arm64-v8a/') and n.endswith('.so') for n in names)
-              assert not any(n.startswith('lib/armeabi-v7a/') for n in names)
+              libabis = {n.split('/')[1] for n in names if n.startswith('lib/') and n.endswith('.so')}
+              if want:
+                  assert want in libabis, f'{path}: missing lib for {want}: {libabis}'
+              if forbid:
+                  assert forbid not in libabis, f'{path}: unexpected lib for {forbid}: {libabis}'
               assert all(z.getinfo(n).compress_type == 0 for n in names if n == 'resources.arsc')
           PYAPK
+            echo "::notice title=APK::${NAME} ($(ls -lh "${OUT}" | awk '{print $5}')) ${ABIS}"
+          }
+
+          Vc="${AIMOBIX_VERSION_CODE}"
+          package_one "${REL_DIR}/app-arm64-v8a-release.apk"      "Aimobix-1.0.0-Vc${Vc}-arm64-v8a.apk"   "arm64-v8a"   "armeabi-v7a"
+          package_one "${REL_DIR}/app-armeabi-v7a-release.apk"    "Aimobix-1.0.0-Vc${Vc}-armeabi-v7a.apk" "armeabi-v7a" "arm64-v8a"
+          package_one "${REL_DIR}/app-universal-release.apk"      "Aimobix-1.0.0-Vc${Vc}-universal.apk"   "arm64-v8a"   ""
+
           (cd dist-apks && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
           cat dist-apks/SHA256SUMS.txt
-          echo "::notice title=Standalone arm64 APK::${APK_NAME} ($(ls -lh "${OUT_APK}" | awk '{print $5}')) ${ABIS}"
 
-      - name: Publish standalone arm64 APK on Draft Release v1.0.0-draft
+      - name: Publish arm64-v8a, armeabi-v7a & universal APKs on Draft Release v1.0.0-draft
         if: ${{ github.event_name == 'push' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           TAG="v1.0.0-draft"
-          ARM64_NAME="Aimobix-1.0.0-Vc${{ github.run_number }}-arm64-v8a.apk"
-          ARM64_SZ=$(ls -lh "dist-apks/${ARM64_NAME}" | awk '{print $5}')
-          NOTES="Aimobix 1.0.0 — Draft Vc${{ github.run_number }} (standalone arm64 ${ARM64_NAME}, ${ARM64_SZ})"
+          Vc="${{ github.run_number }}"
+          ARM64="Aimobix-1.0.0-Vc${Vc}-arm64-v8a.apk"
+          V7A="Aimobix-1.0.0-Vc${Vc}-armeabi-v7a.apk"
+          UNIVERSAL="Aimobix-1.0.0-Vc${Vc}-universal.apk"
+          NOTES="Aimobix 1.0.0 — Draft Vc${Vc} (arm64-v8a / armeabi-v7a / universal)"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release delete "${TAG}" --yes || true
           fi
-          gh release create "${TAG}" "dist-apks/${ARM64_NAME}" dist-apks/SHA256SUMS.txt --draft --prerelease --target "${GITHUB_SHA}" --title "Draft Vc${{ github.run_number }}" --notes "${NOTES}"
-          echo "::notice title=Draft Release::Published standalone ${ARM64_NAME} (${ARM64_SZ})"
+          gh release create "${TAG}" \
+            "dist-apks/${ARM64}" "dist-apks/${V7A}" "dist-apks/${UNIVERSAL}" \
+            dist-apks/SHA256SUMS.txt \
+            --draft --prerelease --target "${GITHUB_SHA}" \
+            --title "Draft Vc${Vc}" --notes "${NOTES}"
+          echo "::notice title=Draft Release::Published ${ARM64}, ${V7A}, ${UNIVERSAL}"
 
-      - name: Upload standalone arm64 Aimobix APK
+      - name: Upload Aimobix APKs (arm64-v8a, armeabi-v7a, universal)
         uses: actions/upload-artifact@v4
         with:
           name: aimobix-v1.0.0-draft-apks

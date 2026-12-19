@@ -130,6 +130,13 @@ class TunnelBearEngine : VpnMethodEngine {
 
     private var runJob: Job? = null
     private var activeRelay: OpenVpnSplitRelay? = null
+
+    /**
+     * Per-tag pool of addresses that actually answered a TCP connect. One name is a pool of
+     * ~20 servers and whole subnets go silent between lookups (measured by mlmvpn), so the
+     * relay must dial the addresses that answered, not a fresh possibly-dead resolution.
+     */
+    private val healthyPool = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     private var sessionSignal: CompletableDeferred<Unit>? = null
 
     override suspend fun warmUp(context: Context) {
@@ -273,11 +280,10 @@ class TunnelBearEngine : VpnMethodEngine {
             activeRelay?.close()
             val tbRelay = withContext(Dispatchers.IO) {
                 if (policy.tunnelBearLinkMode != "direct") {
-                    val relayHosts = REMOTE_LINE.findAll(profile.content)
-                        .map { it.groupValues[1] }
-                        .distinct()
-                        .filter { it.isNotBlank() }
-                        .toList()
+                    val relayHosts = (
+                        healthyPool[profile.tag].orEmpty() +
+                            REMOTE_LINE.findAll(profile.content).map { it.groupValues[1] }
+                        ).distinct().filter { it.isNotBlank() }.toList()
                     relayHosts.takeIf { it.isNotEmpty() }?.let { hosts ->
                         OpenVpnSplitRelay(vpnService, hosts, OpenVpnLinkRuntime.TUNNELBEAR_TCP_PORT).also { it.start() }
                     }
@@ -643,19 +649,42 @@ class TunnelBearEngine : VpnMethodEngine {
         }.awaitAll()
     }
 
-    private fun probeItem(item: ServerConfigItem, content: String): ServerConfigItem {
+    private suspend fun probeItem(item: ServerConfigItem, content: String): ServerConfigItem {
         val remote = parseRemote(content)
             ?: return item.copy(delayMs = 0, consecutiveFailures = 1, isTesting = false)
         val (host, port) = remote
-        return try {
-            val t0 = System.nanoTime()
-            java.net.Socket().use { socket ->
-                socket.connect(java.net.InetSocketAddress(host, port), 1_500)
+        // One name is a pool: resolve up to six addresses and race them in parallel, keeping
+        // every answering address (fastest first) so connect can dial proven-live endpoints.
+        val addresses = runCatching {
+            java.net.InetAddress.getAllByName(host).toList().take(6)
+        }.getOrDefault(emptyList())
+        if (addresses.isEmpty()) {
+            return item.copy(delayMs = 0, consecutiveFailures = 1, isTesting = false)
+        }
+        return kotlinx.coroutines.coroutineScope {
+            val results = addresses.map { addr ->
+                kotlinx.coroutines.async(Dispatchers.IO) {
+                    val t0 = System.nanoTime()
+                    val ok = try {
+                        java.net.Socket().use { socket ->
+                            socket.connect(java.net.InetSocketAddress(addr, port), 1_500)
+                        }
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    addr to if (ok) ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceIn(1, 1_500) else null
+                }
+            }.awaitAll()
+            val healthy = results.filter { it.second != null }
+                .sortedBy { it.second }
+                .map { it.first.hostAddress ?: it.first.hostName }
+            if (healthy.isEmpty()) {
+                return@coroutineScope item.copy(delayMs = 0, consecutiveFailures = 1, isTesting = false)
             }
-            val rttMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceIn(1, 1_500)
-            item.copy(delayMs = rttMs, consecutiveFailures = 0, isTesting = false)
-        } catch (_: Exception) {
-            item.copy(delayMs = 0, consecutiveFailures = 1, isTesting = false)
+            healthyPool[item.tag] = healthy
+            val best = results.mapNotNull { it.second }.minOrNull() ?: 1_500
+            item.copy(delayMs = best, consecutiveFailures = 0, isTesting = false)
         }
     }
 

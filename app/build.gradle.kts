@@ -56,13 +56,11 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = aimobixVersionCode
-        versionName = "1.0.0"
+        // Shown in the system App info screen; CI appends the Vc build number.
+        versionName = "1.0.0" + (System.getenv("AIMOBIX_VERSION_CODE")?.let { " (Vc$it)" } ?: "")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
-        // Ship a plain arm64 APK (not an ABI split); this is the supported install target
-        // for the current Android 14+ devices this draft is being tested on.
-        ndk { abiFilters += "arm64-v8a" }
 
         buildConfigField("boolean", "IS_DRAFT", "false")
         buildConfigField("boolean", "LANTERN_CORE_BUNDLED", hasLanternAar.toString())
@@ -170,6 +168,15 @@ android {
     }
 
     sourceSets.getByName("main").assets.srcDir(rootProject.file("engine"))
+
+    // Ship all three install targets: armeabi-v7a, arm64-v8a and a universal APK.
+    splits {
+        abi {
+            isEnable = true
+            setOf("armeabi-v7a", "arm64-v8a")
+            isUniversalApk = true
+        }
+    }
 }
 
 // Assign distinct monotonic versionCodes per ABI split so arm64-v8a & armeabi-v7a coexist cleanly.

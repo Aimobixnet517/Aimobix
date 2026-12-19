@@ -364,6 +364,15 @@ class AimobixVpnService : VpnService() {
     private fun onUnderlyingNetworkChanged(methodId: String, online: Boolean, reason: String) {
         networkRecoveryJob?.cancel()
         networkRecoveryJob = null
+        if (online) {
+            // H+ / 5G / Wi-Fi handover: re-bind the VPN to the new physical uplink so the
+            // platform routes new sockets (and validation) through it instead of the dead link.
+            val phys = UnderlyingNetworkMonitor.currentPhysicalNetwork()
+            if (phys != null) {
+                runCatching { setUnderlyingNetworks(arrayOf(phys)) }
+                    .onFailure { AppLog.warn(LogCategory.NET, "setUnderlyingNetworks failed: ${it.message}") }
+            }
+        }
         if (!online) {
             AppLog.warn(LogCategory.NET, "Physical network unavailable; holding $methodId tunnel for link recovery")
             return

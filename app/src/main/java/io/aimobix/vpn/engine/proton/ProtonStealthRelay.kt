@@ -278,19 +278,22 @@ class ProtonStealthRelay(
         val allowUdp = transportMode != "stealth"
 
         val base = buildList {
-            // Multi-layer race: IPv6 Stealth (direct + RFC 8446 2-record fragment), IPv6 UDP,
-            // IPv4 Stealth (2-record fragment + direct + alt port 8443), and IPv4 UDP.
+            // Auto race, ordered for this network reality (measured 2026): raw WireGuard UDP
+            // completes from Iran while TLS lanes to a blocked SNI are reset before the
+            // certificate — so UDP grabs the first Noise_IK initiation, Stealth follows as
+            // the fallback for networks that DO cut UDP. The remembered-winner route cache
+            // above still promotes whichever lane actually won here last time.
+            if (allowV6 && allowUdp) add(Lane.U6)
+            if (allowV4 && allowUdp) add(Lane.U4)
             if (allowV6 && allowStealth) {
                 add(Lane.V6_FRAG)
                 add(Lane.V6)
             }
-            if (allowV6 && allowUdp) add(Lane.U6)
             if (allowV4 && allowStealth) {
                 add(Lane.V4_FRAG)
                 add(Lane.V4)
                 add(Lane.V4_ALT)
             }
-            if (allowV4 && allowUdp) add(Lane.U4)
         }
         if (base.isEmpty()) return base
 
