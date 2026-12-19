@@ -569,6 +569,13 @@ object ProtonConfigBuilder {
         ) {
             output += "remote-cert-tls server"
         }
+        // OpenVPN3's default server-poll-timeout is 10s PER remote entry. On networks that
+        // blackhole some Proton OpenVPN endpoints, a 5-entry profile would burn its whole
+        // connect budget before reaching a reachable entry — rotate in 8s instead so every
+        // remote gets tried inside the handshake window.
+        if (output.none { it.trim().startsWith("server-poll-timeout", ignoreCase = true) }) {
+            output += "server-poll-timeout 8"
+        }
         return output.joinToString("\n").trimEnd() + "\n"
     }
 

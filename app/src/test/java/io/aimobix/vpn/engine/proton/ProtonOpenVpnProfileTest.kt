@@ -36,7 +36,18 @@ class ProtonOpenVpnProfileTest {
         assertEquals(1, config.lineSequence().count { it.trim().equals("auth-user-pass", ignoreCase = true) })
         assertTrue(config.contains("remote-cert-tls server"))
         assertEquals(2, ProtonConfigBuilder.openVpnRemoteCount(config))
+        // Blackholed remotes must rotate inside the connect budget (OpenVPN3 default is 10s).
+        assertEquals(1, config.lineSequence().count { it.trim().startsWith("server-poll-timeout") })
+        assertTrue(config.contains("server-poll-timeout 8"))
         assertTrue(config.endsWith(System.lineSeparator()))
+    }
+
+    @Test
+    fun `existing server-poll-timeout in an official profile is preserved untouched`() {
+        val raw = profile("udp", "server-poll-timeout 5")
+        val prepared = ProtonConfigBuilder.prepareOfficialOpenVpnProfile(raw, ProtonProtocol.OPENVPN_UDP)!!
+        assertEquals(1, prepared.lineSequence().count { it.trim().startsWith("server-poll-timeout") })
+        assertTrue(prepared.contains("server-poll-timeout 5"))
     }
 
     @Test
