@@ -61,6 +61,8 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
+        // Native build targets for both shipped ABIs (splits below packages them).
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
 
         buildConfigField("boolean", "IS_DRAFT", "false")
         buildConfigField("boolean", "LANTERN_CORE_BUNDLED", hasLanternAar.toString())
@@ -170,10 +172,12 @@ android {
     sourceSets.getByName("main").assets.srcDir(rootProject.file("engine"))
 
     // Ship all three install targets: armeabi-v7a, arm64-v8a and a universal APK.
+    // NOTE: the DSL method is include(...) — a bare setOf(...) is the stdlib function and
+    // silently leaves the split set empty (= every legacy ABI, which NDK 28 rejects).
     splits {
         abi {
             isEnable = true
-            setOf("armeabi-v7a", "arm64-v8a")
+            include("armeabi-v7a", "arm64-v8a")
             isUniversalApk = true
         }
     }
