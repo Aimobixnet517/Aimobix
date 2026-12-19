@@ -24,6 +24,7 @@ object OpenVpnNative {
         username: String,
         password: String,
         callback: OpenVpnTunnelCallback,
+        compressionMode: String,
     ): Int
 
     /** Requests the active session to stop; safe from any thread. */

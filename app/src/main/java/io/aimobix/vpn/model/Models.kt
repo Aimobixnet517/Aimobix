@@ -56,6 +56,7 @@ data class ServerConfigItem(
     val protocolBadge: String = "",
     val protocolKind: String = "",
     val logicalId: String = "",
+    val serverName: String = "",
     val isConnectableInApp: Boolean = true,
     val canExportOvpn: Boolean = false,
 ) {
@@ -94,6 +95,7 @@ data class VpnRuntimeState(
     val connectedAtEpochMs: Long? = null,
     val serverLocation: String = "",
     val statusDetail: String = "",
+    val activeConfigTag: String = "",
     val errorMessage: String? = null,
     val coreBundled: Boolean = false,
     val supportsServerConfigs: Boolean = true,
@@ -229,7 +231,7 @@ data class AdBlockStatus(
     val isBaselineOnly: Boolean = true,
 )
 
-/** Method-specific settings for Proton VPN (WireGuard + Stealth TLS/TCP 443 + OpenVPN export). */
+/** Method-specific settings for Proton VPN (WireGuard/Stealth plus in-app OpenVPN UDP/TCP). */
 data class ProtonSettings(
     val preferOpenVpnExport: Boolean = false,
     val transportMode: String = "auto", // "auto" | "stealth" | "udp"

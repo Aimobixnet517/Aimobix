@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,25 +49,39 @@ import io.aimobix.vpn.R
 import io.aimobix.vpn.engine.proton.ProtonUiState
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.ui.theme.AimobixColors
+import kotlinx.coroutines.delay
 
 /**
- * Clean, crash-free account sheet opened when tapping the logged-in Proton account pill.
- * NEVER re-opens the WebView or re-adds configs!
- * Shows ONLY: Email, OpenVPN Username, OpenVPN Password (ALL masked by default behind eye toggles)
- * plus a Sign Out button.
+ * Secure Proton account manager opened from the signed-in account pill. It lists
+ * saved accounts with masked emails, supports switching/adding accounts, and
+ * keeps the active account's OpenVPN details masked behind explicit eye toggles.
  */
 @Composable
 fun ProtonAccountOverlay(
     visible: Boolean,
     protonState: ProtonUiState,
     language: AppLanguage,
+    onSelectAccount: (String) -> Unit,
+    onAddAccount: () -> Unit,
     onLogout: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var exitDelayPassed by remember { mutableStateOf(!visible) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            exitDelayPassed = false
+        } else {
+            // Keep FLAG_SECURE set until the account sheet's fade-out has completed.
+            delay(260L)
+            exitDelayPassed = true
+        }
+    }
+    SecureWindowWhile(visible || !exitDelayPassed)
     val isFa = language == AppLanguage.FA
     val clipboard = LocalClipboardManager.current
 
     var showEmail by remember(visible) { mutableStateOf(false) }
+    var revealedAccounts by remember(visible) { mutableStateOf(emptySet<String>()) }
     var showUsername by remember(visible) { mutableStateOf(false) }
     var showPassword by remember(visible) { mutableStateOf(false) }
 
@@ -110,6 +127,7 @@ fun ProtonAccountOverlay(
                             indication = null,
                             onClick = {},
                         )
+                        .verticalScroll(rememberScrollState())
                         .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -156,6 +174,96 @@ fun ProtonAccountOverlay(
                         }
                     }
 
+                    if (protonState.accounts.isNotEmpty()) {
+                        Text(
+                            text = if (isFa) "حساب‌های ذخیره‌شده" else "Saved accounts",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AimobixColors.TextMuted,
+                        )
+                        protonState.accounts.forEachIndexed { index, account ->
+                            val isActive = account.id == protonState.activeAccountId
+                            val revealed = account.id in revealedAccounts
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(
+                                        if (isActive) AimobixColors.ConnectedGreen.copy(alpha = 0.11f)
+                                        else Color.White.copy(alpha = 0.045f),
+                                    )
+                                    .border(
+                                        0.7.dp,
+                                        if (isActive) AimobixColors.ConnectedGreen.copy(alpha = 0.34f)
+                                        else Color.White.copy(alpha = 0.10f),
+                                        RoundedCornerShape(13.dp),
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isActive) {
+                                            if (isFa) "حساب ${index + 1} · فعال" else "Account ${index + 1} · Active"
+                                        } else {
+                                            if (isFa) "حساب ${index + 1}" else "Account ${index + 1}"
+                                        },
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isActive) AimobixColors.ConnectedGreen else AimobixColors.TextSecondary,
+                                    )
+                                    Text(
+                                        text = if (revealed) account.email else maskProtonEmail(account.email),
+                                        fontSize = 11.5.sp,
+                                        color = AimobixColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .clickable {
+                                            revealedAccounts = if (revealed) {
+                                                revealedAccounts - account.id
+                                            } else {
+                                                revealedAccounts + account.id
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(if (revealed) "🙈" else "👁", fontSize = 12.sp)
+                                }
+                                if (!isActive) {
+                                    Text(
+                                        text = if (isFa) "انتخاب" else "Use",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AimobixColors.AmberGold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(percent = 50))
+                                            .background(AimobixColors.AmberGold.copy(alpha = 0.14f))
+                                            .clickable { onSelectAccount(account.id) }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (isFa) {
+                                "برای اتصال، حساب فعال استفاده می‌شود. تعویض حساب هنگام اتصال، تونل را قطع می‌کند."
+                            } else {
+                                "The active account is used for the next connection. Switching accounts disconnects the current tunnel."
+                            },
+                            fontSize = 10.sp,
+                            color = AimobixColors.TextMuted,
+                            lineHeight = 14.sp,
+                        )
+                    }
+
                     val emailVal = protonState.accountEmail.ifBlank { "—" }
                     val userVal = protonState.openVpnUsername.ifBlank { "—" }
                     val passVal = protonState.openVpnPassword.ifBlank { "—" }
@@ -194,6 +302,25 @@ fun ProtonAccountOverlay(
                         color = AimobixColors.TextMuted,
                         lineHeight = 14.sp,
                     )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(AimobixColors.AmberGold.copy(alpha = 0.13f))
+                            .border(0.9.dp, AimobixColors.AmberGold.copy(alpha = 0.38f), RoundedCornerShape(14.dp))
+                            .clickable(onClick = onAddAccount)
+                            .padding(vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (isFa) "افزودن حساب Proton" else "Add another Proton account",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AimobixColors.AmberGold,
+                        )
+                    }
 
                     Row(
                         modifier = Modifier
@@ -291,4 +418,14 @@ private fun MaskedSecretRow(
             }
         }
     }
+}
+
+private fun maskProtonEmail(email: String): String {
+    val at = email.indexOf('@')
+    if (at <= 0 || at == email.lastIndex) return "••••••••"
+    val domain = email.substring(at + 1)
+    val domainName = domain.substringBeforeLast('.', domain)
+    val suffix = domain.substringAfterLast('.', "")
+    val maskedDomain = domainName.take(1) + "••••" + if (suffix.isNotBlank()) ".${suffix}" else ""
+    return "${email.substring(0, at).take(1)}••••@$maskedDomain"
 }

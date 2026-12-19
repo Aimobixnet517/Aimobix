@@ -4,16 +4,21 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -27,7 +32,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -43,7 +50,8 @@ import io.aimobix.vpn.ui.theme.AimobixColors
  *  - Curved top specular glass reflection crescent
  *  - Bottom caustic bounce light
  *  - Crisp dual-tone metallic-glass bevel rim
- *  - Razor-sharp pure Compose vector glyphs (zero raster assets, silky at 60-120fps).
+ *  - Razor-sharp pure Compose vector glyphs (silky at 60-120fps); the Lantern & Proton
+ *    method badges seat their official raster artwork inside the same sculpted glass lens.
  */
 
 @Composable
@@ -288,17 +296,26 @@ fun YouTubeGlassBadge(size: Dp = 42.dp) {
     }
 }
 
-/** Sculpted 3D Lantern glass badge (for Method selector). */
+/** Sculpted 3D Lantern glass badge (for Method selector) carrying the official Lantern artwork. */
 @Composable
 fun LanternGlassBadge(size: Dp = 38.dp) {
     val palette = AimobixColors.ActivePalette
-    GlassIconBadge(
-        accentTop = palette.bright,
-        accentBottom = palette.deep,
-        glowColor = palette.mid,
-        size = size,
-    ) {
-        drawLanternGlyph(coreColor = palette.primary)
+    Box(modifier = Modifier.size(size)) {
+        GlassIconBadge(
+            accentTop = palette.bright,
+            accentBottom = palette.deep,
+            glowColor = palette.mid,
+            size = size,
+        ) { /* lens only — the artwork overlays it */ }
+        Image(
+            painter = painterResource(io.aimobix.vpn.R.drawable.ic_method_lantern),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .padding(size * 0.08f)
+                .clip(CircleShape),
+        )
     }
 }
 
@@ -349,7 +366,7 @@ private fun DrawScope.drawDnsRadarGlyph() {
     )
 }
 
-/** Sculpted 3D Proton VPN glass shield-triangle badge, tinted to the active app theme. */
+/** Sculpted 3D Proton VPN glass badge carrying the gradient prism artwork, seated on the themed lens. */
 @Composable
 fun ProtonGlassBadge(size: Dp = 38.dp) {
     val palette = AimobixColors.ActivePalette
@@ -357,13 +374,24 @@ fun ProtonGlassBadge(size: Dp = 38.dp) {
     val top = androidx.compose.ui.graphics.lerp(palette.bright, Color(0xFF9F8CFF), 0.36f)
     val bottom = androidx.compose.ui.graphics.lerp(palette.deep, Color(0xFF4C33D6), 0.42f)
     val glow = androidx.compose.ui.graphics.lerp(palette.primary, Color(0xFF7B61FF), 0.38f)
-    GlassIconBadge(
-        accentTop = top,
-        accentBottom = bottom,
-        glowColor = glow,
-        size = size,
-    ) {
-        drawProtonGlyph(innerTint = bottom)
+    Box(modifier = Modifier.size(size)) {
+        GlassIconBadge(
+            accentTop = top,
+            accentBottom = bottom,
+            glowColor = glow,
+            size = size,
+        ) { /* lens only — the artwork overlays it */ }
+        Image(
+            painter = painterResource(io.aimobix.vpn.R.drawable.ic_method_proton),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .padding(size * 0.08f)
+                // Same corner radius as the glass lens body (bodyW * 0.34) so the
+                // artwork seats flush inside the bezel instead of overhanging it.
+                .clip(RoundedCornerShape(percent = 34)),
+        )
     }
 }
 
@@ -668,83 +696,6 @@ private fun DrawScope.drawYouTubeGlyph() {
     drawPath(
         play,
         brush = Brush.linearGradient(listOf(Color(0xFFFF3B50), Color(0xFFC8142C))),
-    )
-}
-
-private fun DrawScope.drawLanternGlyph(coreColor: Color = Color(0xFFFF6D00)) {
-    val w = size.width
-    val h = size.height
-    val white = Color(0xFFFFF8E1)
-    // Top cap
-    drawRoundRect(
-        color = white,
-        topLeft = Offset(w * 0.36f, h * 0.22f),
-        size = Size(w * 0.28f, h * 0.08f),
-        cornerRadius = CornerRadius(w * 0.04f, w * 0.04f),
-    )
-    // Glowing body
-    drawRoundRect(
-        brush = Brush.verticalGradient(listOf(Color.White, Color.White.copy(alpha = 0.86f))),
-        topLeft = Offset(w * 0.31f, h * 0.31f),
-        size = Size(w * 0.38f, h * 0.38f),
-        cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
-    )
-    // Bottom base
-    drawRoundRect(
-        color = white,
-        topLeft = Offset(w * 0.35f, h * 0.70f),
-        size = Size(w * 0.30f, h * 0.08f),
-        cornerRadius = CornerRadius(w * 0.04f, w * 0.04f),
-    )
-    // Theme-matched inner core bar
-    drawLine(
-        color = coreColor.copy(alpha = 0.88f),
-        start = Offset(w * 0.50f, h * 0.38f),
-        end = Offset(w * 0.50f, h * 0.62f),
-        strokeWidth = w * 0.08f,
-        cap = StrokeCap.Round,
-    )
-}
-
-/** Stylized Proton VPN inverted rounded delta/prism glyph with layered tunnel facet. */
-private fun DrawScope.drawProtonGlyph(innerTint: Color) {
-    val w = size.width
-    val h = size.height
-    val outer = Path().apply {
-        moveTo(w * 0.22f, h * 0.28f)
-        lineTo(w * 0.78f, h * 0.31f)
-        lineTo(w * 0.48f, h * 0.79f)
-        close()
-    }
-    drawPath(
-        path = outer,
-        color = Color.White.copy(alpha = 0.96f),
-        style = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-    )
-    drawPath(
-        path = outer,
-        brush = Brush.linearGradient(
-            colors = listOf(Color.White.copy(alpha = 0.95f), Color.White.copy(alpha = 0.68f)),
-            start = Offset(w * 0.22f, h * 0.26f),
-            end = Offset(w * 0.56f, h * 0.78f),
-        ),
-    )
-    val facet = Path().apply {
-        moveTo(w * 0.34f, h * 0.37f)
-        lineTo(w * 0.65f, h * 0.39f)
-        lineTo(w * 0.48f, h * 0.66f)
-        close()
-    }
-    drawPath(
-        path = facet,
-        color = innerTint.copy(alpha = 0.62f),
-    )
-    drawLine(
-        color = Color.White.copy(alpha = 0.92f),
-        start = Offset(w * 0.22f, h * 0.28f),
-        end = Offset(w * 0.48f, h * 0.65f),
-        strokeWidth = w * 0.055f,
-        cap = StrokeCap.Round,
     )
 }
 

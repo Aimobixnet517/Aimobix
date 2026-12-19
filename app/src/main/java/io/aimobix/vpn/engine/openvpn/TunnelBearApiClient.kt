@@ -13,7 +13,8 @@ import java.util.zip.ZipInputStream
 /**
  * Network layer for the TunnelBear method:
  *  - [isSiteReachable]  pre-login reachability check (filtered-site reminder)
- *  - [verifyCredentials] credential validation against TunnelBear's web login API
+ *  - [verifyCredentials] optional credential validation against TunnelBear's web login API
+ *    (kept for account diagnostics; the connect path uses OpenVPN auth directly to avoid delay)
  *  - [downloadConfigs]   official OpenVPN config bundle fetch + parse
  *
  * All calls are suspend functions on IO; nothing here touches the TUN.
@@ -28,6 +29,8 @@ object TunnelBearApiClient {
     private const val BROWSER_UA =
         "Mozilla/5.0 (Linux; Android 14; Aimobix) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+    private val SUCCESS_USER_OBJECT = Regex("\"user\"\\s*:\\s*\\{")
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -127,8 +130,9 @@ object TunnelBearApiClient {
         ) {
             return CredentialResult.TWO_FACTOR
         }
-        // Success payload carries the user object: {"user":{...}, ...}
-        if (responseText.contains("\"user\"")) return CredentialResult.VALID
+        // Success payload carries an actual user object: {"user":{...}, ...}; a
+        // string field named user in an error/challenge body is not sufficient.
+        if (SUCCESS_USER_OBJECT.containsMatchIn(responseText)) return CredentialResult.VALID
         return CredentialResult.UNKNOWN
     }
 
@@ -152,14 +156,18 @@ object TunnelBearApiClient {
         profiles
     }
 
-    /** Reads a zip archive into a name → text-content map (binary entries as text are fine to skip later). */
+    /** Reads a zip archive into an archive-path → text-content map; paths stay intact for junk filtering. */
     fun readZip(bytes: ByteArray): Map<String, String> {
         val out = linkedMapOf<String, String>()
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
                 if (entry.isDirectory) continue
-                val name = entry.name.substringAfterLast('/')
+                // Preserve archive paths until profile parsing has a chance to reject
+                // AppleDouble/__MACOSX entries. Flattening here can let a resource-fork
+                // copy named CACertificate.crt overwrite the real CA PEM and trigger
+                // OpenVPN CERT_VERIFY_FAIL for otherwise valid profiles.
+                val name = entry.name.replace('\\', '/')
                 val data = zip.readBytes()
                 // Only text companions are needed; cap size to avoid pathological entries.
                 if (data.size <= 512 * 1024) {

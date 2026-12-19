@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -69,6 +70,13 @@ import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
 
+private data class IpAddressLine(
+    val countryCode: String,
+    val countryName: String,
+    val address: String,
+    val family: String,
+)
+
 /**
  * Clean Liquid-Glass Aimobix Home screen:
  *  - Floating Aimobix wordmark + 3D glossy social icons (GitHub, Telegram, YouTube).
@@ -81,13 +89,14 @@ import io.aimobix.vpn.ui.theme.AimobixColors
 fun HomeScreen(
     vpnState: VpnRuntimeState,
     ipInfo: IpInfo,
+    ipMethodName: String,
     activeMethod: VpnMethodDescriptor,
     configCount: Int,
     isTestingConfigs: Boolean,
     protonState: ProtonUiState,
     telemetry: TelemetrySnapshot,
-    language: AppLanguage,
     copy: AimobixCopy,
+    language: AppLanguage,
     onConnectToggle: () -> Unit,
     onRefreshIp: () -> Unit,
     onOpenConfigs: () -> Unit,
@@ -95,6 +104,7 @@ fun HomeScreen(
     onOpenProtonAuth: () -> Unit,
     onOpenProtonAccount: () -> Unit,
     onOpenMethods: () -> Unit,
+    onTunnelBearAccountChanged: () -> Unit,
     onGitHubClick: () -> Unit,
     onTelegramClick: () -> Unit,
     onYouTubeClick: () -> Unit,
@@ -125,20 +135,23 @@ fun HomeScreen(
         label = "bareIpColor",
     )
 
-    // Dual-stack rows: real IPv4 + real IPv6, each with country flag, protocol
-    // label and the active VPN method. Falls back to the primary address when
-    // a family lookup failed (offline / single-stack networks).
-    val methodName = if (language == AppLanguage.FA) activeMethod.nameFa else activeMethod.nameEn
+    // Dual-stack rows show only addresses actually measured through the current route.
+    // Each family keeps its own geolocation; a single-stack fallback never fabricates IPv6.
     val ipRows = remember(ipInfo) {
         buildList {
-            if (ipInfo.ipV4.isNotBlank()) add(Triple(ipInfo.v4CountryCode, ipInfo.ipV4, "IPv4"))
-            if (ipInfo.ipV6.isNotBlank()) add(Triple(ipInfo.v6CountryCode, ipInfo.ipV6, "IPv6"))
+            if (ipInfo.ipV4.isNotBlank()) {
+                add(IpAddressLine(ipInfo.v4CountryCode, ipInfo.v4CountryName, ipInfo.ipV4, "IPv4"))
+            }
+            if (ipInfo.ipV6.isNotBlank()) {
+                add(IpAddressLine(ipInfo.v6CountryCode, ipInfo.v6CountryName, ipInfo.ipV6, "IPv6"))
+            }
             if (isEmpty() && ipInfo.ip.isNotBlank()) {
                 add(
-                    Triple(
-                        ipInfo.countryCode,
-                        ipInfo.ip,
-                        if (ipInfo.ip.contains(':')) "IPv6" else "IPv4",
+                    IpAddressLine(
+                        countryCode = ipInfo.countryCode,
+                        countryName = ipInfo.countryName,
+                        address = ipInfo.ip,
+                        family = if (ipInfo.ip.contains(':')) "IPv6" else "IPv4",
                     ),
                 )
             }
@@ -202,6 +215,37 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            if (vpnState.phase == ConnectionPhase.CONNECTING && vpnState.statusDetail.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    CircularProgressIndicator(
+                        color = AimobixColors.AmberGold,
+                        strokeWidth = 1.8.dp,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    AnimatedContent(
+                        targetState = vpnState.statusDetail,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                        label = "connectProgressDetail",
+                    ) { detail ->
+                        Text(
+                            text = detail,
+                            fontSize = 10.5.sp,
+                            color = AimobixColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+
             // Dual-stack public IP readout: 🇩🇪 195.242.214.115  IPv4 • Proton
             //                               🇮🇷 2a02:4540:…       IPv6 • Proton
             Column(
@@ -236,30 +280,41 @@ fun HomeScreen(
                         textAlign = TextAlign.Center,
                     )
                 } else {
-                    ipRows.forEach { (cc, addr, proto) ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    ipRows.forEach { row ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = io.aimobix.vpn.engine.core.SpeedConfigProfile.countryFlagEmoji(row.countryCode),
+                                    fontSize = 14.sp,
+                                )
+                                Text(
+                                    text = row.address,
+                                    fontSize = if (row.family == "IPv6") 11.5.sp else 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace,
+                                    letterSpacing = if (row.family == "IPv6") 0.sp else 0.4.sp,
+                                    color = ipColor,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            val country = row.countryName.ifBlank { row.countryCode }.ifBlank { "Country unavailable" }
                             Text(
-                                text = io.aimobix.vpn.engine.core.SpeedConfigProfile.countryFlagEmoji(cc),
-                                fontSize = 14.sp,
-                            )
-                            Text(
-                                text = addr,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                fontFamily = FontFamily.Monospace,
-                                letterSpacing = 0.5.sp,
-                                color = ipColor,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text = "$proto • $methodName",
-                                fontSize = 10.sp,
+                                text = "$country • ${row.family} • $ipMethodName",
+                                fontSize = 9.2.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AimobixColors.TextSecondary.copy(alpha = 0.92f),
                                 textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -327,7 +382,9 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 TunnelBearLoginPanel(
                     copy = copy,
+                    language = language,
                     onOpenMethods = onOpenMethods,
+                    onActiveAccountChanged = onTunnelBearAccountChanged,
                 )
             }
 

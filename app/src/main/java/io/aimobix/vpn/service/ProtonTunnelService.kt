@@ -19,6 +19,8 @@ import com.wireguard.android.backend.Tunnel
 import com.wireguard.config.Config
 import io.aimobix.vpn.MainActivity
 import io.aimobix.vpn.R
+import io.aimobix.vpn.engine.proton.ProtonRelayRecoveryPolicy
+import io.aimobix.vpn.engine.proton.ProtonSession
 import io.aimobix.vpn.engine.proton.ProtonStealthRelay
 import io.aimobix.vpn.security.SecureVault
 import kotlinx.coroutines.CoroutineScope
@@ -155,14 +157,26 @@ class ProtonTunnelService : VpnService() {
                 if (candidates.isEmpty()) {
                     throw IllegalStateException("Proton config missing — please tap Connect again")
                 }
+                // Every server was previously tested on only the saved/default UDP port. Keep
+                // the user's transport/IP settings intact, but give the primary endpoint one
+                // extra attempt on Proton's alternate WireGuard UDP port (normally 443).
+                val alternatePortRetry = alternateUdpPortRecoveryCandidate(candidates)
+                val attemptCandidates = if (alternatePortRetry == null) candidates else candidates + alternatePortRetry
 
                 val goBackend = backend ?: GoBackend(applicationContext).also { backend = it }
                 var sawAnyRx = false
                 var sawAnyData = false
                 var lastFailureMsg = ""
+                var observedPhysicalIpv6: Boolean? = null
 
-                for ((index, cand) in candidates.withIndex()) {
+                for ((index, cand) in attemptCandidates.withIndex()) {
                     if (cancelAttempt) return@withLock
+                    if (index == candidates.size && alternatePortRetry != null) {
+                        emitLog(
+                            "Configured Proton routes produced no data; retrying ${cand.label} on UDP port ${cand.port} with the selected transport/IP mode unchanged",
+                            isWarn = true,
+                        )
+                    }
                     val modeLabel = when (cand.transportMode) {
                         "stealth" -> "Stealth"
                         "udp" -> "UDP"
@@ -194,6 +208,7 @@ class ProtonTunnelService : VpnService() {
                             ipMode = cand.ipMode,
                             onLog = { msg, warn -> emitLog(msg, warn) },
                         )
+                        observedPhysicalIpv6 = r.hasDeviceV6
                         if (r.enabledLanes.isEmpty()) {
                             r.close()
                             lastFailureMsg = "No compatible IP/transport lane (${r.lastNote})"
@@ -205,10 +220,10 @@ class ProtonTunnelService : VpnService() {
                         activeRelay = r
                         effectiveConf = rewriteEndpoint(cand.wgConf, "127.0.0.1:${r.localPort}")
                         emitLog(
-                            "WG UP try ${cand.label} (${index + 1}/${candidates.size}) via relay 127.0.0.1:${r.localPort} lanes=${r.enabledLanes.joinToString(",") { it.id }}"
+                            "WG UP try ${cand.label} (${index + 1}/${attemptCandidates.size}) UDP=${cand.port} via relay 127.0.0.1:${r.localPort} lanes=${r.enabledLanes.joinToString(",") { it.id }}"
                         )
                     } else {
-                        emitLog("WG UP direct try ${cand.label} port=${cand.port} (${index + 1}/${candidates.size})")
+                        emitLog("WG UP direct try ${cand.label} port=${cand.port} (${index + 1}/${attemptCandidates.size})")
                     }
 
                     val parsed = try {
@@ -287,12 +302,14 @@ class ProtonTunnelService : VpnService() {
                     }
                 }
 
-                val finalError = when {
-                    lastFailureMsg.contains("permission", ignoreCase = true) -> lastFailureMsg
-                    sawAnyData -> "Proton carried encrypted data, but HTTPS verification timed out. Try another country or set MTU to 1280."
-                    sawAnyRx -> "ISP answered Proton handshake then blocked data. Enable IPv6 on mobile/Wi-Fi, tap Sync to fetch EntryIPv6, or use Lantern."
-                    else -> "Proton Stealth/UDP failed on all tested servers. Ensure EntryIPv6 is synced (Method Settings → Sync IPv6) or try another transport mode."
-                }
+                val finalError = protonConnectionFailureMessage(
+                    candidates = attemptCandidates,
+                    sawAnyRx = sawAnyRx,
+                    sawAnyData = sawAnyData,
+                    physicalIpv6Available = observedPhysicalIpv6,
+                    alternateUdpPortRetried = alternatePortRetry != null,
+                    lastFailureMsg = lastFailureMsg,
+                )
                 closeActiveRelay()
                 tunnelUp = false
                 if (!isReload) {
@@ -350,7 +367,13 @@ class ProtonTunnelService : VpnService() {
         }
 
         val startAt = SystemClock.elapsedRealtime()
-        val maxDeadline = startAt + if (relay != null) RELAY_DATA_WAIT_MS else HANDSHAKE_WAIT_MS
+        // For relay attempts, allow one WireGuard initiation retransmission and a reply window;
+        // the shorter deadline closed the relay as its replacement dial wave became usable.
+        val maxDeadline = startAt + if (relay != null) {
+            ProtonRelayRecoveryPolicy.RELAY_VERIFY_TIMEOUT_MS
+        } else {
+            HANDSHAKE_WAIT_MS
+        }
         var handshakeLogged = false
         var handshakeAt = 0L
         var gotRealData = false
@@ -423,11 +446,12 @@ class ProtonTunnelService : VpnService() {
         return Triple(false, 0, "HTTPS data probe failed")
     }
 
-    /** Tight single-pass HTTPS verification (max ~8s, immediately cancellable on Disconnect). */
+    /** Verifies real TLS + HTTP through independent providers (max ~10.5s, cancellable on Disconnect). */
     private fun probeHttpsOnce(): Int {
         val urls = listOf(
-            "https://1.1.1.1/cdn-cgi/trace",
             "https://cp.cloudflare.com/generate_204",
+            "https://www.google.com/generate_204",
+            "https://www.msftconnecttest.com/connecttest.txt",
         )
         for (u in urls) {
             if (cancelAttempt) return -1
@@ -442,7 +466,7 @@ class ProtonTunnelService : VpnService() {
             if (cancelAttempt) return -1
             val code = result.getOrNull()
             val ms = (SystemClock.elapsedRealtime() - t0).toInt().coerceAtLeast(1)
-            if (code != null && code in listOf(200, 204, 301, 302)) {
+            if (code != null && code in 200..299) {
                 emitLog("HTTPS OK $u ($code, ${ms}ms)")
                 return ms
             } else {
@@ -450,20 +474,6 @@ class ProtonTunnelService : VpnService() {
                     ?: "HTTP $code"
                 emitLog("HTTPS fail $u -> $reason", isWarn = true)
             }
-        }
-        if (cancelAttempt) return -1
-        val t0 = SystemClock.elapsedRealtime()
-        val ok = runCatching {
-            java.net.Socket().use { s ->
-                s.soTimeout = 2_000
-                s.connect(java.net.InetSocketAddress("1.1.1.1", 443), 2_000)
-            }
-            true
-        }.getOrDefault(false)
-        if (ok && !cancelAttempt) {
-            val ms = (SystemClock.elapsedRealtime() - t0).toInt().coerceAtLeast(1)
-            emitLog("TCP/443 fallback OK 1.1.1.1 (${ms}ms)")
-            return ms
         }
         return -1
     }
@@ -649,11 +659,80 @@ class ProtonTunnelService : VpnService() {
         const val STATE_STATS = "stats"
         const val STATE_LOG = "log"
 
+        /**
+         * Builds one bounded recovery attempt for blocked common WireGuard UDP ports. It keeps
+         * the chosen transport/IP mode and server intact; only the official WG UDP port changes.
+         */
+        internal fun alternateUdpPortRecoveryCandidate(candidates: List<Candidate>): Candidate? {
+            val primary = candidates.firstOrNull { candidate ->
+                candidate.useRelay &&
+                    !candidate.transportMode.equals("stealth", ignoreCase = true) &&
+                    (candidate.entryIp.isNotBlank() || candidate.entryIpv6.isNotBlank()) &&
+                    (!candidate.ipMode.equals("ipv6", ignoreCase = true) || candidate.entryIpv6.isNotBlank())
+            } ?: return null
+
+            val preferredAlternates = listOf(443, 4500, 1224, 500, 88, 51820)
+            val alternatePort = preferredAlternates.firstOrNull { port ->
+                port != primary.port &&
+                    port in ProtonSession.OFFICIAL_WG_PORTS &&
+                    candidates.none { it.tag == primary.tag && it.port == port }
+            } ?: return null
+
+            return primary.copy(
+                label = "${primary.label} (UDP $alternatePort retry)",
+                port = alternatePort,
+            )
+        }
+
+        /** Produces a cause-specific Proton error instead of always blaming a missing IPv6 sync. */
+        internal fun protonConnectionFailureMessage(
+            candidates: List<Candidate>,
+            sawAnyRx: Boolean,
+            sawAnyData: Boolean,
+            physicalIpv6Available: Boolean?,
+            alternateUdpPortRetried: Boolean,
+            lastFailureMsg: String,
+        ): String {
+            if (lastFailureMsg.contains("permission", ignoreCase = true)) return lastFailureMsg
+            if (sawAnyData) {
+                return "Proton carried encrypted data, but HTTPS verification timed out. Try another country or set MTU to 1280."
+            }
+
+            val relayCandidates = candidates.filter { it.useRelay }
+            val hasEntryIpv6 = relayCandidates.any { it.entryIpv6.isNotBlank() }
+            if (sawAnyRx) {
+                val nextStep = when {
+                    relayCandidates.isEmpty() -> "Check the imported Proton config and try another network."
+                    !hasEntryIpv6 -> "Try Auto/another transport, tap Sync IPv6 if the tested configs lack EntryIPv6, or use Lantern."
+                    else -> "Try Auto/another transport or use Lantern."
+                }
+                return "The Proton server answered the WireGuard handshake but returned no data. $nextStep"
+            }
+
+            val attemptedEntryIpv6 = relayCandidates.any {
+                !it.ipMode.equals("ipv4", ignoreCase = true) && it.entryIpv6.isNotBlank()
+            }
+            return when {
+                relayCandidates.isEmpty() ->
+                    "No WireGuard reply was received. Check the imported Proton config and endpoint, or try another network."
+                !hasEntryIpv6 ->
+                    "No EntryIPv6 address was available in the tested Proton configs. Tap Method Settings → Sync IPv6, then retry."
+                !attemptedEntryIpv6 ->
+                    "Proton has cached EntryIPv6 endpoints, but the selected IP mode excluded them. Choose Auto or IPv6 in Method Settings, then retry."
+                physicalIpv6Available == false ->
+                    "Proton has EntryIPv6 endpoints, but this network has no usable IPv6 route. Set IP mode to Auto/IPv4 or switch networks."
+                else -> buildString {
+                    append("No WireGuard reply was received from the tested Proton IPv4/IPv6 endpoints.")
+                    if (alternateUdpPortRetried) append(" An alternate UDP port was also tested.")
+                    append(" Refresh Proton configs or try another transport mode/network.")
+                }
+            }
+        }
+
         private const val NOTIFICATION_ID = 1002
         private const val ACTIVE_WG_FILE = ".active_wg.enc"
         private const val ERROR_FILE = "last_proton_error.txt"
         private const val HANDSHAKE_WAIT_MS = 3_500L
-        private const val RELAY_DATA_WAIT_MS = 6_500L
 
         private fun activeConfigFile(context: Context): File =
             File(File(context.filesDir, "proton").apply { mkdirs() }, ACTIVE_WG_FILE)

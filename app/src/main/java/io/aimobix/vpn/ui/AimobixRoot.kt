@@ -63,6 +63,7 @@ import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.lantern.LanternServers
 import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
 import io.aimobix.vpn.engine.proton.ProtonApiClient
 import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
@@ -129,9 +130,12 @@ fun AimobixRoot(
     // other method (Lantern warm-up, Proton push) can never leak into this sheet.
     val configsByMethod by VpnStateBus.serverConfigsByMethod.collectAsState()
     val serverConfigs = configsByMethod[settings.selectedMethodId] ?: emptyList()
-    val isTestingConfigs by VpnStateBus.isTestingConfigs.collectAsState()
-    val testingServerTags by VpnStateBus.testingServerTags.collectAsState()
-    val selectedConfigTag by VpnStateBus.selectedConfigTag.collectAsState()
+    val testingConfigsByMethod by VpnStateBus.testingConfigsByMethod.collectAsState()
+    val isTestingConfigs = testingConfigsByMethod[settings.selectedMethodId] == true
+    val testingServerTagsByMethod by VpnStateBus.testingServerTagsByMethod.collectAsState()
+    val testingServerTags = testingServerTagsByMethod[settings.selectedMethodId].orEmpty()
+    val selectedConfigTagsByMethod by VpnStateBus.selectedConfigTagsByMethod.collectAsState()
+    val selectedConfigTag = selectedConfigTagsByMethod[settings.selectedMethodId] ?: LanternServers.AUTO_TAG
     val ipSignal by VpnStateBus.ipRefreshSignal.collectAsState()
     val manifest by engineUpdateRepository.manifest.collectAsState()
     val protonState by ProtonStore.uiState.collectAsState()
@@ -206,6 +210,7 @@ fun AimobixRoot(
             )
         )
     }
+    var ipRefreshJob by remember { mutableStateOf<Job?>(null) }
 
     val importConfigLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -238,20 +243,29 @@ fun AimobixRoot(
     }
 
     fun refreshIpNow(settleDelayMs: Long = 0L) {
-        scope.launch {
+        // A slow lookup from the previous engine must never overwrite the newer tunnel's result.
+        ipRefreshJob?.cancel()
+        ipRefreshJob = scope.launch {
             ipInfo = ipInfo.copy(isRefreshing = true, errorMessage = null)
             if (settleDelayMs > 0L) delay(settleDelayMs)
-            val fresh = publicIpService.fetchCurrentIp()
-            ipInfo = if (fresh.ip.isNotBlank() || fresh.ipV4.isNotBlank() || fresh.ipV6.isNotBlank()) {
-                val primary = fresh.ip.ifBlank { fresh.ipV4.ifBlank { fresh.ipV6 } }
-                preferencesStore.saveLastIp(primary, fresh.countryCode, fresh.countryName, fresh.city)
-                AppLog.info(
-                    LogCategory.NET,
-                    "Public IP updated -> $primary (${fresh.countryCode}) | v4=${fresh.ipV4} (${fresh.v4CountryCode}) v6=${fresh.ipV6} (${fresh.v6CountryCode})",
-                )
-                fresh.copy(ip = primary)
-            } else {
-                ipInfo.copy(isRefreshing = false, errorMessage = fresh.errorMessage)
+            try {
+                val fresh = publicIpService.fetchCurrentIp()
+                ipInfo = if (fresh.ip.isNotBlank() || fresh.ipV4.isNotBlank() || fresh.ipV6.isNotBlank()) {
+                    val primary = fresh.ip.ifBlank { fresh.ipV4.ifBlank { fresh.ipV6 } }
+                    preferencesStore.saveLastIp(primary, fresh.countryCode, fresh.countryName, fresh.city)
+                    AppLog.info(
+                        LogCategory.NET,
+                        "Public IP updated -> $primary (${fresh.countryCode}) | v4=${fresh.ipV4} (${fresh.v4CountryCode}) v6=${fresh.ipV6} (${fresh.v6CountryCode})",
+                    )
+                    fresh.copy(ip = primary)
+                } else {
+                    ipInfo.copy(isRefreshing = false, errorMessage = fresh.errorMessage)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                AppLog.warn(LogCategory.NET, "Public IP lookup failed: ${error.message}")
+                ipInfo = ipInfo.copy(isRefreshing = false, errorMessage = error.message)
             }
         }
     }
@@ -345,7 +359,6 @@ fun AimobixRoot(
 
     LaunchedEffect(Unit) {
         ProtonStore.init(context)
-        refreshIpNow()
     }
 
     LaunchedEffect(isConnected) {
@@ -370,6 +383,7 @@ fun AimobixRoot(
         } else if (MethodRegistry.engineFor(settings.selectedMethodId).capabilities.isVpnTunnel) {
             AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = false)
         }
+        refreshIpNow(settleDelayMs = 350L)
     }
 
     LaunchedEffect(ipSignal) {
@@ -435,13 +449,20 @@ fun AimobixRoot(
                         AppScreen.HOME -> HomeScreen(
                             vpnState = vpnState,
                             ipInfo = ipInfo,
+                            ipMethodName = if (vpnState.phase == ConnectionPhase.CONNECTED) {
+                                MethodRegistry.descriptorFor(vpnState.activeMethodId).localizedName(settings.language)
+                            } else if (settings.language.isRtl) {
+                                "بدون VPN"
+                            } else {
+                                "No VPN"
+                            },
                             activeMethod = activeMethod,
                             configCount = serverConfigs.size,
                             isTestingConfigs = isTestingConfigs,
                             protonState = protonState,
                             telemetry = telemetry,
-                            language = settings.language,
                             copy = copy,
+                            language = settings.language,
                             onConnectToggle = {
                                 showReconnectNotice = false
                                 when (vpnState.phase) {
@@ -484,6 +505,11 @@ fun AimobixRoot(
                                 protonAccountOpen = true
                             },
                             onOpenMethods = { methodsOpen = true },
+                            onTunnelBearAccountChanged = {
+                                if (vpnState.phase == ConnectionPhase.CONNECTED && vpnState.activeMethodId == TunnelBearEngine.ID) {
+                                    onRequestDisconnect()
+                                }
+                            },
                             onGitHubClick = { onOpenExternalUrl(AimobixLinks.GITHUB_URL) },
                             onTelegramClick = { onOpenExternalUrl(AimobixLinks.TELEGRAM_URL) },
                             onYouTubeClick = { youtubeChooserOpen = true },
@@ -592,10 +618,35 @@ fun AimobixRoot(
                 testingTags = testingServerTags,
                 copy = copy,
                 isProtonMode = isProtonSelected,
+                activeConfigTag = if (
+                    isProtonSelected && vpnState.phase == ConnectionPhase.CONNECTED &&
+                        vpnState.activeMethodId == ProtonEngine.ID
+                ) vpnState.activeConfigTag else "",
                 onSelectConfig = { tag ->
                     AimobixVpnService.selectServer(context, settings.selectedMethodId, tag)
                     if (isConnected && settings.autoRefreshIp) {
                         refreshIpNow(settleDelayMs = 850L)
+                    }
+                },
+                onSelectAutoConfig = { protocolFilter ->
+                    AimobixVpnService.selectServer(
+                        context,
+                        settings.selectedMethodId,
+                        LanternServers.AUTO_TAG,
+                        protocolFilter,
+                    )
+                    if (isConnected && settings.autoRefreshIp) {
+                        refreshIpNow(settleDelayMs = 850L)
+                    }
+                },
+                onProtocolFilterChange = { protocolFilter ->
+                    // Persist the tab choice right away so the next Connect (and any
+                    // Auto-row connect) uses the OpenVPN/WireGuard tab the user sees.
+                    if (isProtonSelected) {
+                        runCatching {
+                            ProtonStore.init(context.applicationContext)
+                            ProtonStore.setSelectedProtocolFilter(protocolFilter)
+                        }
                     }
                 },
                 onManualUpdate = { protocolFilter ->
@@ -717,9 +768,9 @@ fun AimobixRoot(
                         ProtonApiClient.fullLogout(context)
                         AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                         val msg = if (settings.language == AppLanguage.FA) {
-                            "خروج کامل انجام شد — نشست سرور، کلیدها و کوکی‌ها پاک شدند"
+                            "از حساب فعال خارج شدید؛ نشست و کلیدهای آن و کوکی‌های مرورگر پاک شدند؛ حساب‌های دیگر باقی ماندند"
                         } else {
-                            "Signed out completely — server session, keys & cookies wiped"
+                            "Signed out of the active account; its session, keys, and browser cookies were cleared. Other accounts remain saved."
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     }
@@ -794,6 +845,18 @@ fun AimobixRoot(
                 visible = protonAccountOpen,
                 protonState = protonState,
                 language = settings.language,
+                onSelectAccount = { accountId ->
+                    if (isConnected && isProtonSelected) onRequestDisconnect()
+                    if (ProtonStore.selectAccount(accountId)) {
+                        AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
+                    }
+                },
+                onAddAccount = {
+                    protonAccountOpen = false
+                    if (isConnected && isProtonSelected) onRequestDisconnect()
+                    ProtonStore.beginAddAccountLogin()
+                    startProtonAccessFlow()
+                },
                 onLogout = {
                     protonAccountOpen = false
                     scope.launch {
@@ -801,9 +864,9 @@ fun AimobixRoot(
                         ProtonApiClient.fullLogout(context)
                         AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                         val msg = if (settings.language == AppLanguage.FA) {
-                            "خروج کامل انجام شد — نشست سرور، کلیدها و کوکی‌ها پاک شدند"
+                            "از حساب فعال خارج شدید؛ نشست و کلیدهای آن و کوکی‌های مرورگر پاک شدند؛ حساب‌های دیگر باقی ماندند"
                         } else {
-                            "Signed out completely — server session, keys & cookies wiped"
+                            "Signed out of the active account; its session, keys, and browser cookies were cleared. Other accounts remain saved."
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     }
@@ -852,11 +915,13 @@ fun AimobixRoot(
                 onRetryVerify = { verifyTunnelAndOpenProton() },
                 onOpenBrowser = {
                     protonAccessStep = ProtonAccessStep.IDLE
+                    if (ProtonStore.hasPendingAccountLogin()) ProtonStore.cancelPendingAccountLogin()
                     onOpenExternalUrl("https://account.protonvpn.com/login")
                 },
                 onCancel = {
                     protonFlowJob?.cancel()
                     protonAccessStep = ProtonAccessStep.IDLE
+                    if (ProtonStore.hasPendingAccountLogin()) ProtonStore.cancelPendingAccountLogin()
                 },
             )
 
@@ -868,6 +933,10 @@ fun AimobixRoot(
                 protonSettings = settings.protonSettings,
                 copy = copy,
                 onSyncCompleted = { _, res ->
+                    if (res.ok && ProtonStore.hasPendingAccountLogin()) {
+                        if (isConnected && isProtonSelected) onRequestDisconnect()
+                        ProtonStore.completePendingAccountLogin()
+                    }
                     AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                     if (res.ok) {
                         AimobixVpnService.testServers(context, ProtonEngine.ID, ProtonProtocol.WIREGUARD.key)
@@ -878,7 +947,9 @@ fun AimobixRoot(
                 },
                 onDismiss = {
                     protonAuthOpen = false
-                    if (ProtonStore.getServers().isNotEmpty()) {
+                    val cancelledAddAccount = ProtonStore.hasPendingAccountLogin()
+                    if (cancelledAddAccount) ProtonStore.cancelPendingAccountLogin()
+                    if (!cancelledAddAccount && ProtonStore.getServers().isNotEmpty()) {
                         preferencesStore.setSelectedMethod(ProtonEngine.ID)
                         AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                         configsOpen = true

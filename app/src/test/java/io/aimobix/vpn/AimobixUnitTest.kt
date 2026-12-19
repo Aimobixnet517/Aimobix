@@ -20,6 +20,7 @@ import io.aimobix.vpn.engine.proton.ProtonProtocol
 import io.aimobix.vpn.engine.proton.ProtonServer
 import io.aimobix.vpn.engine.proton.ProtonSession
 import io.aimobix.vpn.engine.proton.ProtonStealthRelay
+import io.aimobix.vpn.engine.proton.rankProtonServersForConnection
 import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
@@ -500,6 +501,49 @@ class AimobixUnitTest {
         assertEquals(2, lanternGroups.first().servers.size)
         assertEquals(1, otherGroups.size)
         assertEquals("custom-node", otherGroups.first().bestServer.tag)
+    }
+
+    @Test
+    fun protonAutoConnectionRankingKeepsIpv6ServersInsideTheBackupWindow() {
+        val fastIpv4 = ProtonServer(
+            tag = "nl-v4",
+            name = "NL-FREE#1",
+            countryCode = "NL",
+            country = "Netherlands",
+            city = "Amsterdam",
+            entryIp = "185.159.156.1",
+            exitIp = "185.159.156.2",
+            publicKey = "v4Key=",
+            delayMs = 20,
+        )
+        val slowerIpv6 = ProtonServer(
+            tag = "de-v6",
+            name = "DE-FREE#1",
+            countryCode = "DE",
+            country = "Germany",
+            city = "Frankfurt",
+            entryIp = "185.159.156.9",
+            entryIpv6 = "2a07:b944::106",
+            exitIp = "185.159.156.10",
+            publicKey = "v6Key=",
+            delayMs = 250,
+        )
+
+        val autoOrder = rankProtonServersForConnection(
+            servers = listOf(fastIpv4, slowerIpv6),
+            ipMode = "auto",
+            lastWorkingTag = fastIpv4.tag,
+            preferredCountries = listOf("NL", "US", "DE"),
+        )
+        assertEquals(slowerIpv6.tag, autoOrder.first().tag)
+
+        val ipv4Order = rankProtonServersForConnection(
+            servers = listOf(fastIpv4, slowerIpv6),
+            ipMode = "ipv4",
+            lastWorkingTag = fastIpv4.tag,
+            preferredCountries = listOf("NL", "US", "DE"),
+        )
+        assertEquals(fastIpv4.tag, ipv4Order.first().tag)
     }
 
     @Test

@@ -60,6 +60,9 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
+        // Ship a plain arm64 APK (not an ABI split); this is the supported install target
+        // for the current Android 14+ devices this draft is being tested on.
+        ndk { abiFilters += "arm64-v8a" }
 
         buildConfigField("boolean", "IS_DRAFT", "false")
         buildConfigField("boolean", "LANTERN_CORE_BUNDLED", hasLanternAar.toString())
@@ -88,16 +91,7 @@ android {
         }
     }
 
-    // Lean per-ABI split APKs (no bloated Universal APK bundling both arm64 + armv7 libgojni.so).
-    // Each user downloads only their CPU ABI (~30 MB instead of ~61 MB).
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = false
-        }
-    }
+    // Emit a conventional, standalone arm64 APK with no ABI split metadata.
 
     androidResources {
         localeFilters += listOf("en", "fa")

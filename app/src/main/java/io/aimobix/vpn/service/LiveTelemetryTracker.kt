@@ -13,12 +13,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import okhttp3.ConnectionPool
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.util.concurrent.TimeUnit
 
 data class TelemetrySample(
     val rxBytesPerSec: Long,
@@ -41,31 +35,30 @@ data class TelemetrySnapshot(
     val isStalled: Boolean get() = isActive && consecutivePingFailures >= 3
 }
 
+/** Outbound bytes alone do not prove that the VPN server is returning application data. */
+internal fun hasInboundTraffic(inboundBytes: Long, minimumInboundBytes: Long): Boolean =
+    inboundBytes >= minimumInboundBytes
+
 /**
  * 100% REAL live traffic & latency sampler (ZERO simulated/fake numbers!).
  *  - Measures real byte deltas passing through Aimobix's own UID (`TrafficStats.getUidRxBytes`
  *    / `getUidTxBytes`), accurately reflecting every real spike, cruise, and drop to `0 KB/s`.
- *  - Measures real live RTT ping via lightweight HTTPS HEAD (`cp.cloudflare.com/generate_204`),
- *    falling back to TCP `1.1.1.1:443` connect RTT (`-1` on genuine timeout).
- *  - Invokes [onStallDetected] when a connected method repeatedly fails live probes so
- *    [io.aimobix.vpn.engine.core.DnsFailoverManager] can check active DNS & failover automatically.
+ *  - Measures real live RTT via HTTPS HEAD requests to independent connectivity-check providers.
+ *    A bare TCP connect does not prove the tunnel can carry application data, so it never counts
+ *    as a healthy probe (`-1` when every HTTPS canary fails).
+ *  - Invokes [onStallDetected] when a connected method repeatedly fails live probes so the
+ *    service can run method-specific recovery (Lantern DNS failover or a same-engine reconnect).
  */
 object LiveTelemetryTracker {
 
     private const val MAX_SAMPLES = 36
     private const val SAMPLE_INTERVAL_MS = 1_000L
-    // Gentle 12s ping with pooled keep-alive socket; NEVER trigger stall failover while real bytes are moving!
+    // Gentle 12s fresh HTTPS ping; only real inbound app traffic suppresses a stall recovery.
     private const val PING_EVERY_TICKS = 12
     private const val STALL_THRESHOLD_FAILS = 5
     private const val ACTIVE_FLOW_BYTES_PER_SEC = 2_048L
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val probeClient = OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(false)
-        .build()
 
     private val _snapshot = MutableStateFlow(TelemetrySnapshot())
     val snapshot: StateFlow<TelemetrySnapshot> = _snapshot.asStateFlow()
@@ -107,7 +100,9 @@ object LiveTelemetryTracker {
                 if (txBps > peakTx) peakTx = txBps
 
                 tick++
-                val activeFlow = rxBps >= ACTIVE_FLOW_BYTES_PER_SEC || txBps >= ACTIVE_FLOW_BYTES_PER_SEC
+                // A large upload can be counted before the VPN server returns any packets.
+                // Only inbound application data can suppress a failed-tunnel recovery.
+                val activeFlow = hasInboundTraffic(rxBps, ACTIVE_FLOW_BYTES_PER_SEC)
                 if (activeFlow && pingFails > 0) {
                     pingFails = 0
                     stallNotified = false
@@ -169,27 +164,12 @@ object LiveTelemetryTracker {
     }
 
     private fun measureRealPingMs(): Long {
-        for (url in listOf("https://cp.cloudflare.com/generate_204", "https://www.gstatic.com/generate_204")) {
-            val t0 = SystemClock.elapsedRealtime()
-            val ok = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .head()
-                    .header("Cache-Control", "no-cache")
-                    .build()
-                probeClient.newCall(req).execute().use { resp -> resp.code in 200..399 }
-            }.getOrDefault(false)
-            if (ok) return (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
-        }
-        val t0 = SystemClock.elapsedRealtime()
-        val tcpOk = runCatching {
-            Socket().use { s ->
-                s.connect(InetSocketAddress("1.1.1.1", 443), 3_500)
-                true
-            }
-        }.getOrDefault(false)
-        return if (tcpOk) (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L) else -1L
+        val result = VpnDataPathProbe.probeOnce()
+        return if (result.isHealthy) result.latencyMs else -1L
     }
+
+    /** Fresh HTTPS canary used before an automatic tunnel restart; TCP connect alone is not proof of data flow. */
+    suspend fun probeTunnelDataPath(): Boolean = VpnDataPathProbe.verify(timeoutMs = 8_000L).isHealthy
 
     fun formatRate(bytesPerSec: Long): String = when {
         bytesPerSec >= 1_048_576L -> String.format(java.util.Locale.US, "%.1f MB/s", bytesPerSec / 1_048_576.0)

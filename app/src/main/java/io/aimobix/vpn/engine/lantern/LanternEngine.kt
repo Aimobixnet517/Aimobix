@@ -75,7 +75,7 @@ class LanternEngine(
         bridge.testServerConfigs()
     }
 
-    override suspend fun selectServerConfig(tag: String) {
+    override suspend fun selectServerConfig(tag: String, protocolFilter: String?) {
         bridge.selectServerConfig(tag)
     }
 

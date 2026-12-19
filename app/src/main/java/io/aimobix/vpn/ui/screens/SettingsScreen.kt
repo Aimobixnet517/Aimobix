@@ -158,7 +158,6 @@ fun SettingsScreen(
     var copyingLogs by remember { mutableStateOf(false) }
     var exportingLogs by remember { mutableStateOf(false) }
     var copiedLogs by remember { mutableStateOf(false) }
-    var refreshingTail by remember { mutableStateOf(false) }
 
     // Accordion section expansion state — ALL collapsed by default!
     var secTheme by remember { mutableStateOf(false) }
@@ -189,6 +188,17 @@ fun SettingsScreen(
             loadingApps = true
             installedApps = InstalledAppsRepository.loadApps(context)
             loadingApps = false
+        }
+    }
+
+    LaunchedEffect(secLogs) {
+        if (secLogs) {
+            while (true) {
+                lanternLogTail = withContext(Dispatchers.IO) {
+                    AppLog.readLanternTail(maxLines = 80)
+                }
+                delay(1_000L)
+            }
         }
     }
 
@@ -503,7 +513,7 @@ fun SettingsScreen(
                 !adBlockSupported && caps.hasBuiltInAdFilter ->
                     if (settings.language == AppLanguage.FA) "قفل · NetShield" else "Locked · NetShield"
                 !adBlockSupported ->
-                    if (settings.language == AppLanguage.FA) "غیرفعال" else "Unsupported"
+                    if (settings.language == AppLanguage.FA) "پشتیبانی نمی‌شود" else "Unsupported"
                 settings.blockAds -> String.format(Locale.US, "%,d", adStatus.totalDomains)
                 else -> if (settings.language == AppLanguage.FA) "خاموش" else "Off"
             },
@@ -521,11 +531,11 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (settings.language == AppLanguage.FA) {
-                            "🔒 لیست فیلتر تبلیغات Aimobix در متود $activeMethodLabel اجرا نمی‌شود. برای مسدودسازی تبلیغات، گزینه NetShield را در تنظیمات همین متود فعال کنید."
-                        } else {
-                            "🔒 Aimobix's domain AdBlock list is not supported on $activeMethodLabel. Enable NetShield inside $activeMethodLabel settings instead."
-                        },
+                        text = String.format(
+                            Locale.US,
+                            if (caps.hasBuiltInAdFilter) copy.adBlockNetShieldHint else copy.adBlockUnsupportedHint,
+                            activeMethodLabel,
+                        ),
                         fontSize = 10.5.sp,
                         lineHeight = 15.sp,
                         color = AimobixColors.AmberGold,
@@ -873,7 +883,7 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Full Live Log viewer (Collapsed by default; async Copy & Refresh)
+        // 5. Full Live Log viewer (collapsed by default; app logs stream and Lantern tail refreshes every second)
         AccordionSettingsCard(
             title = copy.logSectionTitle,
             summary = "${logEntries.size}",
@@ -928,6 +938,12 @@ fun SettingsScreen(
                     append(lanternLogTail)
                 }
             }
+            val logScrollState = rememberScrollState()
+            LaunchedEffect(combinedLog) {
+                val wasFollowingTail = logScrollState.maxValue - logScrollState.value <= 24
+                delay(60L)
+                if (wasFollowingTail) logScrollState.animateScrollTo(logScrollState.maxValue)
+            }
 
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Text(
@@ -943,7 +959,7 @@ fun SettingsScreen(
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color.Black.copy(alpha = 0.56f))
                         .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(logScrollState)
                         .padding(10.dp),
                 )
             }
@@ -956,19 +972,6 @@ fun SettingsScreen(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                SmallGlassChip(
-                    text = if (refreshingTail) "…" else copy.refreshLabel,
-                    accent = Color(0xFF60A5FA),
-                    onClick = {
-                        if (refreshingTail) return@SmallGlassChip
-                        refreshingTail = true
-                        scope.launch {
-                            val tail = withContext(Dispatchers.IO) { AppLog.readLanternTail(maxLines = 80) }
-                            lanternLogTail = tail
-                            refreshingTail = false
-                        }
-                    },
-                )
                 SmallGlassChip(
                     text = if (exportingLogs) "…" else copy.exportTxtLabel,
                     accent = AimobixColors.ConnectedGreen,

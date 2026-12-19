@@ -109,7 +109,7 @@ class ProtonStealthRelay(
         }
 
         fun isSilentSinceHandshake(nowMs: Long): Boolean =
-            lastInitSentMs > 0L && nowMs - lastInitSentMs >= STALE_MS
+            ProtonRelayRecoveryPolicy.isHandshakeSilent(lastInitSentMs, nowMs)
 
         fun isStalled(nowMs: Long): Boolean =
             waitingSinceMs > 0L && nowMs - waitingSinceMs >= STALL_MS
@@ -208,7 +208,13 @@ class ProtonStealthRelay(
 
     private val appCtx = context.applicationContext
     private val physicalNet: Network? = findPhysicalNetwork(appCtx)
-    private val hasDeviceV6: Boolean = hasUsableIpv6(appCtx, physicalNet)
+
+    /** Refresh the cell/Wi-Fi Network before every dial. Android can invalidate a Network
+     * handle during SIM handover; a cached handle then throws ENONET for every relay lane. */
+    private fun currentPhysicalNetwork(): Network? = findPhysicalNetwork(appCtx) ?: physicalNet
+
+    /** Whether the underlying (non-VPN) network currently has a usable IPv6 route. */
+    val hasDeviceV6: Boolean = hasUsableIpv6(appCtx, physicalNet)
     private val localUdp = DatagramSocket(0, InetAddressHolder.LOOPBACK)
     val localPort: Int = localUdp.localPort
 
@@ -414,7 +420,8 @@ class ProtonStealthRelay(
         return try {
             val t0 = SystemClock.elapsedRealtime()
             val s = DatagramSocket()
-            physicalNet?.bindSocket(s)
+            val network = currentPhysicalNetwork()
+            network?.bindSocket(s)
             s.connect(InetSocketAddress(host, wgPort))
             val ms = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
             onLog("Relay ${lane.id} UDP ready (port=$wgPort)", false)
@@ -436,7 +443,8 @@ class ProtonStealthRelay(
             var bridgeClose: Closeable? = null
             try {
                 val t0 = SystemClock.elapsedRealtime()
-                val sock = physicalNet?.socketFactory?.createSocket() ?: Socket()
+                val network = currentPhysicalNetwork()
+                val sock = network?.socketFactory?.createSocket() ?: Socket()
                 raw = sock
                 dialingSockets.add(sock)
                 if (closed.get()) {
@@ -605,8 +613,9 @@ class ProtonStealthRelay(
      *  1. A racer that sent real WireGuard data and got nothing back within [STALL_MS] is
      *     dropped as stalled (was previously only checked for a declared WINNER — dead
      *     racers could sit in the race forever).
-     *  2. A racer that sent a WG initiation and saw no handshake reply within [STALE_MS]
-     *     is dropped as stalled (covers a hung TLS stream that never errors out).
+     *  2. A racer that sent a WG initiation and saw no handshake reply within
+     *     [ProtonRelayRecoveryPolicy.HANDSHAKE_SILENCE_TIMEOUT_MS] (long enough for WireGuard's
+     *     first retransmission) is dropped as stalled if the TLS/UDP path never answers.
      *  3. A whole wave that is actively sending yet NEVER received any handshake answer
      *     within [UNANSWERED_RESTART_MS] is torn down and re-dialed from scratch — this is
      *     exactly the "narrowing stuck race" 7.5-minute freeze from the field log.
@@ -971,8 +980,6 @@ class ProtonStealthRelay(
         private const val DIAL_FAIL_REDIAL_MS = 12_000L
         private const val EMPTY_GAP_MAX_MS = 8_000L
         private const val WATCHDOG_TICK_MS = 1_000L
-        // Tightened per mlmvpn field measurements so frozen streams recover 2x faster with zero dips.
-        private const val STALE_MS = 4_000L
         private const val STALL_MS = 5_000L
         private const val ROTATE_BYTES = 4_000_000L
         private const val ROTATE_AGE_MS = 105_000L // Rotate proactively before WireGuard's 120s rekey!

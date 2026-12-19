@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -23,6 +24,7 @@ import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.proton.ProtonEngine
+import io.aimobix.vpn.engine.proton.ProtonProtocol
 import io.aimobix.vpn.engine.proton.ProtonStore
 import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.model.ConnectionPhase
@@ -32,9 +34,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Foreground Android VpnService driving Aimobix's pluggable engines and shared [GlobalVpnPolicy]
@@ -57,6 +63,11 @@ class AimobixVpnService : VpnService() {
     private val powerLock = TunnelPowerLock("vpn_wakelock")
     @Volatile private var activeMethodId: String = LanternEngine.ID
     @Volatile private var activeTestJob: kotlinx.coroutines.Job? = null
+    @Volatile private var networkRecoveryJob: Job? = null
+    @Volatile private var lastTunnelRecoveryAtMs: Long = 0L
+    @Volatile private var startRequestGeneration: Long = 0L
+    /** Serializes engine starts with automatic failover/recovery so stale signals cannot stop a new method. */
+    private val recoveryMutex = Mutex()
     private lateinit var preferencesStore: PreferencesStore
 
     override fun onCreate() {
@@ -103,6 +114,7 @@ class AimobixVpnService : VpnService() {
             }
             ACTION_STOP -> {
                 userDisconnected = true
+                startRequestGeneration++
                 activeTestJob?.cancel()
                 activeTestJob = null
                 io.aimobix.vpn.engine.proton.ProtonApiClient.cancelInFlightCalls()
@@ -128,7 +140,8 @@ class AimobixVpnService : VpnService() {
             ACTION_REFRESH_SERVERS -> {
                 val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
                 val fetchRemote = intent.getBooleanExtra(EXTRA_FETCH_REMOTE, false)
-                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER).orEmpty().ifBlank { "all" }
+                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER).orEmpty()
+                    .ifBlank { ProtonProtocol.WIREGUARD.key }
                 serviceScope.launch {
                     runCatching { MethodRegistry.engineFor(methodId).refreshServerConfigs(fetchRemote, protocolFilter) }
                         .onFailure { t ->
@@ -140,7 +153,8 @@ class AimobixVpnService : VpnService() {
             }
             ACTION_TEST_SERVERS -> {
                 val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
-                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER).orEmpty().ifBlank { "all" }
+                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER).orEmpty()
+                    .ifBlank { ProtonProtocol.WIREGUARD.key }
                 activeTestJob?.cancel()
                 activeTestJob = serviceScope.launch {
                     runCatching { MethodRegistry.engineFor(methodId).testServerConfigs(protocolFilter) }
@@ -161,33 +175,51 @@ class AimobixVpnService : VpnService() {
                     }
                 }
             }
+            ACTION_RECOVER_TUNNEL -> {
+                val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
+                val reason = intent.getStringExtra(EXTRA_RECOVERY_REASON).orEmpty().ifBlank { "tunnel stopped passing data" }
+                serviceScope.launch { attemptTunnelRecovery(methodId, reason) }
+            }
             ACTION_DNS_FAILOVER -> {
-                if (userDisconnected) return START_NOT_STICKY
+                if (userDisconnected || activeMethodId != LanternEngine.ID) return START_NOT_STICKY
                 val methodAtTrigger = activeMethodId
+                val generationAtTrigger = startRequestGeneration
                 serviceScope.launch {
-                    DnsFailoverManager.runIfNeeded(
-                        preferencesStore = preferencesStore,
-                        activeMethodId = methodAtTrigger,
-                        disconnectNow = { stopTunnel(stopServiceAfter = false) },
-                        reconnectNow = {
-                            if (!userDisconnected) {
-                                promoteForeground(connectingNotificationText(methodAtTrigger))
-                                startTunnel(methodAtTrigger, currentPolicy())
-                            }
-                        },
-                    )
+                    recoveryMutex.withLock {
+                        if (userDisconnected || activeMethodId != methodAtTrigger ||
+                            startRequestGeneration != generationAtTrigger
+                        ) return@withLock
+                        DnsFailoverManager.runIfNeeded(
+                            preferencesStore = preferencesStore,
+                            activeMethodId = methodAtTrigger,
+                            disconnectNow = { stopTunnel(stopServiceAfter = false) },
+                            reconnectNow = {
+                                if (!userDisconnected && activeMethodId == methodAtTrigger) {
+                                    promoteForeground(connectingNotificationText(methodAtTrigger))
+                                    startTunnel(methodAtTrigger, currentPolicy())
+                                }
+                            },
+                        )
+                    }
                 }
             }
             ACTION_SELECT_SERVER -> {
                 val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
                 val tag = intent.getStringExtra(EXTRA_SERVER_TAG).orEmpty()
+                val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER)
                 serviceScope.launch {
-                    runCatching { MethodRegistry.engineFor(methodId).selectServerConfig(tag) }
-                        .onFailure { t -> AppLog.warn(LogCategory.SERVER, "selectServerConfig failed: ${describeThrowable(t)}") }
+                    // Serialize a live server switch with connect/recovery. Proton's selected
+                    // tag+protocol are also written synchronously by selectServer() before the
+                    // start intent is enqueued, so a rapid tap cannot connect the old protocol.
+                    recoveryMutex.withLock {
+                        runCatching { MethodRegistry.engineFor(methodId).selectServerConfig(tag, protocolFilter) }
+                            .onFailure { t -> AppLog.warn(LogCategory.SERVER, "selectServerConfig failed: ${describeThrowable(t)}") }
+                    }
                 }
             }
             else -> {
                 userDisconnected = false
+                val requestGeneration = ++startRequestGeneration
                 val methodId = intent?.getStringExtra(EXTRA_METHOD_ID) ?: LanternEngine.ID
                 if (!MethodRegistry.engineFor(methodId).capabilities.isVpnTunnel) {
                     if (promoteForeground(connectingNotificationText(methodId))) {
@@ -208,10 +240,27 @@ class AimobixVpnService : VpnService() {
                 }
                 val policy = currentPolicy()
                 serviceScope.launch {
-                    if (previousMethod != methodId) {
-                        runCatching { MethodRegistry.engineFor(previousMethod).stop() }
+                    if (requestGeneration != startRequestGeneration || userDisconnected || activeMethodId != methodId) {
+                        return@launch
                     }
-                    startTunnel(methodId, policy)
+                    if (previousMethod != methodId) {
+                        // Cancel any in-flight start/recovery for the old engine before waiting
+                        // for its recovery lock, so changing methods remains responsive.
+                        stopTunnel(stopServiceAfter = false, methodId = previousMethod, keepForeground = true)
+                    }
+                    recoveryMutex.withLock {
+                        if (requestGeneration != startRequestGeneration || userDisconnected || activeMethodId != methodId) {
+                            return@withLock
+                        }
+                        if (VpnStateBus.state.value.phase == ConnectionPhase.CONNECTED &&
+                            VpnStateBus.state.value.activeMethodId == methodId
+                        ) return@withLock
+
+                        networkRecoveryJob?.cancel()
+                        networkRecoveryJob = null
+                        lastTunnelRecoveryAtMs = 0L
+                        startTunnel(methodId, policy)
+                    }
                 }
             }
         }
@@ -263,9 +312,25 @@ class AimobixVpnService : VpnService() {
                     ConnectTrace.record("CONNECTED${if (location.isNotBlank()) " ($location)" else ""}")
                     powerLock.acquire(this@AimobixVpnService)
                     VpnStateBus.setConnected(methodId, location)
-                    LiveTelemetryTracker.start(
-                        onStallDetected = { requestDnsFailover(this@AimobixVpnService) }
-                    )
+                    if (methodId == LanternEngine.ID) {
+                        // Lantern owns a more detailed physical-network monitor in its native bridge.
+                        UnderlyingNetworkMonitor.stop()
+                    } else {
+                        UnderlyingNetworkMonitor.start(this@AimobixVpnService) { online, reason ->
+                            onUnderlyingNetworkChanged(methodId, online, reason)
+                        }
+                    }
+                    LiveTelemetryTracker.start {
+                        if (methodId == LanternEngine.ID) {
+                            requestDnsFailover(this@AimobixVpnService)
+                        } else {
+                            requestTunnelRecovery(
+                                this@AimobixVpnService,
+                                methodId,
+                                "live tunnel data probe stalled",
+                            )
+                        }
+                    }
                     promoteForeground(connectedNotificationText(methodId))
                     refreshQuickTile()
                 }
@@ -296,7 +361,84 @@ class AimobixVpnService : VpnService() {
         }
     }
 
-    private suspend fun stopTunnel(stopServiceAfter: Boolean) {
+    private fun onUnderlyingNetworkChanged(methodId: String, online: Boolean, reason: String) {
+        networkRecoveryJob?.cancel()
+        networkRecoveryJob = null
+        if (!online) {
+            AppLog.warn(LogCategory.NET, "Physical network unavailable; holding $methodId tunnel for link recovery")
+            return
+        }
+        VpnStateBus.requestIpRefresh()
+        networkRecoveryJob = serviceScope.launch {
+            // Give OpenVPN/WireGuard their native handover window before deciding the tunnel is stale.
+            delay(NETWORK_HANDOVER_SETTLE_MS)
+            networkRecoveryJob = null
+            attemptTunnelRecovery(methodId, reason)
+        }
+    }
+
+    private suspend fun attemptTunnelRecovery(methodId: String, reason: String) {
+        val generationAtTrigger = startRequestGeneration
+        recoveryMutex.withLock {
+            if (generationAtTrigger != startRequestGeneration || userDisconnected || activeMethodId != methodId) return@withLock
+            if (!MethodRegistry.engineFor(methodId).capabilities.isVpnTunnel) return@withLock
+            val phase = VpnStateBus.state.value.phase
+            if (phase != ConnectionPhase.CONNECTED && phase != ConnectionPhase.ERROR) return@withLock
+            if (!UnderlyingNetworkMonitor.hasPhysicalNetwork()) {
+                AppLog.info(LogCategory.NET, "Recovery deferred ($reason): no validated physical uplink")
+                return@withLock
+            }
+            if (phase == ConnectionPhase.CONNECTED && LiveTelemetryTracker.probeTunnelDataPath()) {
+                AppLog.info(LogCategory.NET, "Tunnel data probe recovered after $reason; keeping the existing session")
+                return@withLock
+            }
+            // The canary suspends while the user may disconnect or select another engine.
+            if (generationAtTrigger != startRequestGeneration || userDisconnected || activeMethodId != methodId) return@withLock
+            val phaseAfterProbe = VpnStateBus.state.value.phase
+            if (phaseAfterProbe != ConnectionPhase.CONNECTED && phaseAfterProbe != ConnectionPhase.ERROR) return@withLock
+
+            val now = SystemClock.elapsedRealtime()
+            if (lastTunnelRecoveryAtMs > 0L && now - lastTunnelRecoveryAtMs < TUNNEL_RECOVERY_COOLDOWN_MS) {
+                AppLog.info(LogCategory.NET, "Suppressing duplicate tunnel recovery ($reason)")
+                return@withLock
+            }
+            lastTunnelRecoveryAtMs = now
+            AppLog.warn(LogCategory.VPN, "Tunnel data path failed after $reason; reconnecting the same engine ($methodId)")
+            ConnectTrace.record("Tunnel recovery: $methodId ($reason)")
+            VpnStateBus.updateDetail("Reconnecting after network change…")
+
+            // Keep the physical callback alive across this controlled restart. It is stopped
+            // automatically on an intentional disconnect or when the service is destroyed.
+            stopTunnel(
+                stopServiceAfter = false,
+                keepUnderlyingMonitor = true,
+                methodId = methodId,
+                keepForeground = true,
+            )
+            if (generationAtTrigger != startRequestGeneration || userDisconnected || activeMethodId != methodId) return@withLock
+            if (!UnderlyingNetworkMonitor.hasPhysicalNetwork()) {
+                lastTunnelRecoveryAtMs = 0L
+                VpnStateBus.setError("Physical network unavailable; waiting for link recovery")
+                promoteForeground(connectingNotificationText(methodId))
+                AppLog.info(LogCategory.NET, "Uplink disappeared during recovery; waiting for the next network callback")
+                return@withLock
+            }
+            promoteForeground(connectingNotificationText(methodId))
+            startTunnel(methodId, currentPolicy())
+        }
+    }
+
+    private suspend fun stopTunnel(
+        stopServiceAfter: Boolean,
+        keepUnderlyingMonitor: Boolean = false,
+        methodId: String = activeMethodId,
+        keepForeground: Boolean = false,
+    ) {
+        if (!keepUnderlyingMonitor) {
+            networkRecoveryJob?.cancel()
+            networkRecoveryJob = null
+            UnderlyingNetworkMonitor.stop()
+        }
         startGate.runStop(
             onMarkStopping = {
                 ConnectTrace.record("Stopping tunnel…")
@@ -304,7 +446,7 @@ class AimobixVpnService : VpnService() {
             },
         ) {
             try {
-                MethodRegistry.engineFor(activeMethodId).stop()
+                MethodRegistry.engineFor(methodId).stop()
             } catch (t: Throwable) {
                 Log.w(TAG, "Error stopping engine", t)
                 ConnectTrace.record("Stop warning: ${describeThrowable(t)}")
@@ -313,7 +455,7 @@ class AimobixVpnService : VpnService() {
             powerLock.release()
             ConnectTrace.record("Disconnected")
             VpnStateBus.setDisconnected()
-            stopForegroundCompat()
+            if (!keepForeground) stopForegroundCompat()
             refreshQuickTile()
             if (stopServiceAfter) {
                 stopSelf()
@@ -330,7 +472,12 @@ class AimobixVpnService : VpnService() {
             super.onRevoke()
             return
         }
+        userDisconnected = true
+        startRequestGeneration++
         ConnectTrace.record("Service.onRevoke() (another VPN took over)")
+        networkRecoveryJob?.cancel()
+        networkRecoveryJob = null
+        UnderlyingNetworkMonitor.stop()
         LiveTelemetryTracker.stop()
         teardownScope.launch {
             startGate.runStop(onMarkStopping = { VpnStateBus.setDisconnecting() }) {
@@ -343,7 +490,12 @@ class AimobixVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        userDisconnected = true
+        startRequestGeneration++
         ConnectTrace.record("Service.onDestroy()")
+        networkRecoveryJob?.cancel()
+        networkRecoveryJob = null
+        UnderlyingNetworkMonitor.stop()
         LiveTelemetryTracker.stop()
         powerLock.release()
         val currentMethod = activeMethodId
@@ -460,6 +612,7 @@ class AimobixVpnService : VpnService() {
         const val ACTION_TEST_SERVERS = "io.aimobix.vpn.action.TEST_SERVERS"
         const val ACTION_TEST_SINGLE_SERVER = "io.aimobix.vpn.action.TEST_SINGLE_SERVER"
         const val ACTION_DNS_FAILOVER = "io.aimobix.vpn.action.DNS_FAILOVER"
+        const val ACTION_RECOVER_TUNNEL = "io.aimobix.vpn.action.RECOVER_TUNNEL"
         const val ACTION_SELECT_SERVER = "io.aimobix.vpn.action.SELECT_SERVER"
         @Volatile
         private var userDisconnected: Boolean = false
@@ -469,8 +622,11 @@ class AimobixVpnService : VpnService() {
         const val EXTRA_FETCH_REMOTE = "extra_fetch_remote"
         const val EXTRA_SERVER_TAG = "extra_server_tag"
         const val EXTRA_PROTOCOL_FILTER = "extra_protocol_filter"
+        const val EXTRA_RECOVERY_REASON = "extra_recovery_reason"
         const val CHANNEL_ID = "aimobix_vpn_status"
         private const val NOTIFICATION_ID = 1001
+        private const val NETWORK_HANDOVER_SETTLE_MS = 6_000L
+        private const val TUNNEL_RECOVERY_COOLDOWN_MS = 45_000L
 
         private val startGate = EngineStartGate()
         private val teardownScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -532,7 +688,7 @@ class AimobixVpnService : VpnService() {
             context: Context,
             methodId: String,
             fetchRemote: Boolean = false,
-            protocolFilter: String = "all",
+            protocolFilter: String = ProtonProtocol.WIREGUARD.key,
         ) {
             runCatching {
                 context.startService(
@@ -546,7 +702,11 @@ class AimobixVpnService : VpnService() {
             }
         }
 
-        fun testServers(context: Context, methodId: String, protocolFilter: String = "all") {
+        fun testServers(
+            context: Context,
+            methodId: String,
+            protocolFilter: String = ProtonProtocol.WIREGUARD.key,
+        ) {
             runCatching {
                 context.startService(
                     Intent(context, AimobixVpnService::class.java).apply {
@@ -580,13 +740,42 @@ class AimobixVpnService : VpnService() {
             }
         }
 
-        fun selectServer(context: Context, methodId: String, tag: String) {
+        fun requestTunnelRecovery(context: Context, methodId: String, reason: String) {
+            runCatching {
+                context.startService(
+                    Intent(context, AimobixVpnService::class.java).apply {
+                        action = ACTION_RECOVER_TUNNEL
+                        putExtra(EXTRA_METHOD_ID, methodId)
+                        putExtra(EXTRA_RECOVERY_REASON, reason)
+                    }
+                )
+            }
+        }
+
+        fun selectServer(
+            context: Context,
+            methodId: String,
+            tag: String,
+            protocolFilter: String? = null,
+        ) {
+            if (methodId == ProtonEngine.ID) {
+                runCatching {
+                    ProtonStore.init(context.applicationContext)
+                    ProtonStore.selectConfig(tag, protocolFilter)
+                }.onFailure { error ->
+                    val reason = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+                    AppLog.warn(LogCategory.PROTON, "Could not persist Proton server selection before dispatch: $reason")
+                }
+            }
             runCatching {
                 context.startService(
                     Intent(context, AimobixVpnService::class.java).apply {
                         action = ACTION_SELECT_SERVER
                         putExtra(EXTRA_METHOD_ID, methodId)
                         putExtra(EXTRA_SERVER_TAG, tag)
+                        if (!protocolFilter.isNullOrBlank()) {
+                            putExtra(EXTRA_PROTOCOL_FILTER, protocolFilter)
+                        }
                     }
                 )
             }
