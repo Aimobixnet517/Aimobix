@@ -151,7 +151,9 @@ object TunnelBearApiClient {
             response.body?.bytes() ?: throw IOException("Empty config bundle")
         }
         val entries = readZip(bytes)
-        val profiles = TunnelBearProfileParser.parseZipEntries(entries)
+        val profiles = TunnelBearProfileParser.completeLocationList(
+            TunnelBearProfileParser.parseZipEntries(entries),
+        )
         if (profiles.isEmpty()) throw IOException("No .ovpn profiles found in bundle")
         profiles
     }

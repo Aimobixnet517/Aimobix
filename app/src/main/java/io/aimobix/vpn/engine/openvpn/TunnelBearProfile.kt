@@ -287,23 +287,30 @@ object TunnelBearProfileParser {
                 content = content,
             )
         }
-        // Complete the location list: TunnelBear's endpoint naming is uniform
-        // (`<iso>.lazerpenguin.com`), so any country the bundle did not carry is the same
-        // template with its own remote. Keeps the in-app list at the full 47 locations.
-        val template = profiles.firstOrNull()
-        if (template != null) {
-            for ((country, host) in FULL_COUNTRY_HOSTS) {
-                val tag = country.lowercase(java.util.Locale.ROOT)
-                if (tag in seenTags) continue
-                seenTags += tag
-                profiles += TunnelBearProfile(
-                    tag = tag,
-                    country = country,
-                    content = withRemoteHost(template.content, host),
-                )
-            }
-        }
         return profiles.sortedBy { it.country.lowercase() }
+    }
+
+    /**
+     * Fills a parsed bundle out to TunnelBear's full public location set. The endpoint
+     * naming is uniform (`<iso>.lazerpenguin.com`), so any country the bundle did not carry
+     * is the same template with its own remote. Called only on the official refresh path —
+     * parseZipEntries itself stays a pure parser (its unit tests assert exact contents).
+     */
+    fun completeLocationList(profiles: List<TunnelBearProfile>): List<TunnelBearProfile> {
+        if (profiles.isEmpty()) return profiles
+        val seenTags = profiles.mapTo(mutableSetOf()) { it.tag }
+        val template = profiles.first()
+        val out = profiles.toMutableList()
+        for ((country, host) in FULL_COUNTRY_HOSTS) {
+            val tag = country.lowercase(java.util.Locale.ROOT)
+            if (!seenTags.add(tag)) continue
+            out += TunnelBearProfile(
+                tag = tag,
+                country = country,
+                content = withRemoteHost(template.content, host),
+            )
+        }
+        return out.sortedBy { it.country.lowercase() }
     }
 
     /** Rewrites every `remote` line of a template profile to a single new endpoint. */
