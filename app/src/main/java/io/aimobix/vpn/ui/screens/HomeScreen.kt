@@ -1,0 +1,536 @@
+package io.aimobix.vpn.ui.screens
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.aimobix.vpn.engine.proton.ProtonUiState
+import io.aimobix.vpn.model.AppLanguage
+import io.aimobix.vpn.model.ConnectionPhase
+import io.aimobix.vpn.model.IpInfo
+import io.aimobix.vpn.model.VpnMethodDescriptor
+import io.aimobix.vpn.model.VpnRuntimeState
+import io.aimobix.vpn.service.TelemetrySnapshot
+import io.aimobix.vpn.service.VpnStateBus
+import io.aimobix.vpn.ui.components.ConfigsGlassBadge
+import io.aimobix.vpn.ui.components.ConnectButton
+import io.aimobix.vpn.ui.components.GitHubGlassIcon
+import io.aimobix.vpn.ui.components.LiveTelemetryChart
+import io.aimobix.vpn.ui.components.TelegramGlassIcon
+import io.aimobix.vpn.ui.components.TunnelBearLoginPanel
+import io.aimobix.vpn.ui.components.YouTubeGlassIcon
+import io.aimobix.vpn.ui.components.glassSurface
+import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
+import io.aimobix.vpn.ui.strings.AimobixCopy
+import io.aimobix.vpn.ui.theme.AimobixColors
+
+private data class IpAddressLine(
+    val countryCode: String,
+    val countryName: String,
+    val address: String,
+    val family: String,
+)
+
+/**
+ * Clean Liquid-Glass Aimobix Home screen:
+ *  - Floating Aimobix wordmark + 3D glossy social icons (GitHub, Telegram, YouTube).
+ *  - Zero top log/status bar during or after connect (all logs live in Settings -> Log).
+ *  - Sculpted 3D optical glass connect medallion + bare public IP readout.
+ *  - Directly beneath IP: Configs & Method Settings pills, plus in-app Sign In / Up button
+ *    when Proton VPN (or any future WebView-auth method) is selected.
+ */
+@Composable
+fun HomeScreen(
+    vpnState: VpnRuntimeState,
+    ipInfo: IpInfo,
+    ipMethodName: String,
+    activeMethod: VpnMethodDescriptor,
+    configCount: Int,
+    isTestingConfigs: Boolean,
+    protonState: ProtonUiState,
+    telemetry: TelemetrySnapshot,
+    copy: AimobixCopy,
+    language: AppLanguage,
+    onConnectToggle: () -> Unit,
+    onRefreshIp: () -> Unit,
+    onOpenConfigs: () -> Unit,
+    onOpenMethodSettings: () -> Unit,
+    onOpenProtonAuth: () -> Unit,
+    onOpenProtonAccount: () -> Unit,
+    onOpenMethods: () -> Unit,
+    onTunnelBearAccountChanged: () -> Unit,
+    onGitHubClick: () -> Unit,
+    onTelegramClick: () -> Unit,
+    onYouTubeClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptic = LocalHapticFeedback.current
+    val isConnected = vpnState.phase == ConnectionPhase.CONNECTED
+    val hasError = vpnState.phase == ConnectionPhase.ERROR && !vpnState.errorMessage.isNullOrBlank()
+
+    val pulse = rememberInfiniteTransition(label = "homePulse")
+    val pulseAlpha by pulse.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(680, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "homePulseAlpha",
+    )
+
+    val ipColor by animateColorAsState(
+        targetValue = when {
+            ipInfo.isRefreshing -> AimobixColors.AmberGold
+            isConnected -> AimobixColors.ConnectedGreen
+            else -> AimobixColors.TextPrimary
+        },
+        animationSpec = tween(280),
+        label = "bareIpColor",
+    )
+
+    // Dual-stack rows show only addresses actually measured through the current route.
+    // Each family keeps its own geolocation; a single-stack fallback never fabricates IPv6.
+    val ipRows = remember(ipInfo) {
+        buildList {
+            if (ipInfo.ipV4.isNotBlank()) {
+                add(IpAddressLine(ipInfo.v4CountryCode, ipInfo.v4CountryName, ipInfo.ipV4, "IPv4"))
+            }
+            if (ipInfo.ipV6.isNotBlank()) {
+                add(IpAddressLine(ipInfo.v6CountryCode, ipInfo.v6CountryName, ipInfo.ipV6, "IPv6"))
+            }
+            if (isEmpty() && ipInfo.ip.isNotBlank()) {
+                add(
+                    IpAddressLine(
+                        countryCode = ipInfo.countryCode,
+                        countryName = ipInfo.countryName,
+                        address = ipInfo.ip,
+                        family = if (ipInfo.ip.contains(':')) "IPv6" else "IPv4",
+                    ),
+                )
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Clean floating top row — NO bar background, NO log card, NO border:
+            // VPN name + 3 glossy 3D glass social icons (GitHub, Telegram, YouTube)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = copy.appName,
+                    style = TextStyle(
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.6.sp,
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.White,
+                                AimobixColors.WordmarkHighlight,
+                                AimobixColors.AmberMid,
+                            )
+                        ),
+                    ),
+                )
+
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GitHubGlassIcon(size = 40.dp, onClick = onGitHubClick)
+                        TelegramGlassIcon(size = 40.dp, onClick = onTelegramClick)
+                        YouTubeGlassIcon(size = 40.dp, onClick = onYouTubeClick)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(0.28f))
+
+            ConnectButton(
+                phase = vpnState.phase,
+                onClick = onConnectToggle,
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (vpnState.phase == ConnectionPhase.CONNECTING && vpnState.statusDetail.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    CircularProgressIndicator(
+                        color = AimobixColors.AmberGold,
+                        strokeWidth = 1.8.dp,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    AnimatedContent(
+                        targetState = vpnState.statusDetail,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                        label = "connectProgressDetail",
+                    ) { detail ->
+                        Text(
+                            text = detail,
+                            fontSize = 10.5.sp,
+                            color = AimobixColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+
+            // Dual-stack public IP readout: 🇩🇪 195.242.214.115  IPv4 • Proton
+            //                               🇮🇷 2a02:4540:…       IPv6 • Proton
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRefreshIp()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                if (ipInfo.isRefreshing && ipRows.isEmpty()) {
+                    Text(
+                        text = "…",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        color = ipColor,
+                        textAlign = TextAlign.Center,
+                    )
+                } else if (ipRows.isEmpty()) {
+                    Text(
+                        text = "—",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        color = ipColor,
+                        textAlign = TextAlign.Center,
+                    )
+                } else {
+                    ipRows.forEach { row ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = io.aimobix.vpn.engine.core.SpeedConfigProfile.countryFlagEmoji(row.countryCode),
+                                    fontSize = 14.sp,
+                                )
+                                Text(
+                                    text = row.address,
+                                    fontSize = if (row.family == "IPv6") 11.5.sp else 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace,
+                                    letterSpacing = if (row.family == "IPv6") 0.sp else 0.4.sp,
+                                    color = ipColor,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            val country = row.countryName.ifBlank { row.countryCode }.ifBlank { "Country unavailable" }
+                            Text(
+                                text = "$country • ${row.family} • $ipMethodName",
+                                fontSize = 9.2.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.TextSecondary.copy(alpha = 0.92f),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Proton VPN (or any WebView-auth method) in-app Sign In / Up button
+            if (activeMethod.supportsAuthWebView) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .glassSurface(
+                            shape = RoundedCornerShape(percent = 50),
+                            topAlpha = 0.22f,
+                            bottomAlpha = 0.08f,
+                            borderTopAlpha = 0.50f,
+                            borderBottomAlpha = 0.16f,
+                            accentTint = if (protonState.isLoggedIn) AimobixColors.ConnectedGreen else Color(0xFF8B5CF6),
+                            borderWidth = 1.05.dp,
+                            tintColor = if (protonState.isLoggedIn) Color(0xFF0A241A) else Color(0xFF1C1333),
+                            tintAlpha = 0.68f,
+                        )
+                        .clickable(enabled = !protonState.isSyncing) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (protonState.isLoggedIn) {
+                                onOpenProtonAccount()
+                            } else {
+                                onOpenProtonAuth()
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .graphicsLayer { alpha = if (protonState.isSyncing) pulseAlpha else 1f }
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    protonState.isSyncing -> AimobixColors.AmberGold
+                                    protonState.isLoggedIn -> AimobixColors.ConnectedGreen
+                                    else -> Color(0xFFA78BFA)
+                                }
+                            ),
+                    )
+                    Text(
+                        text = when {
+                            protonState.isSyncing -> copy.protonAuthSyncing
+                            protonState.isLoggedIn -> copy.protonConnectedAccount
+                            else -> copy.protonAuthButton
+                        },
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AimobixColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // TunnelBear (OpenVPN) account & config panel — this method's home tab.
+            if (activeMethod.id == TunnelBearEngine.ID) {
+                Spacer(modifier = Modifier.height(12.dp))
+                TunnelBearLoginPanel(
+                    copy = copy,
+                    language = language,
+                    onOpenMethods = onOpenMethods,
+                    onActiveAccountChanged = onTunnelBearAccountChanged,
+                )
+            }
+
+            // Method tabs placed directly beneath the IP / auth button: Configs + Method Settings
+            if (activeMethod.supportsConfigs || activeMethod.supportsMethodSettings) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (activeMethod.supportsConfigs) {
+                        Row(
+                            modifier = Modifier
+                                .glassSurface(
+                                    shape = RoundedCornerShape(percent = 50),
+                                    topAlpha = 0.20f,
+                                    bottomAlpha = 0.06f,
+                                    borderTopAlpha = if (isTestingConfigs) 0.56f else 0.36f,
+                                    borderBottomAlpha = 0.12f,
+                                    accentTint = if (isConnected || configCount > 0) AimobixColors.ConnectedGreen else Color(0xFF60A5FA),
+                                    borderWidth = 1.dp,
+                                    tintColor = Color(0xFF121626),
+                                    tintAlpha = 0.54f,
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenConfigs()
+                                }
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            ConfigsGlassBadge(size = 22.dp, isActive = isTestingConfigs || isConnected)
+                            Text(
+                                text = copy.configsTab,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.TextPrimary,
+                            )
+                            if (isTestingConfigs) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.5.dp)
+                                        .graphicsLayer { alpha = pulseAlpha }
+                                        .clip(CircleShape)
+                                        .background(AimobixColors.AmberGold),
+                                )
+                            } else if (configCount > 0) {
+                                Text(
+                                    text = "$configCount",
+                                    fontSize = 10.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isConnected) AimobixColors.ConnectedGreen else Color(0xFF93C5FD),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(percent = 50))
+                                        .background(Color.White.copy(alpha = 0.10f))
+                                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    if (activeMethod.supportsMethodSettings) {
+                        Row(
+                            modifier = Modifier
+                                .glassSurface(
+                                    shape = RoundedCornerShape(percent = 50),
+                                    topAlpha = 0.20f,
+                                    bottomAlpha = 0.06f,
+                                    borderTopAlpha = 0.36f,
+                                    borderBottomAlpha = 0.12f,
+                                    accentTint = AimobixColors.AmberMid,
+                                    borderWidth = 1.dp,
+                                    tintColor = Color(0xFF151626),
+                                    tintAlpha = 0.54f,
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenMethodSettings()
+                                }
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "⚙",
+                                fontSize = 13.sp,
+                                color = AimobixColors.AmberGold,
+                            )
+                            Text(
+                                text = copy.methodSettingsTab,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.TextPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Minimal dismissible error caption ONLY on hard error (no top log bar!)
+            if (hasError) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF2B0A0C).copy(alpha = 0.80f))
+                        .border(0.7.dp, AimobixColors.ErrorRed.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = vpnState.errorMessage.orEmpty(),
+                        fontSize = 11.sp,
+                        color = Color(0xFFFFB4B7),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    Text(
+                        text = "×",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AimobixColors.TextSecondary,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .clickable { VpnStateBus.setDisconnected() }
+                            .padding(horizontal = 7.dp, vertical = 1.dp),
+                    )
+                }
+            }
+
+            // Real-time traffic & ping chart (live TrafficStats + real RTT — zero fake values!)
+            Spacer(modifier = Modifier.height(14.dp))
+            LiveTelemetryChart(
+                snapshot = telemetry,
+                isConnected = isConnected,
+                copy = copy,
+            )
+
+            Spacer(modifier = Modifier.weight(0.55f))
+            Spacer(modifier = Modifier.height(92.dp))
+        }
+    }
+}

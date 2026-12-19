@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "appName": "Aimobix",
+  "appVersion": "1.0.0",
+  "appVersionCode": 1,
+  "channel": "draft",
+  "engine": {
+    "id": "lantern",
+    "displayName": "Lantern",
+    "upstreamRepo": "getlantern/lantern",
+    "upstreamCommit": "d7e4fcf5ef3da026210fe6543d4ba491dcae5098",
+    "upstreamCommitDate": "2026-12-17T13:58:30Z",
+    "upstreamReleaseTag": "v11.0.1-beta.4",
+    "upstreamReleaseDate": "2026-12-04T14:53:08Z",
+    "goVersion": "1.26.12",
+    "gomobileJavaPkg": "lantern.io",
+    "buildTags": "with_gvisor,with_quic,with_wireguard,with_utls,with_grpc",
+    "abis": [
+      "arm64-v8a",
+      "armeabi-v7a"
+    ],
+    "pageSizeBytes": 16384,
+    "smartRoutingSupported": true,
+    "updatePolicy": "ci-rebuilt-release-only"
+  },
+  "referenceRepos": [
+    "https://github.com/getlantern/lantern",
+    "https://github.com/mlmvpn/mlmvpn_android"
+  ],
+  "latestReleaseUrl": "https://github.com/Aimobixnet517/Aimobix/releases",
+  "updatedAt": "2026-12-15T18:56:16Z",
+  "checksumSha256": "3ff1bbdca5ec53fe9bd06e87b24b557898c9e7b48a88848cdbc958ab47d341e0"
+}
