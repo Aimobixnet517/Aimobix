@@ -208,6 +208,11 @@ class ProtonStealthRelay(
 
     private val appCtx = context.applicationContext
     private val physicalNet: Network? = findPhysicalNetwork(appCtx)
+
+    /** Refresh the cell/Wi-Fi Network before every dial. Android can invalidate a Network
+     * handle during SIM handover; a cached handle then throws ENONET for every relay lane. */
+    private fun currentPhysicalNetwork(): Network? = findPhysicalNetwork(appCtx) ?: physicalNet
+
     /** Whether the underlying (non-VPN) network currently has a usable IPv6 route. */
     val hasDeviceV6: Boolean = hasUsableIpv6(appCtx, physicalNet)
     private val localUdp = DatagramSocket(0, InetAddressHolder.LOOPBACK)
@@ -415,7 +420,8 @@ class ProtonStealthRelay(
         return try {
             val t0 = SystemClock.elapsedRealtime()
             val s = DatagramSocket()
-            physicalNet?.bindSocket(s)
+            val network = currentPhysicalNetwork()
+            network?.bindSocket(s)
             s.connect(InetSocketAddress(host, wgPort))
             val ms = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
             onLog("Relay ${lane.id} UDP ready (port=$wgPort)", false)
@@ -437,7 +443,8 @@ class ProtonStealthRelay(
             var bridgeClose: Closeable? = null
             try {
                 val t0 = SystemClock.elapsedRealtime()
-                val sock = physicalNet?.socketFactory?.createSocket() ?: Socket()
+                val network = currentPhysicalNetwork()
+                val sock = network?.socketFactory?.createSocket() ?: Socket()
                 raw = sock
                 dialingSockets.add(sock)
                 if (closed.get()) {
