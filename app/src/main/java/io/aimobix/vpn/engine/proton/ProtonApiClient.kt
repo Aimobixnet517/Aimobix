@@ -33,6 +33,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
@@ -264,7 +265,10 @@ object ProtonApiClient {
         val requestClient = physicalNetwork?.let { network ->
             client.newBuilder()
                 .socketFactory(network.socketFactory)
-                .dns(Dns { hostname -> network.getAllByName(hostname).toList() })
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        network.getAllByName(hostname).toList()
+                })
                 .connectionPool(ConnectionPool())
                 .callTimeout(8, TimeUnit.SECONDS)
                 .build()
