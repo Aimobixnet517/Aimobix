@@ -135,24 +135,45 @@ jobs:
         if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          git clone https://github.com/armanlife/arman-vpn-client /tmp/arman-vpn
-          git -C /tmp/arman-vpn checkout --detach "${ARMAN_VPN_SHA}"
-          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
-          if [[ -z "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_HOME}/ndk/28.2.13676358" ]]; then
-            export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/28.2.13676358"
-          fi
-          GOMOBILE_VERSION="v0.0.0-20260908204917-8b95e45f8d3e"
-          go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
-          cd /tmp/arman-vpn/core
-          # -javapkg isolates every generated class under io.aimobix.mozilla (same
-          # mechanism liblantern.aar uses with lantern.io) so the two gomobile
-          # outputs never collide at dex time.
-          "$(go env GOPATH)/bin/gomobile" bind -target=android -androidapi 24 -javapkg=io.aimobix.mozilla -o core.aar ./mobile
-          # gomobile always names the native lib libgojni.so, and liblantern.aar
-          # already ships one: rename this copy to libmozgo.so and rewrite the
-          # System.loadLibrary("gojni") constant inside classes.jar to "mozgo"
-          # (same-length byte swap keeps the class files structurally valid).
-          python3 - <<'PY'
+          exec 3>&1
+          PHASE=start
+          on_err() {
+            {
+              echo "::error::core.aar build failed during phase: ${PHASE}"
+              if [ -f /tmp/corebuild.log ]; then
+                tail -n 80 /tmp/corebuild.log | sed 's/^/::error::/'
+              fi
+            } >&3
+          }
+          trap on_err ERR
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          {
+            PHASE=clone
+            echo "phase=$PHASE"
+            git clone https://github.com/armanlife/arman-vpn-client /tmp/arman-vpn
+            git -C /tmp/arman-vpn checkout --detach "${ARMAN_VPN_SHA}"
+            export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+            if [[ -z "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_HOME}/ndk/28.2.13676358" ]]; then
+              export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/28.2.13676358"
+            fi
+            PHASE=go-install
+            echo "phase=$PHASE"
+            GOMOBILE_VERSION="v0.0.0-20260908204917-8b95e45f8d3e"
+            go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
+            PHASE=gomobile-bind
+            echo "phase=$PHASE"
+            cd /tmp/arman-vpn/core
+            # -javapkg isolates every generated class under io.aimobix.mozilla (same
+            # mechanism liblantern.aar uses with lantern.io) so the two gomobile
+            # outputs never collide at dex time.
+            "$(go env GOPATH)/bin/gomobile" bind -target=android -androidapi 24 -trimpath -javapkg=io.aimobix.mozilla -o core.aar ./mobile
+            PHASE=shade
+            echo "phase=$PHASE"
+            # gomobile always names the native lib libgojni.so, and liblantern.aar
+            # already ships one: rename this copy to libmozgo.so and rewrite the
+            # System.loadLibrary("gojni") constant inside classes.jar to "mozgo"
+            # (same-length byte swap keeps the class files structurally valid).
+            python3 - <<'PY'
           import os, zipfile
           aar = "core.aar"
           tmp = "core_shaded"
@@ -184,8 +205,12 @@ jobs:
                       z.write(fp, os.path.relpath(fp, tmp))
           print(f"shaded core.aar: {renamed} libs renamed, {patched} classes patched")
           PY
-          cp core.aar "${GITHUB_WORKSPACE}/app/libs/core.aar"
-          ls -lh "${GITHUB_WORKSPACE}/app/libs/core.aar"
+            PHASE=copy
+            echo "phase=$PHASE"
+            cp core.aar "${GITHUB_WORKSPACE}/app/libs/core.aar"
+            ls -lh "${GITHUB_WORKSPACE}/app/libs/core.aar"
+          } > /tmp/corebuild.log 2>&1
+          echo "core.aar build phases all completed" >&3
 
       - name: Save Mozilla core AAR cache
         if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
