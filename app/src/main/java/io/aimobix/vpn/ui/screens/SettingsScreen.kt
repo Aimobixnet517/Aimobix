@@ -166,7 +166,6 @@ fun SettingsScreen(
     var secAdBlock by remember { mutableStateOf(false) }
     var secDns by remember { mutableStateOf(false) }
     var secLogs by remember { mutableStateOf(false) }
-    var secCrash by remember { mutableStateOf(false) }
 
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var loadingApps by remember { mutableStateOf(false) }
@@ -937,6 +936,10 @@ fun SettingsScreen(
                     if (isNotEmpty()) append("\n\n=== ${copy.logLanternLogsLabel} ===\n")
                     append(lanternLogTail)
                 }
+                if (lastCrash.isNotBlank()) {
+                    if (isNotEmpty()) append("\n\n=== ${copy.crashLogTitle} ===\n")
+                    append(lastCrash.take(700))
+                }
             }
             val logScrollState = rememberScrollState()
             LaunchedEffect(combinedLog) {
@@ -1023,11 +1026,19 @@ fun SettingsScreen(
                         copyingLogs = true
                         scope.launch {
                             val full = withContext(Dispatchers.IO) {
-                                AppLog.formatAll(
-                                    filter = selectedLogCategory,
-                                    errorsOnly = errorsOnly,
-                                    includeLanternLogs = true,
-                                )
+                                buildString {
+                                    append(
+                                        AppLog.formatAll(
+                                            filter = selectedLogCategory,
+                                            errorsOnly = errorsOnly,
+                                            includeLanternLogs = true,
+                                        ),
+                                    )
+                                    if (lastCrash.isNotBlank()) {
+                                        append("\n\n=== ${copy.crashLogTitle} ===\n")
+                                        append(lastCrash)
+                                    }
+                                }
                             }
                             clipboard.setText(AnnotatedString(full))
                             copyingLogs = false
@@ -1044,39 +1055,6 @@ fun SettingsScreen(
                         copiedLogs = false
                     },
                 )
-            }
-        }
-
-        if (lastCrash.isNotBlank()) {
-            AccordionSettingsCard(
-                title = copy.crashLogTitle,
-                summary = "!",
-                expanded = secCrash,
-                onToggle = { secCrash = !secCrash },
-            ) {
-                Text(
-                    text = lastCrash.take(700),
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = AimobixColors.ErrorRed.copy(alpha = 0.92f),
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallGlassChip(
-                        text = copy.copyLabel,
-                        accent = AimobixColors.AmberGold,
-                        onClick = { clipboard.setText(AnnotatedString(lastCrash)) },
-                    )
-                    SmallGlassChip(
-                        text = copy.clearLabel,
-                        accent = AimobixColors.TextSecondary,
-                        onClick = {
-                            AimobixApp.clearLastCrash(context)
-                            lastCrash = ""
-                        },
-                    )
-                }
             }
         }
 

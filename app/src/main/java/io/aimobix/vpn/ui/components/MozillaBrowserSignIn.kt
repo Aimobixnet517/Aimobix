@@ -8,6 +8,7 @@ import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -277,6 +278,14 @@ fun MozillaBrowserSignIn(
     }
 
     // Closed: the proxy stops and an unfinished sign-in ends with it.
+    // Mid-flow exit: the system back gesture leaves the web page cleanly
+    // (cancels the sign-in, closes the proxy, drops the WebView). No buttons
+    // sit under the page in the normal state — only the top bar's ✕.
+    BackHandler(enabled = visible) {
+        cleanup(true)
+        onDismiss()
+    }
+
     DisposableEffect(Unit) {
         onDispose { cleanup(cancelSignIn = !finished) }
     }

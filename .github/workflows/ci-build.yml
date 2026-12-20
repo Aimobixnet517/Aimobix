@@ -169,12 +169,244 @@ jobs:
           set -euo pipefail
           cd /tmp/arman-vpn/core
           python3 - <<'PY'
-          import os, sys, zipfile, traceback
+          import os, sys, zipfile, struct, traceback
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           def summary(msg):
               if summary_path:
                   with open(summary_path, "a") as f:
                       f.write(msg + "\n")
+          def elf_gnu_hash(name):
+              h = 5381
+              for c in name:
+                  h = ((h * 33) + c) & 0xFFFFFFFF
+              return h
+
+          def elf_sysv_hash(name):
+              h = 0
+              for c in name:
+                  h = (h << 4) + c
+                  g = h & 0xF0000000
+                  if g:
+                      h ^= g >> 24
+                  h &= ~g
+                  h &= 0xFFFFFFFF
+              return h
+
+          def elf_parse(data):
+              # little-endian NDK .so (ELF32/ELF64): locate PT_DYNAMIC, dynsym,
+              # strtab and both hash tables; vaddr -> file offset via PT_LOAD.
+              assert data[:4] == b'\x7fELF' and data[5] == 1, 'not a little-endian ELF'
+              is64 = data[4] == 2
+              if is64:
+                  e_phoff, = struct.unpack_from('<Q', data, 32)
+                  e_shoff, = struct.unpack_from('<Q', data, 40)
+                  e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHHHH', data, 54)
+              else:
+                  e_phoff, = struct.unpack_from('<I', data, 28)
+                  e_shoff, = struct.unpack_from('<I', data, 32)
+                  e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHHHH', data, 42)
+              loads, dyn = [], None
+              for i in range(e_phnum):
+                  off = e_phoff + i * e_phentsize
+                  if is64:
+                      p_type, p_flags, p_offset, p_vaddr, _, p_filesz, _, _ = struct.unpack_from('<IIQQQQQQ', data, off)
+                  else:
+                      p_type, p_offset, p_vaddr, _, p_filesz, _, _, _ = struct.unpack_from('<IIIIIIII', data, off)
+                  if p_type == 1:
+                      loads.append((p_vaddr, p_offset, p_filesz))
+                  elif p_type == 2:
+                      dyn = (p_offset, p_filesz)
+              assert dyn, 'no PT_DYNAMIC'
+
+              def v2o(v):
+                  for va, fo, fs in loads:
+                      if va <= v < va + fs:
+                          return fo + (v - va)
+                  raise ValueError('vaddr not in PT_LOAD: %x' % v)
+
+              tags = {}
+              o, end = dyn[0], dyn[0] + dyn[1]
+              while o < end:
+                  if is64:
+                      tag, val = struct.unpack_from('<QQ', data, o)
+                  else:
+                      tag, val = struct.unpack_from('<II', data, o)
+                  if tag == 0:
+                      break
+                  tags.setdefault(tag, val)
+                  o += 16 if is64 else 8
+              nsyms = None
+              shoff_limit = min(e_shoff + max(e_shnum, 0) * e_shentsize, len(data))
+              for i in range(e_shnum):
+                  soff = e_shoff + i * e_shentsize
+                  if soff + e_shentsize > shoff_limit:
+                      break
+                  if is64:
+                      _, sh_type, _, _, sh_offset, sh_size, _, _, _, sh_entsize = struct.unpack_from('<IIQQQQIIQQ', data, soff)
+                  else:
+                      _, sh_type, _, _, sh_offset, sh_size, _, _, _, sh_entsize = struct.unpack_from('<IIIIIIIIII', data, soff)
+                  if sh_type == 11 and sh_entsize:
+                      nsyms = sh_size // sh_entsize
+              if not nsyms:
+                  # no usable section headers: SysV nchain == dynsym count
+                  if 4 in tags:
+                      nsyms = struct.unpack_from('<I', data, v2o(tags[4]) + 4)[0]
+              assert nsyms, 'cannot determine dynsym count'
+              return is64, v2o, tags, nsyms
+
+          def elf_names(data, is64, v2o, tags, nsyms):
+              strtab = v2o(tags[5])
+              symtab = v2o(tags[6])
+              syment = tags.get(11, 24 if is64 else 16)
+              out = []
+              for i in range(nsyms):
+                  st_name, = struct.unpack_from('<I', data, symtab + i * syment)
+                  e = data.index(0, strtab + st_name)
+                  out.append(bytes(data[strtab + st_name:e]))
+              return out
+
+          def elf_convert_hash_tables(path):
+              # GNU hash chains are implicit in .dynsym ORDER (same-bucket symbols
+              # must sit in one contiguous run), so a renamed symbol whose bucket
+              # changed can never be represented there — dlsym would keep missing
+              # it even with rebuilt chain bytes. SysV DT_HASH has explicit
+              # next-index chains and no ordering constraint, so: write a SysV
+              # table over the .gnu.hash region and flip the DT_GNU_HASH dynamic
+              # entry to DT_HASH (same vaddr). bionic then takes its
+              # needs_sysv_lookup() path; a pre-existing DT_HASH is rebuilt too.
+              data = bytearray(open(path, 'rb').read())
+              is64, v2o, tags, nsyms = elf_parse(data)
+              names = elf_names(data, is64, v2o, tags, nsyms)
+              if 0x6FFFFEF5 in tags:
+                  g = v2o(tags[0x6FFFFEF5])
+                  nbuckets, symoffset, bloom_size, bloom_shift = struct.unpack_from('<IIII', data, g)
+                  word = 8 if is64 else 4
+                  gnu_size = 16 + bloom_size * word + nbuckets * 4 + (nsyms - symoffset) * 4
+                  nbucket = (gnu_size - 8) // 4 - nsyms
+                  if nbucket < 1:
+                      return ['%s: .gnu.hash region too small for SysV table (%d bytes, %d syms)' % (path, gnu_size, nsyms)]
+                  buckets = [0] * nbucket
+                  chains = [0] * nsyms
+                  for i in range(1, nsyms):
+                      h = elf_sysv_hash(names[i])
+                      b = h % nbucket
+                      chains[i] = buckets[b]
+                      buckets[b] = i
+                  struct.pack_into('<II', data, g, nbucket, nsyms)
+                  for i, v in enumerate(buckets):
+                      struct.pack_into('<I', data, g + 8 + i * 4, v)
+                  for i, v in enumerate(chains):
+                      struct.pack_into('<I', data, g + 8 + nbucket * 4 + i * 4, v)
+                  # flip DT_GNU_HASH -> DT_HASH (d_un keeps pointing at the table)
+                  if is64:
+                      e_phoff, = struct.unpack_from('<Q', data, 32)
+                      e_phentsize, e_phnum = struct.unpack_from('<HH', data, 54)
+                  else:
+                      e_phoff, = struct.unpack_from('<I', data, 28)
+                      e_phentsize, e_phnum = struct.unpack_from('<HH', data, 42)
+                  flipped = False
+                  for i in range(e_phnum):
+                      off = e_phoff + i * e_phentsize
+                      if is64:
+                          p_type, _, p_offset, _, _, p_filesz, _, _ = struct.unpack_from('<IIQQQQQQ', data, off)
+                      else:
+                          p_type, p_offset, _, _, p_filesz, _, _, _ = struct.unpack_from('<IIIIIIII', data, off)
+                      if p_type != 2:
+                          continue
+                      o, end = p_offset, p_offset + p_filesz
+                      while o < end:
+                          tag, val = struct.unpack_from('<QQ' if is64 else '<II', data, o)
+                          if tag == 0:
+                              break
+                          if tag == 0x6FFFFEF5:
+                              struct.pack_into('<Q' if is64 else '<I', data, o, 4)
+                              flipped = True
+                              break
+                          o += 16 if is64 else 8
+                  if not flipped:
+                      return ['%s: DT_GNU_HASH dynamic entry not found to flip' % path]
+              if 4 in tags:
+                  # rebuild a pre-existing SysV table in place (covers libs that
+                  # shipped with both styles; its vaddr differs from the converted
+                  # region and both must be valid).
+                  if tags[4] != tags.get(0x6FFFFEF5, tags[4]):
+                      ho = v2o(tags[4])
+                      nbucket, nchain = struct.unpack_from('<II', data, ho)
+                      buckets = [0] * nbucket
+                      chains = [0] * nchain
+                      for i in range(1, nsyms):
+                          h = elf_sysv_hash(names[i])
+                          b = h % nbucket
+                          chains[i] = buckets[b]
+                          buckets[b] = i
+                      for i, v in enumerate(buckets):
+                          struct.pack_into('<I', data, ho + 8 + i * 4, v)
+                      for i, v in enumerate(chains):
+                          struct.pack_into('<I', data, ho + 8 + nbucket * 4 + i * 4, v)
+              open(path, 'wb').write(data)
+              return []
+
+          def elf_dlsym(path, target):
+              data = open(path, 'rb').read()
+              is64, v2o, tags, nsyms = elf_parse(bytearray(data))
+              names = elf_names(bytearray(data), is64, v2o, tags, nsyms)
+              if 0x6FFFFEF5 in tags:
+                  g = v2o(tags[0x6FFFFEF5])
+                  nbuckets, symoffset, bloom_size, bloom_shift = struct.unpack_from('<IIII', data, g)
+                  word = 8 if is64 else 4
+                  bloom_off = g + 16
+                  buckets_off = bloom_off + bloom_size * word
+                  chains_off = buckets_off + nbuckets * 4
+                  h = elf_gnu_hash(target)
+                  wb = (h // (word * 8)) % bloom_size
+                  w, = struct.unpack_from('<Q' if is64 else '<I', data, bloom_off + wb * word)
+                  mask = (1 << (h % (word * 8))) | (1 << ((h >> bloom_shift) % (word * 8)))
+                  if w & mask:
+                      i, = struct.unpack_from('<I', data, buckets_off + (h % nbuckets) * 4)
+                      while i != 0 and i >= symoffset:
+                          hc, = struct.unpack_from('<I', data, chains_off + (i - symoffset) * 4)
+                          if (hc | 1) == (h | 1) and names[i] == target:
+                              return True
+                          if hc & 1:
+                              break
+                          i += 1
+              if 4 in tags:
+                  ho = v2o(tags[4])
+                  nbucket, nchain = struct.unpack_from('<II', data, ho)
+                  b_off = ho + 8
+                  c_off = b_off + nbucket * 4
+                  i, = struct.unpack_from('<I', data, b_off + (elf_sysv_hash(target) % nbucket) * 4)
+                  while i != 0:
+                      if names[i] == target:
+                          return True
+                      i, = struct.unpack_from('<I', data, c_off + i * 4)
+                  return False
+              return False
+
+          def elf_verify(path):
+              # every DEFINED dynsym must resolve via the rebuilt tables, and the
+              # old unshaded JNI name must be gone.
+              problems = []
+              data = open(path, 'rb').read()
+              is64, v2o, tags, nsyms = elf_parse(bytearray(data))
+              symtab = v2o(tags[6])
+              syment = tags.get(11, 24 if is64 else 16)
+              names = elf_names(bytearray(data), is64, v2o, tags, nsyms)
+              miss = []
+              for i in range(nsyms):
+                  shndx, = struct.unpack_from('<H', data, symtab + i * syment + 6)
+                  if shndx == 0 or not names[i]:
+                      continue  # undefined import: not this object's to resolve
+                  if not elf_dlsym(path, names[i]):
+                      miss.append(names[i].decode('latin1'))
+              if miss:
+                  problems.append('%s: dlsym miss after hash rebuild: %s' % (path, miss[:8]))
+              if elf_dlsym(path, b'Java_go_Seq_init'):
+                  problems.append('%s: old Java_go_Seq_init still resolvable' % path)
+              if b'Java_mz_Seq_init' in names and not elf_dlsym(path, b'Java_mz_Seq_init'):
+                  problems.append('%s: Java_mz_Seq_init NOT resolvable after hash conversion' % path)
+              return problems
+
           try:
               problems = []
               aar = "core.aar"
@@ -258,6 +490,8 @@ jobs:
                           problems.append("POST: %s still exports Java_go_Seq*" % sp)
                       with open(sp, "wb") as f:
                           f.write(nb)
+                      problems.extend(elf_convert_hash_tables(sp))
+                      problems.extend(elf_verify(sp))
                       so_patched += 1
 
               # 4) Repackage
