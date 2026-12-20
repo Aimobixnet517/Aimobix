@@ -156,14 +156,14 @@ jobs:
             go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
             PHASE=gomobile-bind
             cd /tmp/arman-vpn/core
-            # -javapkg isolates every generated class under io.aimobix.mozilla (same
-            # mechanism liblantern.aar uses with lantern.io) so the two gomobile
-            # outputs never collide at dex time.
-            "$(go env GOPATH)/bin/gomobile" bind -target=android -androidapi 24 -trimpath -javapkg=io.aimobix.mozilla -o core.aar ./mobile
+            # Bound classes land in package `mobile` (liblantern.aar uses lantern.io.*,
+            # so no clash there); the gomobile SUPPORT classes are always package `go`
+            # in every gomobile aar — the shade step renames ours to `mz` below.
+            "$(go env GOPATH)/bin/gomobile" bind -target=android -androidapi 24 -trimpath -o core.aar ./mobile
             ls -lh core.aar
           } > /tmp/corebuild.log 2>&1
 
-      - name: Shade core.aar (libgojni -> libmozgo vs liblantern)
+      - name: Shade core.aar (libgojni -> libmozgo, go.** -> mz.** vs liblantern)
         if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -179,43 +179,92 @@ jobs:
               aar = "core.aar"
               with zipfile.ZipFile(aar) as z:
                   names = z.namelist()
-              summary("### core.aar layout (%d entries)\n```\n%s\n```" % (len(names), "\n".join(names[:60])))
+              summary("### core.aar layout (%d entries)\n```\n%s\n```" % (len(names), "\n".join(names[:80])))
               tmp = "core_shaded"
               with zipfile.ZipFile(aar) as z:
                   z.extractall(tmp)
-              renamed = 0
-              libdir = os.path.join(tmp, "lib")
-              abis = sorted(os.listdir(libdir)) if os.path.isdir(libdir) else []
-              for abi in abis:
-                  src = os.path.join(libdir, abi, "libgojni.so")
-                  if os.path.exists(src):
-                      os.rename(src, os.path.join(libdir, abi, "libmozgo.so"))
-                      renamed += 1
+
+              # 1) Native libs: gomobile writes them under jni/<abi>/ (AGP normalizes
+              #    to lib/ at merge time, which is why both aars collided there).
+              renamed_abis = []
+              for base in ("jni", "lib"):
+                  d = os.path.join(tmp, base)
+                  if not os.path.isdir(d):
+                      continue
+                  for abi in sorted(os.listdir(d)):
+                      src = os.path.join(d, abi, "libgojni.so")
+                      if os.path.exists(src):
+                          os.rename(src, os.path.join(d, abi, "libmozgo.so"))
+                          renamed_abis.append(base + "/" + abi)
+
+              # 2) classes.jar: package `go` (gobind support class go.Seq) is
+              #    identical in every gomobile aar -> rename ours to `mz`;
+              #    rewrite descriptors, loadLibrary("gojni"), and the proguard rule.
               cj = os.path.join(tmp, "classes.jar")
               with zipfile.ZipFile(cj) as z:
                   entries = [(n, z.read(n)) for n in z.namelist()]
-              patched = 0
-              gojni_hits = [n for n, d in entries if n.endswith(".class") and b"gojni" in d]
-              with zipfile.ZipFile(cj, "w", zipfile.ZIP_DEFLATED) as z:
-                  for name, data in entries:
-                      if name.endswith(".class") and b"gojni" in data:
+              gojni_classes, renamed_classes = [], []
+              out_entries = []
+              for name, data in entries:
+                  if name.startswith("go/"):
+                      name = "mz/" + name[3:]
+                      renamed_classes.append(name)
+                  if name.endswith(".class"):
+                      if b"gojni" in data:
+                          gojni_classes.append(name)
                           data = data.replace(b"gojni", b"mozgo")
-                          patched += 1
+                      data = data.replace(b"Lgo/", b"Lmz/")
+                      data = data.replace(b"go/Seq", b"mz/Seq")
+                  elif name == "proguard.txt":
+                      data = data.replace(b"class go.**", b"class mz.**")
+                  out_entries.append((name, data))
+              with zipfile.ZipFile(cj, "w", zipfile.ZIP_DEFLATED) as z:
+                  for name, data in out_entries:
                       z.writestr(name, data)
+
+              # 3) Patch the .so's JNI-facing strings to the new names
+              #    (same-length byte swaps keep ELF structures valid).
+              so_patched = 0
+              for base in ("jni", "lib"):
+                  d = os.path.join(tmp, base)
+                  if not os.path.isdir(d):
+                      continue
+                  for abi in sorted(os.listdir(d)):
+                      sp = os.path.join(d, abi, "libmozgo.so")
+                      if not os.path.exists(sp):
+                          continue
+                      with open(sp, "rb") as f:
+                          b = f.read()
+                      b = b.replace(b"Java_go_Seq", b"Java_mz_Seq")
+                      b = b.replace(b"go/Seq", b"mz/Seq")
+                      b = b.replace(b"gojni", b"mozgo")
+                      with open(sp, "wb") as f:
+                          f.write(b)
+                      so_patched += 1
+
+              # 4) Repackage
               with zipfile.ZipFile(aar, "w", zipfile.ZIP_DEFLATED) as z:
                   for root, _, files in os.walk(tmp):
                       for f in files:
                           fp = os.path.join(root, f)
                           z.write(fp, os.path.relpath(fp, tmp))
-              summary("shaded: abis=%s renamed=%d patched=%d" % (abis, renamed, patched))
-              print("::notice::shaded core.aar: abis=%s libs-renamed=%d classes-patched=%d" % (abis, renamed, patched))
+
+              report = "shaded: abis=%s so_patched=%d gojni_classes=%s renamed_go_classes=%d" % (
+                  renamed_abis, so_patched, gojni_classes, len(renamed_classes))
+              summary(report)
+              print("::notice::" + report)
               problems = []
-              if renamed < 3:
-                  problems.append("renamed=%d (<3): lib layout was %s" % (renamed, abis))
-              if patched < 1:
-                  problems.append("patched=0: no class referenced 'gojni'; classes=%s" % [n for n, _ in entries][:40])
+              if len(renamed_abis) < 3:
+                  problems.append("native libs renamed in <3 abis: %s (so entries: %s)" % (renamed_abis, [n for n in names if n.endswith(".so")][:8]))
+              if not gojni_classes:
+                  problems.append("no class referenced loadLibrary gojni; classes=%s" % [n for n, _ in entries if n.endswith(".class")][:60])
+              if so_patched < 3:
+                  problems.append("patched only %d .so files" % so_patched)
               if problems:
-                  raise SystemExit("; ".join(problems))
+                  msg = "; ".join(problems)
+                  summary("PROBLEMS: " + msg)
+                  print("::error::shade core.aar checks failed%0A" + msg.replace("\n", "%0A"))
+                  sys.exit(1)
           except SystemExit:
               raise
           except Exception:
