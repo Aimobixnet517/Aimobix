@@ -9,6 +9,7 @@ import io.aimobix.vpn.model.AppSettings
 import io.aimobix.vpn.model.DnsConfig
 import io.aimobix.vpn.model.DnsMode
 import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.model.MozillaSettings
 import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.service.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +54,12 @@ class PreferencesStore(context: Context) {
             hideHighLoad = prefs.getBoolean(KEY_PRT_HIDE_HIGH_LOAD, false),
             openvpnRelay = prefs.getBoolean(KEY_PRT_OVPN_RELAY, true),
         )
+        val mozilla = MozillaSettings(
+            relayEnabled = prefs.getBoolean(KEY_MOZ_RELAY_ON, false),
+            relayUrl = prefs.getString(KEY_MOZ_RELAY_URL, "").orEmpty(),
+            relayECH = prefs.getString(KEY_MOZ_RELAY_ECH, "on") ?: "on",
+            helloSplit = prefs.getString(KEY_MOZ_HELLO_SPLIT, "auto") ?: "auto",
+        )
         return AppSettings(
             language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),
             smartRouting = prefs.getBoolean(KEY_SMART_ROUTING, true),
@@ -61,6 +68,7 @@ class PreferencesStore(context: Context) {
             blockAds = prefs.getBoolean(KEY_BLOCK_ADS, false),
             dnsConfig = dns,
             protonSettings = proton,
+            mozillaSettings = mozilla,
             autoRefreshIp = prefs.getBoolean(KEY_AUTO_IP, true),
             dailyEngineSync = prefs.getBoolean(KEY_DAILY_SYNC, true),
             selectedMethodId = prefs.getString(KEY_METHOD_ID, "lantern") ?: "lantern",
@@ -146,6 +154,17 @@ class PreferencesStore(context: Context) {
     fun setDailyEngineSync(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DAILY_SYNC, enabled).apply()
         _settings.value = readSettings()
+    }
+
+    fun setMozillaSettings(moz: MozillaSettings) {
+        prefs.edit()
+            .putBoolean(KEY_MOZ_RELAY_ON, moz.relayEnabled)
+            .putString(KEY_MOZ_RELAY_URL, moz.relayUrl)
+            .putString(KEY_MOZ_RELAY_ECH, moz.relayECH)
+            .putString(KEY_MOZ_HELLO_SPLIT, moz.helloSplit)
+            .apply()
+        _settings.value = readSettings()
+        AppLog.info(LogCategory.VPN, "Mozilla settings saved")
     }
 
     fun setSelectedMethod(methodId: String) {
@@ -281,6 +300,10 @@ class PreferencesStore(context: Context) {
         private const val KEY_PRT_FREE_ONLY = "prt_free_only"
         private const val KEY_PRT_HIDE_HIGH_LOAD = "prt_hide_high_load"
         private const val KEY_PRT_OVPN_RELAY = "prt_ovpn_relay"
+    private const val KEY_MOZ_RELAY_ON = "moz_relay_on"
+    private const val KEY_MOZ_RELAY_URL = "moz_relay_url"
+    private const val KEY_MOZ_RELAY_ECH = "moz_relay_ech"
+    private const val KEY_MOZ_HELLO_SPLIT = "moz_hello_split"
         private const val KEY_AUTO_IP = "auto_ip"
         private const val KEY_DAILY_SYNC = "daily_sync"
         private const val KEY_METHOD_ID = "selected_method"

@@ -5,6 +5,7 @@ import android.net.VpnService
 import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.VpnMethodEngine
 import io.aimobix.vpn.model.GlobalVpnPolicy
+import io.aimobix.vpn.model.MozillaSettings
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
 
@@ -70,6 +71,59 @@ class MozillaEngine : VpnMethodEngine {
     override fun isRunning(): Boolean = false
 
     override fun currentLocation(): String = ""
+
+    // The settings sheet compiles against the same API surface as the bundled
+    // build; without core.aar every entry reports the build as unavailable.
+    data class SignInState(
+        val id: String,
+        val step: String,
+        val message: String,
+        val error: String,
+        val errorCode: String,
+        val passwordAccepted: Boolean,
+        val captcha: String,
+        val accountId: String,
+    ) {
+        val isDone: Boolean get() = step == "done"
+        val isFailed: Boolean get() = step == "failed" || step == "cancelled"
+        val needsAnswer: Boolean get() = false
+        val isRunning: Boolean get() = false
+    }
+
+    data class AccountRow(
+        val id: String,
+        val email: String,
+        val status: String,
+        val active: Boolean,
+        val enabled: Boolean,
+        val usedPercent: Double,
+    )
+
+    suspend fun applySettingsNow(context: Context, settings: MozillaSettings) = Unit
+
+    suspend fun signInStart(context: Context, email: String, password: String): Result<SignInState> =
+        Result.failure(IllegalStateException("core not bundled"))
+
+    suspend fun signInPoll(context: Context, id: String): Result<SignInState> =
+        Result.failure(IllegalStateException("core not bundled"))
+
+    suspend fun signInAnswer(context: Context, id: String, value: String): Result<SignInState> =
+        Result.failure(IllegalStateException("core not bundled"))
+
+    suspend fun signInCancel(context: Context, id: String): Result<Boolean> =
+        Result.failure(IllegalStateException("core not bundled"))
+
+    suspend fun listAccounts(context: Context): Result<List<AccountRow>> =
+        Result.failure(IllegalStateException("core not bundled"))
+
+    suspend fun activateAccount(context: Context, id: String): Result<Boolean> =
+        Result.failure(IllegalStateException("core not bundled"))
+
+    suspend fun removeAccount(context: Context, id: String): Result<Boolean> =
+        Result.failure(IllegalStateException("core not bundled"))
+
+    suspend fun engineState(context: Context): Result<Pair<String, String>> =
+        Result.failure(IllegalStateException("core not bundled"))
 
     companion object {
         const val ID = "mozilla"

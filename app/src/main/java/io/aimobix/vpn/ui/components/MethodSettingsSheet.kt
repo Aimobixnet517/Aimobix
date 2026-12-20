@@ -39,6 +39,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,25 +53,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
+import io.aimobix.vpn.engine.core.MethodRegistry
 import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.proton.ProtonEngine
 import io.aimobix.vpn.engine.proton.ProtonUiState
 import io.aimobix.vpn.model.AppLanguage
+import io.aimobix.vpn.model.MozillaSettings
 import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.model.VpnMethodDescriptor
+import io.aimobix.vpn.mozilla.MozillaEngine
 import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -93,6 +100,8 @@ fun MethodSettingsSheet(
     protonSettings: ProtonSettings,
     protonState: ProtonUiState,
     isProtonConnected: Boolean = false,
+    mozillaSettings: MozillaSettings,
+    onUpdateMozillaSettings: (MozillaSettings) -> Unit,
     copy: AimobixCopy,
     onToggleSmartRouting: (Boolean) -> Unit,
     onUpdateProtonSettings: (ProtonSettings) -> Unit,
@@ -673,6 +682,387 @@ fun MethodSettingsSheet(
                                 color = AimobixColors.ErrorRed,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = onLogoutProton,
+                            )
+                        }
+                    } else if (activeMethod.id == MozillaEngine.ID) {
+                        // Mozilla-specific Method Settings: every control writes the
+                        // bundled core's own config (PUT /api/settings) — real, live.
+                        val isFa = language == AppLanguage.FA
+                        val ctx = LocalContext.current
+                        val engine = remember { MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine }
+                        var accounts by remember { mutableStateOf<List<MozillaEngine.AccountRow>>(emptyList()) }
+                        var phaseCode by remember { mutableStateOf("") }
+                        var formOpen by remember { mutableStateOf(false) }
+                        var signIn by remember { mutableStateOf<MozillaEngine.SignInState?>(null) }
+                        var fxEmail by remember { mutableStateOf("") }
+                        var fxPassword by remember { mutableStateOf("") }
+                        var answerText by remember { mutableStateOf("") }
+                        var lastError by remember { mutableStateOf("") }
+                        var relayDraft by remember(mozillaSettings.relayUrl) {
+                            mutableStateOf(mozillaSettings.relayUrl)
+                        }
+
+                        suspend fun refreshAccounts() {
+                            val e = engine ?: return
+                            e.listAccounts(ctx).onSuccess { accounts = it }
+                                .onFailure { lastError = it.message.orEmpty() }
+                            e.engineState(ctx).onSuccess { phaseCode = it.second }
+                        }
+
+                        LaunchedEffect(visible) {
+                            if (visible && engine != null) refreshAccounts()
+                        }
+
+                        // Poll the interactive FxA sign-in while the core works.
+                        LaunchedEffect(signIn?.id, signIn?.step) {
+                            val e = engine ?: return@LaunchedEffect
+                            val id = signIn?.id ?: return@LaunchedEffect
+                            if (id.isEmpty()) return@LaunchedEffect
+                            while (true) {
+                                val s = signIn ?: break
+                                if (s.id != id || s.step != "working") break
+                                delay(1500)
+                                val r = e.signInPoll(ctx, id).getOrNull() ?: break
+                                signIn = r
+                                if (r.isDone || r.isFailed) {
+                                    refreshAccounts()
+                                    break
+                                }
+                            }
+                        }
+
+                        // ---- Firefox Account (required by Mozilla before connecting) ----
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF141826).copy(alpha = 0.90f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                                .padding(13.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (isFa) "اکانت موزیلا (برای اتصال لازم است)" else "Mozilla account (required to connect)",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.AmberGold,
+                            )
+                            if (accounts.isEmpty()) {
+                                Text(
+                                    text = when {
+                                        phaseCode == "no_accounts" && isFa ->
+                                            "اکانتی اضافه نشده — موزیلا بدون اکانت فعال وصل نمی‌شود."
+                                        phaseCode == "no_accounts" ->
+                                            "No account yet — Mozilla cannot connect without one."
+                                        isFa -> "در حال خواندن اکانت‌ها از هسته…"
+                                        else -> "Reading accounts from the core…"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = AimobixColors.TextSecondary,
+                                )
+                            }
+                            accounts.forEach { acc ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = acc.email,
+                                        fontSize = 11.5.sp,
+                                        color = if (acc.active) AimobixColors.ConnectedGreen else AimobixColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = when {
+                                            acc.active -> if (isFa) "فعال" else "Active"
+                                            acc.status == "ready" -> if (isFa) "آماده" else "Ready"
+                                            else -> acc.status,
+                                        },
+                                        fontSize = 10.5.sp,
+                                        color = if (acc.active) AimobixColors.ConnectedGreen else AimobixColors.AmberGold,
+                                        modifier = Modifier.padding(horizontal = 6.dp),
+                                    )
+                                    Text(
+                                        text = if (isFa) "استفاده" else "Use",
+                                        fontSize = 10.5.sp,
+                                        color = AimobixColors.AmberGold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color.White.copy(alpha = 0.07f))
+                                            .clickable {
+                                                scope.launch {
+                                                    engine?.activateAccount(ctx, acc.id)
+                                                    refreshAccounts()
+                                                }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isFa) "حذف" else "Remove",
+                                        fontSize = 10.5.sp,
+                                        color = AimobixColors.ErrorRed,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color.White.copy(alpha = 0.07f))
+                                            .clickable {
+                                                scope.launch {
+                                                    engine?.removeAccount(ctx, acc.id)
+                                                    refreshAccounts()
+                                                }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+
+                            if (lastError.isNotBlank()) {
+                                Text(text = lastError, fontSize = 10.5.sp, color = AimobixColors.ErrorRed, maxLines = 2)
+                            }
+
+                            if (formOpen) {
+                                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    fun fieldBox(): Modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.07f))
+                                        .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 12.dp, vertical = 9.dp)
+
+                                    if (signIn == null) {
+                                        BasicTextField(
+                                            value = fxEmail,
+                                            onValueChange = { fxEmail = it },
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
+                                            cursorBrush = SolidColor(AimobixColors.AmberGold),
+                                            modifier = fieldBox(),
+                                        )
+                                        BasicTextField(
+                                            value = fxPassword,
+                                            onValueChange = { fxPassword = it },
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
+                                            cursorBrush = SolidColor(AimobixColors.AmberGold),
+                                            modifier = fieldBox(),
+                                        )
+                                        ActionPill(
+                                            label = if (isFa) "شروع ورود" else "Start sign-in",
+                                            color = AimobixColors.ConnectedGreen,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
+                                                scope.launch {
+                                                    lastError = ""
+                                                    engine?.signInStart(ctx, fxEmail.trim(), fxPassword)
+                                                        ?.onSuccess { signIn = it; answerText = "" }
+                                                        ?.onFailure { lastError = it.message.orEmpty() }
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        val st = signIn
+                                        if (st != null && st.message.isNotBlank()) {
+                                            Text(text = st.message, fontSize = 11.sp, color = AimobixColors.TextSecondary, maxLines = 4)
+                                        }
+                                        if (st != null && st.needsAnswer) {
+                                            if (st.captcha.isNotBlank()) {
+                                                Text(
+                                                    text = if (isFa) "کد/چالش موزیلا:" else "Mozilla challenge:",
+                                                    fontSize = 11.sp,
+                                                    color = AimobixColors.AmberGold,
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = answerText,
+                                                onValueChange = { answerText = it },
+                                                singleLine = true,
+                                                textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 13.sp),
+                                                cursorBrush = SolidColor(AimobixColors.AmberGold),
+                                                modifier = fieldBox(),
+                                            )
+                                            ActionPill(
+                                                label = if (isFa) "ارسال پاسخ" else "Submit answer",
+                                                color = AimobixColors.AmberGold,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClick = {
+                                                    scope.launch {
+                                                        val id = st.id
+                                                        engine?.signInAnswer(ctx, id, answerText.trim())
+                                                            ?.onSuccess { signIn = it; answerText = "" }
+                                                            ?.onFailure { lastError = it.message.orEmpty() }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        if (st != null && st.isDone) {
+                                            Text(
+                                                text = if (isFa) "اکانت با موفق اضافه شد ✓" else "Account added ✓",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = AimobixColors.ConnectedGreen,
+                                            )
+                                        }
+                                        if (st != null && st.isFailed) {
+                                            Text(
+                                                text = (st.error.ifBlank { st.step }),
+                                                fontSize = 11.sp,
+                                                color = AimobixColors.ErrorRed,
+                                                maxLines = 3,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                            if (st != null && st.isDone) {
+                                                ActionPill(
+                                                    label = if (isFa) "بستن" else "Close",
+                                                    color = AimobixColors.ConnectedGreen,
+                                                    modifier = Modifier.weight(1f),
+                                                    onClick = {
+                                                        formOpen = false
+                                                        signIn = null
+                                                        fxEmail = ""
+                                                        fxPassword = ""
+                                                        scope.launch { refreshAccounts() }
+                                                    },
+                                                )
+                                            } else {
+                                                ActionPill(
+                                                    label = if (isFa) "انصراف" else "Cancel",
+                                                    color = AimobixColors.ErrorRed,
+                                                    modifier = Modifier.weight(1f),
+                                                    onClick = {
+                                                        val id = st?.id
+                                                        scope.launch {
+                                                            if (!id.isNullOrEmpty()) engine?.signInCancel(ctx, id)
+                                                            signIn = null
+                                                            formOpen = false
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            ActionPill(
+                                label = if (isFa) "افزودن اکانت موزیلا" else "Add Mozilla account",
+                                color = AimobixColors.AmberGold,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    formOpen = !formOpen
+                                    signIn = null
+                                    lastError = ""
+                                },
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(9.dp))
+
+                        // ---- Relay: network.api_relay (the real "if Mozilla is blocked" knob) ----
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF141826).copy(alpha = 0.90f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                                .padding(13.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (isFa) "ریلی — اگر موزیلا فیلتر شد (Relay)" else "Relay — if Mozilla is blocked",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.AmberGold,
+                            )
+                            MethodToggleCard(
+                                title = if (isFa) "فعال‌سازی ریلی" else "Use relay",
+                                subtitle = if (isFa) "درخواست‌های کنترلی از ریلی شخصی شما می‌روند؛ ترافیک VPN از آن رد نمی‌شود" else "Control-plane requests go through your own relay; VPN traffic never uses it",
+                                checked = mozillaSettings.relayEnabled,
+                                onCheckedChange = { onUpdateMozillaSettings(mozillaSettings.copy(relayEnabled = it)) },
+                            )
+                            BasicTextField(
+                                value = relayDraft,
+                                onValueChange = { relayDraft = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
+                                cursorBrush = SolidColor(AimobixColors.AmberGold),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.07f))
+                                    .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                            )
+                            Text(
+                                text = if (isFa) "آدرس https ریلی (target در پارامتر url)" else "Relay https URL (target in the url parameter)",
+                                fontSize = 10.sp,
+                                color = AimobixColors.TextSecondary,
+                            )
+                            ActionPill(
+                                label = if (isFa) "ذخیره و اعمال ریلی" else "Save relay",
+                                color = AimobixColors.ConnectedGreen,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    onUpdateMozillaSettings(mozillaSettings.copy(relayUrl = relayDraft.trim()))
+                                },
+                            )
+                            Text(
+                                text = if (isFa) "ECH (پنهان‌کردن نام ریلی)" else "ECH (hide the relay name)",
+                                fontSize = 11.sp,
+                                color = AimobixColors.TextSecondary,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf("on" to (if (isFa) "روشن" else "On"), "require" to "Require", "off" to (if (isFa) "خاموش" else "Off")).forEach { (v, l) ->
+                                    MethodChip(
+                                        label = l,
+                                        selected = mozillaSettings.relayECH == v,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onUpdateMozillaSettings(mozillaSettings.copy(relayECH = v)) },
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(9.dp))
+
+                        // ---- TLS fragmentation: network.hello_split ----
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF141826).copy(alpha = 0.90f))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                                .padding(13.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (isFa) "قطع بخشی از TLS (شکستن فیلتر بر اساس نام دامنه)" else "TLS fragmentation (defeat SNI filtering)",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.AmberGold,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(
+                                    "auto" to (if (isFa) "خودکار" else "Auto"),
+                                    "off" to (if (isFa) "خاموش" else "Off"),
+                                    "first-byte" to "1st byte",
+                                    "sni" to "SNI",
+                                    "record" to "Record",
+                                ).forEach { (v, l) ->
+                                    MethodChip(
+                                        label = l,
+                                        selected = mozillaSettings.helloSplit == v,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onUpdateMozillaSettings(mozillaSettings.copy(helloSplit = v)) },
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isFa) "در شبکه‌هایی که بر اساس نام سرور فیلتر می‌کنند ClientHello را تقسیم می‌کند." else "Splits the TLS ClientHello on networks that filter by server name.",
+                                fontSize = 10.sp,
+                                color = AimobixColors.TextSecondary,
                             )
                         }
                     } else {

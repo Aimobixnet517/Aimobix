@@ -10,6 +10,7 @@ import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.engine.core.VpnMethodEngine
 import io.aimobix.vpn.model.AppRoutingMode
 import io.aimobix.vpn.model.GlobalVpnPolicy
+import io.aimobix.vpn.model.MozillaSettings
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.model.LogCategory
@@ -200,6 +201,161 @@ class MozillaEngine : VpnMethodEngine {
         }
     }
 
+    /**
+     * Pushes the method settings into the core's `network.*` config — the real
+     * Relay (`api_relay` + `api_relay_enabled` + ECH) and TLS fragmentation
+     * (`hello_split`). Runs at connect and whenever the sheet saves, so the
+     * toggles drive the core itself, never a decorative label.
+     */
+    private fun applyNetworkSettings(context: Context, s: MozillaSettings) {
+        updateCoreConfig(context) { config ->
+            val net = config.optJSONObject("network") ?: JSONObject().also { config.put("network", it) }
+            val url = s.relayUrl.trim()
+            net.put("api_relay", url)
+            net.put("api_relay_enabled", s.relayEnabled && url.isNotEmpty())
+            net.put("api_relay_ech", s.relayECH.ifBlank { "on" })
+            net.put("hello_split", s.helloSplit.ifBlank { "auto" })
+        }
+    }
+
+    /** Public entry used when the settings sheet saves while the core runs. */
+    suspend fun applySettingsNow(context: Context, settings: MozillaSettings) {
+        withContext(Dispatchers.IO) {
+            if (mobile.Mobile.running()) applyNetworkSettings(context, settings)
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Firefox Account sign-in (the core's interactive /api/signin flow)
+    // ---------------------------------------------------------------------
+
+    data class SignInState(
+        val id: String,
+        val step: String,
+        val message: String,
+        val error: String,
+        val errorCode: String,
+        val passwordAccepted: Boolean,
+        val captcha: String,
+        val accountId: String,
+    ) {
+        val isDone: Boolean get() = step == "done"
+        val isFailed: Boolean get() = step == "failed" || step == "cancelled"
+        val needsAnswer: Boolean get() =
+            step == "need_email_code" || step == "need_totp" ||
+                step == "need_unblock_code" || step == "need_captcha" ||
+                step == "need_email_link"
+        val isRunning: Boolean get() = step == "working" || needsAnswer
+    }
+
+    data class AccountRow(
+        val id: String,
+        val email: String,
+        val status: String,
+        val active: Boolean,
+        val enabled: Boolean,
+        val usedPercent: Double,
+    )
+
+    private fun signInStateFrom(json: JSONObject): SignInState = SignInState(
+        id = json.optString("id"),
+        step = json.optString("step"),
+        message = json.optString("message"),
+        error = json.optString("error"),
+        errorCode = json.optString("error_code"),
+        passwordAccepted = json.optBoolean("password_accepted"),
+        captcha = json.optString("captcha"),
+        accountId = json.optString("account_id"),
+    )
+
+    /** Starts an interactive FxA sign-in; poll [signInPoll] until it settles. */
+    suspend fun signInStart(context: Context, email: String, password: String): Result<SignInState> =
+        coreCall(context, "POST", "/api/signin",
+            JSONObject().put("email", email).put("password", password).toString(),
+        ).mapCatching { body -> signInStateFrom(JSONObject(body)) }
+
+    suspend fun signInPoll(context: Context, id: String): Result<SignInState> =
+        coreCall(context, "GET", "/api/signin/$id", null)
+            .mapCatching { body -> signInStateFrom(JSONObject(body)) }
+
+    /** Answers the current challenge (email code / TOTP / unblock / CAPTCHA / link). */
+    suspend fun signInAnswer(context: Context, id: String, value: String): Result<SignInState> =
+        coreCall(context, "POST", "/api/signin/$id",
+            JSONObject().put("value", value).toString(),
+        ).mapCatching { body -> signInStateFrom(JSONObject(body)) }
+
+    suspend fun signInCancel(context: Context, id: String): Result<Boolean> =
+        coreCall(context, "DELETE", "/api/signin/$id", null).map { true }
+
+    /** Accounts in priority order (status + usage straight from the core). */
+    suspend fun listAccounts(context: Context): Result<List<AccountRow>> =
+        coreCall(context, "GET", "/api/accounts", null).mapCatching { body ->
+            val arr = when {
+                body.isBlank() -> JSONArray()
+                JSONObject(body).has("accounts") -> JSONObject(body).getJSONArray("accounts")
+                else -> JSONArray(body)
+            }
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                AccountRow(
+                    id = o.optString("id"),
+                    email = o.optString("email").ifBlank { o.optString("name") },
+                    status = o.optString("status"),
+                    active = o.optBoolean("active"),
+                    enabled = o.optBoolean("enabled"),
+                    usedPercent = o.optDouble("used_percent", 0.0),
+                )
+            }
+        }
+
+    suspend fun activateAccount(context: Context, id: String): Result<Boolean> =
+        coreCall(context, "POST", "/api/accounts/$id/activate", "{}").map { true }
+
+    suspend fun removeAccount(context: Context, id: String): Result<Boolean> =
+        coreCall(context, "DELETE", "/api/accounts/$id", null).map { true }
+
+    /** Engine phase: `waiting` + `no_accounts` means an account must be added. */
+    suspend fun engineState(context: Context): Result<Pair<String, String>> =
+        coreCall(context, "GET", "/api/status", null).mapCatching { body ->
+            val state = JSONObject(body).optJSONObject("state") ?: JSONObject()
+            state.optString("phase") to state.optString("code")
+        }
+
+    /** One authenticated call against the core's dashboard API. */
+    private suspend fun coreCall(
+        context: Context,
+        method: String,
+        path: String,
+        body: String?,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = File(dataDir(context), "local-api.token").takeIf { it.exists() }
+                ?.readText()?.trim().orEmpty()
+            val address = mobile.Mobile.dashboardAddress().ifBlank {
+                error("core dashboard is not running")
+            }
+            val client = OkHttpClient.Builder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build()
+            val builder = Request.Builder().url("http://$address$path")
+            if (token.isNotEmpty()) builder.header("X-Local-Token", token)
+            when (method) {
+                "POST" -> builder.post((body ?: "{}").toRequestBody("application/json".toMediaType()))
+                "PUT" -> builder.put((body ?: "{}").toRequestBody("application/json".toMediaType()))
+                "DELETE" -> builder.delete()
+                else -> builder.get()
+            }
+            client.newCall(builder.build()).execute().use { r ->
+                val payload = r.body?.string().orEmpty()
+                if (!r.isSuccessful) error("HTTP ${r.code}: ${payload.take(160)}")
+                payload
+            }
+        }.onFailure {
+            AppLog.warn(LogCategory.MOZILLA, "$method $path failed: ${it.message}")
+        }
+    }
+
     override fun onPhysicalNetworkChanged(online: Boolean) {
         runCatching {
             if (mobile.Mobile.running()) mobile.Mobile.networkChanged(online)
@@ -250,6 +406,7 @@ class MozillaEngine : VpnMethodEngine {
         val selected = selectedTag(context)
         applyLocation(context, selected)
         applyDnsPolicy(context, policy)
+        applyNetworkSettings(context, policy.mozillaSettings)
         mobile.Mobile.setOn(true)
         mobile.Mobile.connect()
         started.set(true)

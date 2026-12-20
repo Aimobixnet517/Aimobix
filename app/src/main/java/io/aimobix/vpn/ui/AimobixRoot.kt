@@ -75,6 +75,7 @@ import io.aimobix.vpn.model.AppScreen
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
 import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.mozilla.MozillaEngine
 import io.aimobix.vpn.service.AimobixVpnService
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
@@ -736,6 +737,14 @@ fun AimobixRoot(
                 protonSettings = settings.protonSettings,
                 protonState = protonState,
                 isProtonConnected = isConnected && isProtonSelected,
+                mozillaSettings = settings.mozillaSettings,
+                onUpdateMozillaSettings = { updated ->
+                    preferencesStore.setMozillaSettings(updated)
+                    scope.launch {
+                        (MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine)
+                            ?.applySettingsNow(context, updated)
+                    }
+                },
                 copy = copy,
                 onToggleSmartRouting = { enabled ->
                     preferencesStore.setSmartRouting(enabled)

@@ -251,6 +251,23 @@ data class ProtonSettings(
 )
 
 /**
+ * Mozilla method settings, persisted locally and pushed to the bundled core's
+ * `network.*` config (PUT /api/settings) on connect and on change — the same
+ * fields the core's own dashboard exposes ("If Mozilla is blocked" + "TLS
+ * fragmentation"). Nothing here is cosmetic.
+ */
+data class MozillaSettings(
+    /** Route control-plane requests (FxA, server list) through a personal relay. */
+    val relayEnabled: Boolean = false,
+    /** https:// relay URL that takes the target in its `url` parameter. */
+    val relayUrl: String = "",
+    /** ECH for the relay's own name: "on" | "require" | "off". */
+    val relayECH: String = "on",
+    /** TLS ClientHello splitting: "auto" | "off" | "first-byte" | "sni" | "record". */
+    val helloSplit: String = "auto",
+)
+
+/**
  * Shared global policy injected into Lantern, Proton VPN, AND every future VPN method so
  * AdBlock, DNS, Split Tunnel app routing, and Auto MTU work uniformly with zero drift.
  */
@@ -261,6 +278,7 @@ data class GlobalVpnPolicy(
     val blockAds: Boolean = false,
     val dnsConfig: DnsConfig = DnsConfig(),
     val protonSettings: ProtonSettings = ProtonSettings(),
+    val mozillaSettings: MozillaSettings = MozillaSettings(),
 ) {
     /** Effective excluded packages for VpnService.Builder. */
     fun effectiveExcludedPackages(selfPackage: String): Set<String> {
@@ -310,6 +328,7 @@ data class AppSettings(
     val blockAds: Boolean = false,
     val dnsConfig: DnsConfig = DnsConfig(),
     val protonSettings: ProtonSettings = ProtonSettings(),
+    val mozillaSettings: MozillaSettings = MozillaSettings(),
     val autoRefreshIp: Boolean = true,
     val dailyEngineSync: Boolean = true,
     val selectedMethodId: String = "lantern",
@@ -325,5 +344,6 @@ data class AppSettings(
         blockAds = blockAds,
         dnsConfig = dnsConfig,
         protonSettings = protonSettings,
+        mozillaSettings = mozillaSettings,
     )
 }
