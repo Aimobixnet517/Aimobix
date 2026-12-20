@@ -47,10 +47,14 @@ import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.model.AppLanguage
+import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.mozilla.MozillaEngine
+import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.ui.theme.AimobixColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 import org.json.JSONObject
 
 /**
@@ -144,27 +148,41 @@ fun MozillaBrowserSignIn(
         clearViewProxy()
     }
 
-    // The core's sign-in proxy first, then the page through it.
+    // The core's sign-in proxy first — the override must be APPLIED before
+    // the first page request starts (the reference awaits the callback too):
+    // loading early races the proxy and the request goes out direct, where
+    // Mozilla's page is unreachable.
     LaunchedEffect(reloadTick) {
-        if (reloadTick == 0) {
-            errorText = ""
-            lastToken = ""
-            finished = false
+        errorText = ""
+        lastToken = ""
+        finished = false
+        if (!proxyOpen) {
             val address = engine?.openSignInProxy(ctx)?.getOrNull()
-            if (address != null) {
-                proxyOpen = true
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            if (address == null) {
+                errorText = if (isFa) {
+                    "هسته موزیلا در دسترس نیست — ورود دستی را بزنید"
+                } else {
+                    "The Mozilla core is unreachable — use manual sign-in"
+                }
+                return@LaunchedEffect
+            }
+            proxyOpen = true
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                suspendCoroutine { cont ->
                     ProxyController.getInstance().setProxyOverride(
                         ProxyConfig.Builder().addProxyRule(address).build(),
                         ContextCompat.getMainExecutor(ctx),
-                    ) { proxySet = true }
+                    ) {
+                        proxySet = true
+                        cont.resume(Unit)
+                    }
                 }
             }
-            status = if (isFa) {
-                "در صفحهٔ موزیلا وارد شوید — صفحه را باز نگه دارید"
-            } else {
-                "Sign in on Mozilla's page — keep it open"
-            }
+        }
+        status = if (isFa) {
+            "در صفحهٔ موزیلا وارد شوید — صفحه را باز نگه دارید"
+        } else {
+            "Sign in on Mozilla's page — keep it open"
         }
         webViewRef?.loadUrl(loginUrl)
     }
@@ -323,6 +341,40 @@ fun MozillaBrowserSignIn(
                 // installs itself only once.
                 view?.evaluateJavascript(hookJs, null)
             }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: android.webkit.WebResourceRequest?,
+                error: android.webkit.WebResourceError?,
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true && errorText.isEmpty()) {
+                    val desc = error?.description?.toString().orEmpty()
+                    AppLog.warn(LogCategory.MOZILLA, "sign-in WebView main-frame error: $desc")
+                    errorText = if (isFa) {
+                        "صفحه موزیلا باز نشد — اینترنت/پروکسی ($desc)"
+                    } else {
+                        "Mozilla's page failed to load — network/proxy ($desc)"
+                    }
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: android.webkit.WebResourceRequest?,
+                errorResponse: android.webkit.WebResourceResponse?,
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                val code = errorResponse?.statusCode ?: 0
+                if (request?.isForMainFrame == true && code >= 400 && errorText.isEmpty()) {
+                    AppLog.warn(LogCategory.MOZILLA, "sign-in WebView HTTP $code on ${request.url}")
+                    errorText = if (isFa) {
+                        "پاسخ خطا از مسیر ورود (HTTP $code) — ورود دستی را بزنید"
+                    } else {
+                        "Sign-in path returned HTTP $code — use manual sign-in"
+                    }
+                }
+            }
         }
     }
 
@@ -409,7 +461,10 @@ fun MozillaBrowserSignIn(
                         label = if (isFa) "بستن" else "Close",
                         color = AimobixColors.ErrorRed,
                         modifier = Modifier.weight(1f),
-                        onClick = onDismiss,
+                        onClick = {
+                            cleanup(true)
+                            onDismiss()
+                        },
                     )
                 }
             } else {
