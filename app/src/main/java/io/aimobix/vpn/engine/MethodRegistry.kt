@@ -14,7 +14,7 @@ object MethodRegistry {
     private val engines: List<VpnMethodEngine> = listOf(
         LanternEngine(),
         ProtonEngine(),
-        // Mozilla: arman-vpn core.aar + hev-socks5-tunnel (preview stub reports unavailable).
+        // Mozilla: bundled core.aar + hev-socks5-tunnel (preview stub reports unavailable).
         io.aimobix.vpn.mozilla.MozillaEngine(),
         // DnsScannerEngine temporarily removed from the roster (user request, 2026-12-15):
         // its classes stay in the tree, only the method entry is unregistered.

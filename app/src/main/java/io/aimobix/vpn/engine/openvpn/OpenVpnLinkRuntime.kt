@@ -14,7 +14,7 @@ package io.aimobix.vpn.engine.openvpn
  *    alike (the server answers the reset, then no TLS record ever comes back). A TCP stream is
  *    what [OpenVpnSplitRelay] can reshape into misaligned segments.
  *
- * Pattern adapted from mlmvpn's ProfileRuntime (GPL-3.0), used as a reference per the
+ * Pattern adapted from an open-source GPL-3.0 reference implementation, used per the
  * project's policy; this is an independent implementation.
  */
 object OpenVpnLinkRuntime {

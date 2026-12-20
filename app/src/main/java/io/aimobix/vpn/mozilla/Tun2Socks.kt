@@ -5,7 +5,7 @@ import android.os.ParcelFileDescriptor
 /**
  * JNI bridge to the hev-socks5-tunnel native library: reads the TUN device we
  * establish and carries every TCP connection and UDP flow to the SOCKS5 endpoint
- * exposed by the arman-vpn Mozilla core (`core/mobile`).
+ * exposed by the bundled Mozilla core.
  *
  * The native library binds its methods to these exact static names when it
  * loads (`-DPKGNAME=io/aimobix.vpn.mozilla -DCLSNAME=Tun2Socks` in

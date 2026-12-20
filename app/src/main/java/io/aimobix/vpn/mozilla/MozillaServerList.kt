@@ -11,13 +11,13 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * Mozilla VPN server locations from Firefox Remote Settings — the same record
- * source the official Mozilla VPN app uses (`vpn-serverlist` bucket) — with a
- * bundled snapshot in assets/mozilla/vpn-serverlist.json so the method works
- * fully offline (round-9 point 9) and as a fallback when the live fetch fails.
+ * Server locations from the Firefox Remote Settings `vpn-serverlist` collection
+ * — the same record source the official Mozilla VPN client uses — with a bundled
+ * snapshot in assets/mozilla/vpn-serverlist.json so the method works fully
+ * offline and as a fallback when the live fetch fails.
  *
- * Every hostname is `*.m1.fastly-masque.net` on port 2499; the arman-vpn core
- * speaks Fastly MASQUE to those endpoints.
+ * EVERY record, city and server is kept (no sampling): one row per city-server,
+ * each on `*.m1.fastly-masque.net` port 2499. Quarantined servers are skipped.
  */
 object MozillaServerList {
     private const val REMOTE_URL =
@@ -27,22 +27,25 @@ object MozillaServerList {
     private const val FETCH_TIMEOUT_MS = 12_000L
 
     /**
-     * Firefox version the core pretends to be. Remote Settings records can carry
-     * an `env.version|versionCompare("...") >= 0` filter so entries meant for
-     * newer app versions stay hidden from older clients.
+     * Firefox version the core reports. Remote Settings records can carry an
+     * `env.version|versionCompare("...") OP N` filter so entries meant for newer
+     * clients stay hidden from older ones.
      */
     private const val DEFAULT_FIREFOX_VERSION = "160.0a1"
 
-    data class MozillaLocation(
-        val tag: String,       // country code, e.g. "DE" — the unit of selection
-        val country: String,   // display name, e.g. "Germany"
-        val city: String,      // primary city display name
-        val hostname: String,  // e.g. "de01.m1.fastly-masque.net"
+    data class MozillaServer(
+        val tag: String,       // "DE/MUC" — country/city; selection maps to the country
+        val countryCode: String,
+        val country: String,
+        val city: String,      // city code when the record's city name equals the country
+        val hostname: String,
         val port: Int,
-    )
+    ) {
+        val countryTag: String get() = countryCode
+    }
 
-    /** Loads the location list: live Remote Settings first, bundled snapshot as fallback. */
-    fun load(context: Context, fetchRemote: Boolean = true): List<MozillaLocation> {
+    /** Loads every server: live Remote Settings first, bundled snapshot as fallback. */
+    fun load(context: Context, fetchRemote: Boolean = true): List<MozillaServer> {
         if (fetchRemote) {
             runCatching { fetchRemote() }.getOrNull()?.let { remote ->
                 if (remote.isNotEmpty()) return remote
@@ -59,7 +62,7 @@ object MozillaServerList {
         .callTimeout(FETCH_TIMEOUT_MS + 4_000L, TimeUnit.MILLISECONDS)
         .build()
 
-    private fun fetchRemote(): List<MozillaLocation>? {
+    private fun fetchRemote(): List<MozillaServer>? {
         val request = Request.Builder().url(REMOTE_URL).get().build()
         client().newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
@@ -74,43 +77,55 @@ object MozillaServerList {
     private fun bundledJson(context: Context): String =
         context.assets.open(BUNDLED_ASSET).bufferedReader().use { it.readText() }
 
-    /** Parses the Remote Settings payload; returns one row per country (first city wins). */
-    internal fun parse(json: String): List<MozillaLocation> {
-        val records = JSONObject(json).getJSONArray("records")
-        val byCountry = LinkedHashMap<String, MozillaLocation>()
+    /** Parses the Remote Settings payload into one row per city-server. */
+    internal fun parse(json: String): List<MozillaServer> {
+        val root = JSONObject(json)
+        val records: JSONArray = when {
+            root.has("records") -> root.getJSONArray("records")
+            root.has("data") -> root.getJSONArray("data") // single-chunk responses
+            else -> JSONArray()
+        }
+        val out = ArrayList<MozillaServer>(64)
+        val seenCountry = HashSet<String>()
         for (i in 0 until records.length()) {
             val record = records.optJSONObject(i) ?: continue
             val code = record.optString("code").trim()
-            if (code.isEmpty() || code == "REC") continue // "REC" = Recommended Location (auto row)
+            if (code.isEmpty() || code == "REC") continue // "REC" = recommended location (auto row)
             if (!passesVersionFilter(record.optString("filter_expression"))) continue
+            if (!seenCountry.add(code)) continue // second record for a country (anycast) — first wins
             val country = record.optString("name").ifBlank { code }
-            if (byCountry.containsKey(code)) continue // dedupe: first record wins (drops the US anycast duplicate)
             val cities = record.optJSONArray("cities") ?: continue
-            var hostname = ""
-            var port = DEFAULT_PORT
-            var city = country
-            run breaking@{
-                for (c in 0 until cities.length()) {
-                    val cityObj = cities.optJSONObject(c) ?: continue
-                    val servers = cityObj.optJSONArray("servers") ?: continue
-                    if (servers.length() == 0) continue
-                    val server = servers.optJSONObject(0) ?: continue
-                    hostname = server.optString("hostname")
-                    port = server.optInt("port", DEFAULT_PORT)
-                    city = cityObj.optString("name").ifBlank { country }
-                    if (hostname.isNotEmpty()) return@breaking
+            for (c in 0 until cities.length()) {
+                val cityObj = cities.optJSONObject(c) ?: continue
+                val cityCode = cityObj.optString("code").ifBlank { code }
+                val cityNameRaw = cityObj.optString("name").ifBlank { cityCode }
+                val city = if (cityNameRaw.equals(country, ignoreCase = true)) cityCode else cityNameRaw
+                val servers = cityObj.optJSONArray("servers") ?: continue
+                for (s in 0 until servers.length()) {
+                    val server = servers.optJSONObject(s) ?: continue
+                    if (server.optBoolean("quarantined", false)) continue
+                    val hostname = server.optString("hostname")
+                    if (hostname.isBlank()) continue
+                    val port = server.optInt("port", DEFAULT_PORT)
+                    out.add(
+                        MozillaServer(
+                            tag = "$code/$cityCode",
+                            countryCode = code,
+                            country = country,
+                            city = city,
+                            hostname = hostname,
+                            port = port,
+                        ),
+                    )
                 }
             }
-            if (hostname.isEmpty()) continue
-            byCountry[code] = MozillaLocation(code, country, city, hostname, port)
         }
-        return byCountry.values.toList()
+        return out
     }
 
     /**
      * Evaluates the Remote Settings `env.version|versionCompare("X") OP N`
-     * filter (e.g. `env.version|versionCompare("151.0a1") >= 0`) against
-     * [DEFAULT_FIREFOX_VERSION]. Records without such a filter always pass.
+     * filter against [DEFAULT_FIREFOX_VERSION]. Records without one always pass.
      */
     private fun passesVersionFilter(expression: String): Boolean {
         if (expression.isBlank()) return true
@@ -139,21 +154,22 @@ object MozillaServerList {
         return 0
     }
 
-    /** Rows for the server-configs sheet (auto row is synthesized by the sheet itself). */
-    fun toServerConfigItems(locations: List<MozillaLocation>, selectedTag: String): List<ServerConfigItem> =
-        locations.map { loc ->
+    /** Rows for the server-configs sheet (the sheet synthesizes the auto row). */
+    fun toServerConfigItems(servers: List<MozillaServer>, selectedTag: String): List<ServerConfigItem> =
+        servers.map { srv ->
             ServerConfigItem(
-                tag = loc.tag,
+                tag = srv.tag,
                 type = "muz",
-                country = loc.country,
-                countryCode = loc.tag,
-                city = loc.city,
-                serverHost = loc.hostname,
-                serverPort = loc.port,
+                country = srv.country,
+                countryCode = srv.countryCode,
+                city = srv.city,
+                serverHost = srv.hostname,
+                serverPort = srv.port,
                 protocolBadge = "MASQUE",
                 protocolKind = "masque",
                 isLantern = false,
-                isSelected = loc.tag == selectedTag,
+                isSelected = srv.tag == selectedTag || srv.countryTag == selectedTag,
+                serverName = srv.hostname,
             )
         }
 }

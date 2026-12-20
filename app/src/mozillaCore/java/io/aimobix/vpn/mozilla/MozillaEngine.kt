@@ -33,14 +33,15 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Mozilla VPN method: the arman-vpn Firefox core (gomobile bind, core.aar) plus
- * hev-socks5-tunnel. We run the tunnel exactly like arman's CoreService does:
- * the Go core owns selection/pool/sign-in/relay and exposes a SOCKS5 endpoint;
- * we establish the TUN with its generated config and hand the fd to Tun2Socks,
- * which carries every flow over MASQUE to the selected Fastly relay.
+ * Mozilla VPN method: the bundled Firefox core (gomobile bind, core.aar) plus
+ * hev-socks5-tunnel. The Go core owns selection/pool/sign-in/relay and exposes
+ * a SOCKS5 endpoint; we establish the TUN with its generated config and hand
+ * the fd to Tun2Socks, which carries every flow over MASQUE to the selected
+ * Fastly relay.
  */
 class MozillaEngine : VpnMethodEngine {
     override val descriptor = VpnMethodDescriptor(
@@ -110,11 +111,12 @@ class MozillaEngine : VpnMethodEngine {
     /** Applies the saved location through the core's dashboard API (fastest = empty country). */
     private fun applyLocation(context: Context, tag: String) {
         if (tag == "fastest" || tag == "auto" || tag.isBlank()) return
+        val country = tag.substringBefore('/') // "DE/MUC" -> country code the API expects
         runCatching {
             val token = File(dataDir(context), "local-api.token").takeIf { it.exists() }
                 ?.readText()?.trim().orEmpty()
             val address = mobile.Mobile.dashboardAddress().ifBlank { return }
-            val body = JSONObject().put("country", tag).toString()
+            val body = JSONObject().put("country", country).toString()
             val client = OkHttpClient.Builder()
                 .connectTimeout(2, TimeUnit.SECONDS)
                 .readTimeout(3, TimeUnit.SECONDS)
@@ -128,6 +130,87 @@ class MozillaEngine : VpnMethodEngine {
                 if (!r.isSuccessful) AppLog.warn(LogCategory.MOZILLA, "location POST HTTP ${r.code}")
             }
         }.onFailure { AppLog.warn(LogCategory.MOZILLA, "applyLocation($tag) failed: ${it.message}") }
+    }
+
+    /**
+     * GET the core's full config, let [mutate] edit it, PUT it back — the same
+     * GET/modify/PUT round-trip the bundled dashboard performs.
+     */
+    private fun updateCoreConfig(context: Context, mutate: (JSONObject) -> Unit) {
+        runCatching {
+            val token = File(dataDir(context), "local-api.token").takeIf { it.exists() }
+                ?.readText()?.trim().orEmpty()
+            val address = mobile.Mobile.dashboardAddress().ifBlank { return }
+            val client = OkHttpClient.Builder()
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build()
+            fun auth(b: Request.Builder): Request.Builder =
+                b.apply { if (token.isNotEmpty()) header("X-Local-Token", token) }
+            val get = auth(Request.Builder().url("http://$address/api/settings")).build()
+            client.newCall(get).execute().use { r ->
+                if (!r.isSuccessful) {
+                    AppLog.warn(LogCategory.MOZILLA, "settings GET HTTP ${r.code}")
+                    return
+                }
+                val payload = r.body?.string() ?: return
+                val config = JSONObject(payload).getJSONObject("config")
+                mutate(config)
+                val putBody = JSONObject().put("config", config).toString()
+                val put = auth(
+                    Request.Builder()
+                        .url("http://$address/api/settings")
+                        .post(putBody.toRequestBody("application/json".toMediaType())),
+                ).build()
+                client.newCall(put).execute().use { pr ->
+                    if (!pr.isSuccessful) {
+                        AppLog.warn(LogCategory.MOZILLA, "settings PUT HTTP ${pr.code}")
+                    } else {
+                        ConnectTrace.record("Mozilla core settings updated")
+                    }
+                }
+            }
+        }.onFailure { AppLog.warn(LogCategory.MOZILLA, "core settings update failed: ${it.message}") }
+    }
+
+    /**
+     * Global AdBlock -> the core's DNS servers: a filtering DoH resolver that
+     * blocks ads, trackers and malware for EVERY device traffic (real blocking,
+     * not a cosmetic toggle). Turning AdBlock off restores the plain system DNS.
+     */
+    private fun applyDnsPolicy(context: Context, policy: GlobalVpnPolicy) {
+        if (!mobile.Mobile.running()) return
+        val prefs = prefs(context)
+        val wasPushed = prefs.getBoolean(KEY_PUSHED_BLOCKING_DNS, false)
+        if (policy.blockAds && !wasPushed) {
+            updateCoreConfig(context) { config ->
+                val dns = config.optJSONObject("dns") ?: JSONObject().also { config.put("dns", it) }
+                dns.put("servers", JSONArray().put(BLOCKING_DOH))
+                dns.put("fallback_to_system", true)
+            }
+            prefs.edit().putBoolean(KEY_PUSHED_BLOCKING_DNS, true).apply()
+            AppLog.info(LogCategory.MOZILLA, "AdBlock DNS enabled")
+        } else if (!policy.blockAds && wasPushed) {
+            updateCoreConfig(context) { config ->
+                val dns = config.optJSONObject("dns") ?: return@updateCoreConfig
+                dns.put("servers", JSONArray())
+            }
+            prefs.edit().putBoolean(KEY_PUSHED_BLOCKING_DNS, false).apply()
+            AppLog.info(LogCategory.MOZILLA, "AdBlock DNS disabled")
+        }
+    }
+
+    override fun onPhysicalNetworkChanged(online: Boolean) {
+        runCatching {
+            if (mobile.Mobile.running()) mobile.Mobile.networkChanged(online)
+        }.onFailure { AppLog.warn(LogCategory.MOZILLA, "networkChanged($online) failed: ${it.message}") }
+    }
+
+    override suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean) {
+        withContext(Dispatchers.IO) {
+            val ctx = appContext() ?: return@withContext
+            applyDnsPolicy(ctx, policy)
+        }
     }
 
     // ---------------------------------------------------------------- engine contract
@@ -166,6 +249,7 @@ class MozillaEngine : VpnMethodEngine {
 
         val selected = selectedTag(context)
         applyLocation(context, selected)
+        applyDnsPolicy(context, policy)
         mobile.Mobile.setOn(true)
         mobile.Mobile.connect()
         started.set(true)
@@ -384,5 +468,9 @@ class MozillaEngine : VpnMethodEngine {
     companion object {
         const val ID = "mozilla"
         private const val KEY_SELECTED = "selected_location"
+        private const val KEY_PUSHED_BLOCKING_DNS = "pushed_blocking_dns"
+
+        /** Filtering DoH resolver: ads, trackers and malware, no content filters. */
+        private const val BLOCKING_DOH = "https://dns.adguard-dns.com/dns-query"
     }
 }

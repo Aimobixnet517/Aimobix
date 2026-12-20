@@ -10,7 +10,7 @@ plugins {
 // Automatically wire the real Lantern native engine when app/libs/liblantern.aar is present.
 val lanternAarFile = file("libs/liblantern.aar")
 val hasLanternAar = lanternAarFile.exists()
-// Mozilla method: the arman-vpn Go core (gomobile bind) built by CI into libs/core.aar.
+// Mozilla method: the bundled Go core (gomobile bind) built by CI into libs/core.aar.
 val mozillaCoreAarFile = file("libs/core.aar")
 val hasMozillaCoreAar = mozillaCoreAarFile.exists()
 

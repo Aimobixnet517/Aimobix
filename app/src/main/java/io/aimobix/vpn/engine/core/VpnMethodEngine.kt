@@ -30,6 +30,9 @@ interface VpnMethodEngine {
     suspend fun refreshConfig()
     suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean = false) {}
 
+    /** Physical uplink changed (Wi-Fi <-> H+/5G handover, loss, recovery). */
+    fun onPhysicalNetworkChanged(online: Boolean) {}
+
     /** Server/config listing & manual refresh/update + live latency probing. */
     // A missing filter defaults to Proton's primary tab; a full scan must be explicit (`all`).
     suspend fun refreshServerConfigs(fetchRemote: Boolean = false, protocolFilter: String = "wireguard"): List<ServerConfigItem> = emptyList()

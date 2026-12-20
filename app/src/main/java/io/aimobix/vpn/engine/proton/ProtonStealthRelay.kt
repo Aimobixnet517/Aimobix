@@ -34,7 +34,7 @@ import kotlin.concurrent.thread
 /**
  * Pure-Kotlin Proton Stealth + multi-lane race relay running inside `:proton`.
  *
- * Field measurements on censored IPv6 cellular lines (referencing `mlmvpn/mlmvpn_android`)
+ * Field measurements on censored IPv6 cellular lines (from open-source reference data)
  * proved that Proton's IPv4 addresses often answer a single WireGuard handshake and then
  * blackhole all subsequent data packets, while the same servers' **IPv6** addresses wrapped
  * in **Proton Stealth** (WireGuard inside TLS on TCP 443 with TunSafe 2-byte framing) carry
@@ -546,7 +546,7 @@ class ProtonStealthRelay(
                 }
                 if (raceFirstSendMs == 0L) raceFirstSendMs = now
                 if (isInit && raceInitOfferedMs == 0L) raceInitOfferedMs = now
-                // Active race narrowing (ported from mlmvpn ProtonStealth):
+                // Active race narrowing (from the reference race design):
                 // drop the quickest lane when it carries no real data back (one-way filter blackhole)
                 // so slower TLS/IPv6 Stealth lanes receive the next initiation & answer!
                 if (!raceNarrowing) {

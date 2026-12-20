@@ -28,7 +28,7 @@ import kotlin.concurrent.thread
  * server, which therefore sees an ordinary client. Past that budget the relay is a plain copy in
  * both directions, so the session runs at direct speed.
  *
- * Pattern adapted from mlmvpn's OpenVpnSplitRelay (GPL-3.0), used as a reference per the
+ * Pattern adapted from an open-source GPL-3.0 reference implementation, used per the
  * project's policy; this is an independent implementation of the same technique.
  */
 class OpenVpnSplitRelay(

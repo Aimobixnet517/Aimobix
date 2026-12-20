@@ -364,6 +364,8 @@ class AimobixVpnService : VpnService() {
     private fun onUnderlyingNetworkChanged(methodId: String, online: Boolean, reason: String) {
         networkRecoveryJob?.cancel()
         networkRecoveryJob = null
+        runCatching { MethodRegistry.engineFor(methodId).onPhysicalNetworkChanged(online) }
+            .onFailure { AppLog.warn(LogCategory.NET, "engine network-change hook failed: ${it.message}") }
         if (online) {
             // H+ / 5G / Wi-Fi handover: re-bind the VPN to the new physical uplink so the
             // platform routes new sockets (and validation) through it instead of the dead link.
