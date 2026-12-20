@@ -66,7 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
-import io.aimobix.vpn.engine.core.MethodRegistry
+import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.proton.ProtonEngine
 import io.aimobix.vpn.engine.proton.ProtonUiState
@@ -778,7 +778,7 @@ fun MethodSettingsSheet(
                                         text = when {
                                             acc.active -> if (isFa) "فعال" else "Active"
                                             acc.status == "ready" -> if (isFa) "آماده" else "Ready"
-                                            else -> acc.status,
+                                            else -> acc.status
                                         },
                                         fontSize = 10.5.sp,
                                         color = if (acc.active) AimobixColors.ConnectedGreen else AimobixColors.AmberGold,
