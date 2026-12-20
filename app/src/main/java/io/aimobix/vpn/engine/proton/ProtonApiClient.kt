@@ -481,7 +481,7 @@ object ProtonApiClient {
             for (base in API_BASE_URLS) {
                 for (ver in listOf(webVer, ProtonSession.FULL_LIST_APP_VERSION).distinct()) {
                     val reqBody = if (protonSettings != null) bodyWithFeatures else bodyFallback
-                    val req = Request.Builder()
+                    var req = Request.Builder()
                         .url("$base/api/vpn/v1/certificate")
                         .header("Accept", "application/vnd.protonmail.v1+json")
                         .header("Content-Type", "application/json")
@@ -501,22 +501,67 @@ object ProtonApiClient {
                         break
                     }
                     // If the server rejects Features schema (400/422), automatically retry bare Features: {}
+                    var omitFeatures = protonSettings == null
                     if ((res.code == 400 || res.code == 422) && protonSettings != null) {
-                        val retryReq = req.newBuilder().post(bodyFallback.toRequestBody(JSON_MEDIA)).build()
-                        res = runCatching { executeCancellable(retryReq) }.getOrDefault(res)
+                        omitFeatures = true
+                        req = req.newBuilder().post(bodyFallback.toRequestBody(JSON_MEDIA)).build()
+                        res = try {
+                            executeCancellable(req)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            res
+                        }
+                    }
+                    // A key already registered with Proton cannot be registered again (2500).
+                    // Try a fresh identity once on the same host, but do not persist it until
+                    // the certificate is accepted: a failed request must not destroy the old key.
+                    var candidate = active
+                    val error = runCatching { JSONObject(res.body) }.getOrNull()
+                    val keyConflict = ProtonCertificateRecoveryPolicy.isFingerprintConflict(
+                        res.code, error?.optInt("Code") ?: 0, error?.optString("Error").orEmpty(),
+                    )
+                    if (keyConflict) {
+                        AppLog.warn(LogCategory.PROTON, "Certificate key fingerprint conflict; retrying once with a new identity")
+                        candidate = ensureKeyPair(active.copy(
+                            ed25519SeedBase64 = "",
+                            ed25519PublicPem = "",
+                        ), persist = false)
+                        val retryBody = buildCertificateRequestJson(
+                            candidate.ed25519PublicPem, candidate.deviceName,
+                            if (omitFeatures) null else protonSettings,
+                        )
+                        req = req.newBuilder().post(retryBody.toRequestBody(JSON_MEDIA)).build()
+                        res = try {
+                            executeCancellable(req)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            AppLog.warn(LogCategory.PROTON, "Certificate key retry failed: ${t.javaClass.simpleName}")
+                            return@withContext active to "WireGuard certificate key conflict; retry could not reach Proton"
+                        }
                     }
                     if (res.code in 200..299 && res.body.isNotBlank()) {
                         val parsed = parseCertificateJson(res.body)
                         if (parsed.first) {
-                            active = active.copy(
+                            active = candidate.copy(
                                 certRegistered = true,
-                                certificateId = parsed.second.ifBlank { active.certificateId },
+                                certificateId = parsed.second.ifBlank { candidate.certificateId },
                                 certExpiresAtEpochMs = parsed.third,
                             )
                             ProtonStore.saveSession(active)
                             AppLog.info(LogCategory.PROTON, "Ed25519 cert registered via $base ($ver)")
                             return@withContext active to null
                         }
+                    }
+                    if (keyConflict) {
+                        AppLog.warn(LogCategory.PROTON, "Certificate key retry failed: HTTP ${res.code}")
+                        val message = if (res.code == 401 || res.code == 403) {
+                            "WireGuard key conflict; Proton also rejected the session (HTTP ${res.code}). Sign in and sync again."
+                        } else {
+                            "WireGuard key conflict; new key registration failed (HTTP ${res.code}). Please retry."
+                        }
+                        return@withContext active to message
                     }
                     val errMsg = "Certificate HTTP ${res.code} ($base): ${res.body.take(100)}"
                     lastErr = errMsg

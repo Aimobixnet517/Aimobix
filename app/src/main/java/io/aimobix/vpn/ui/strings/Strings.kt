@@ -144,7 +144,7 @@ data class AimobixCopy(
 )
 
 private val PersianCopy = AimobixCopy(
-    appName = "Aimobix 1.0.0",
+    appName = "Aimobix",
     home = "خانه",
     settings = "تنظیمات",
     methodsTitle = "متود اتصال",
@@ -278,7 +278,7 @@ private val PersianCopy = AimobixCopy(
 )
 
 private val EnglishCopy = AimobixCopy(
-    appName = "Aimobix 1.0.0",
+    appName = "Aimobix",
     home = "Home",
     settings = "Settings",
     methodsTitle = "Connection Method",
