@@ -2,6 +2,7 @@ package io.aimobix.vpn.ui.screens
 
 import android.content.Intent
 import android.graphics.Bitmap
+import io.aimobix.vpn.BuildConfig
 import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -1058,9 +1059,9 @@ fun SettingsScreen(
             }
         }
 
-        // Clean phone version footer — ONLY Aimobix + Version 1.0.0 (no draft word!)
+        // Show the app name and release version without build metadata.
         Text(
-            text = "${copy.appName} • ${copy.versionLabel}",
+            text = "${copy.appName} ${BuildConfig.VERSION_NAME.substringBefore(" (")}",
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             color = AimobixColors.TextSecondary.copy(alpha = 0.72f),

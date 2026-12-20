@@ -38,6 +38,9 @@ jobs:
       - name: Checkout Aimobix
         uses: actions/checkout@v4
 
+      - name: Check Mozilla JNI bridge contract
+        run: python3 tests/test_mozilla_jni_contract.py
+
       - name: Free disk space on hosted runner
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
@@ -801,7 +804,15 @@ jobs:
                   assert b'Java_mz_Seq_init' in b, f'{path}:{n}: Java_mz_Seq_init missing (device would crash)'
                   assert b'Java_go_' not in b, f'{path}:{n}: unshaded go JNI symbol present'
                   assert b'Java_mz_Universe__1init' in b, f'{path}:{n}: Universe JNI init missing'
-              dex = z.read('classes.dex')
+              bridges = [n for n in names if n.startswith('lib/') and n.endswith('/libhev-socks5-tunnel.so')]
+              assert bridges, f'{path}: Mozilla TUN bridge is missing'
+              for n in bridges:
+                  bridge = z.read(n)
+                  assert b'io/aimobix/vpn/mozilla/Tun2Socks' in bridge, f'{path}:{n}: wrong JNI class'
+                  for method in (b'TProxyStartService', b'TProxyStopService', b'TProxyIsRunning', b'TProxyGetStats'):
+                      assert method in bridge, f'{path}:{n}: missing JNI method {method!r}'
+              dex = b''.join(z.read(n) for n in names if n.startswith('classes') and n.endswith('.dex'))
+              assert b'Lio/aimobix/vpn/mozilla/Tun2Socks;' in dex, f'{path}: bridge class missing from dex'
               assert b'mozgo' in dex, f'{path}: classes.dex lacks loadLibrary("mozgo")'
               assert b'Lmz/Seq;' in dex, f'{path}: classes.dex lacks mz/Seq'
           print(f'::notice title=APK::verified {path.split("/")[-1]} ABIs={sorted(libabis)} mozgo-symbol=OK')
@@ -810,9 +821,9 @@ jobs:
           }
 
           Vc="${AIMOBIX_VERSION_CODE}"
-          package_one "/tmp/stage-arm64-v8a.apk"    "Aimobix.apk"   "arm64-v8a"          "armeabi-v7a"
-          package_one "/tmp/stage-armeabi-v7a.apk"  "Aimobix-1.0.0-Vc${Vc}-armeabi-v7a.apk" "armeabi-v7a"        "arm64-v8a"
-          package_one "/tmp/stage-universal.apk"    "Aimobix-1.0.0-Vc${Vc}-universal.apk"   "arm64-v8a,armeabi-v7a" ""
+          package_one "/tmp/stage-arm64-v8a.apk"    "Aimobix-arm64-v8a.apk"   "arm64-v8a"          "armeabi-v7a"
+          package_one "/tmp/stage-armeabi-v7a.apk"  "Aimobix-armeabi-v7a.apk" "armeabi-v7a"        "arm64-v8a"
+          package_one "/tmp/stage-universal.apk"    "Aimobix-universal.apk"   "arm64-v8a,armeabi-v7a" ""
 
           (cd dist-apks && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
           cat dist-apks/SHA256SUMS.txt
@@ -825,9 +836,9 @@ jobs:
           set -euo pipefail
           TAG="v1.0.0-draft"
           Vc="${{ github.run_number }}"
-          ARM64="Aimobix.apk"
-          V7A="Aimobix-1.0.0-Vc${Vc}-armeabi-v7a.apk"
-          UNIVERSAL="Aimobix-1.0.0-Vc${Vc}-universal.apk"
+          ARM64="Aimobix-arm64-v8a.apk"
+          V7A="Aimobix-armeabi-v7a.apk"
+          UNIVERSAL="Aimobix-universal.apk"
           NOTES="Aimobix 1.0.0 — Draft Vc${Vc} (arm64-v8a / armeabi-v7a / universal)"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release delete "${TAG}" --yes || true

@@ -3,6 +3,7 @@ package io.aimobix.vpn.mozilla
 import android.content.Context
 import android.net.VpnService
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import io.aimobix.vpn.BuildConfig
 import io.aimobix.vpn.engine.core.MethodCapabilities
@@ -74,6 +75,7 @@ class MozillaEngine : VpnMethodEngine {
 
     @Volatile private var lastExit: String = ""
     @Volatile private var tunUp: Boolean = false
+    private var tunDescriptor: ParcelFileDescriptor? = null
 
     /** Rows currently shown in the configs sheet; probed in place and republished. */
     @Volatile private var cachedItems: List<ServerConfigItem> = emptyList()
@@ -433,12 +435,17 @@ class MozillaEngine : VpnMethodEngine {
         runCatching {
             // The dashboard must work before the first connect too (account
             // sign-in, settings): boot the daemon on demand, proxy stays off.
-            ensureCore(context, on = false)
+            check(ensureCore(context, on = false)) { "Mozilla core failed to start" }
+            // Startup is asynchronous; the dashboard address/token may not exist yet.
+            var address = ""
+            val deadline = SystemClock.elapsedRealtime() + 3_000
+            while (address.isBlank() && SystemClock.elapsedRealtime() < deadline) {
+                address = mobile.Mobile.dashboardAddress()
+                if (address.isBlank()) delay(100)
+            }
+            check(address.isNotBlank()) { "core dashboard is not running" }
             val token = File(dataDir(context), "local-api.token").takeIf { it.exists() }
                 ?.readText()?.trim().orEmpty()
-            val address = mobile.Mobile.dashboardAddress().ifBlank {
-                error("core dashboard is not running")
-            }
             val client = OkHttpClient.Builder()
                 .connectTimeout(3, TimeUnit.SECONDS)
                 .readTimeout(8, TimeUnit.SECONDS)
@@ -448,7 +455,7 @@ class MozillaEngine : VpnMethodEngine {
             when (method) {
                 "POST" -> builder.post((body ?: "{}").toRequestBody("application/json".toMediaType()))
                 "PUT" -> builder.put((body ?: "{}").toRequestBody("application/json".toMediaType()))
-                "DELETE" -> builder.delete()
+                "DELETE" -> builder.delete((body ?: "{}").toRequestBody("application/json".toMediaType()))
                 else -> builder.get()
             }
             client.newCall(builder.build()).execute().use { r ->
@@ -507,6 +514,9 @@ class MozillaEngine : VpnMethodEngine {
             // Recovery/restart path: never stack a second bridge on a live TUN.
             runCatching { Tun2Socks.stop() }
         }
+        // A previous attempt may have left its descriptor behind even if the worker exited.
+        tunDescriptor?.close()
+        tunDescriptor = null
 
         // No usable account -> refuse BEFORE the TUN comes up. A TUN whose core
         // is waiting blackholes all traffic; that must never look connected.
@@ -556,9 +566,15 @@ class MozillaEngine : VpnMethodEngine {
 
         val tun = builder.establish()
             ?: throw IllegalStateException("VPN permission was revoked before TUN establishment")
-        if (!Tun2Socks.start(configPath, tun)) {
-            tun.close()
-            throw IllegalStateException("Mozilla TUN bridge (hev-socks5-tunnel) did not start")
+        try {
+            if (!Tun2Socks.start(configPath, tun)) {
+                throw IllegalStateException("Mozilla TUN bridge (hev-socks5-tunnel) did not start")
+            }
+            // Keep the descriptor alive for as long as the native worker uses its fd.
+            tunDescriptor = tun
+        } catch (t: Throwable) {
+            runCatching { tun.close() }
+            throw t
         }
         tunUp = true
         ConnectTrace.record("Mozilla TUN up (mtu=$mtu, config=$configPath)")
@@ -607,6 +623,9 @@ class MozillaEngine : VpnMethodEngine {
         runCatching { Tun2Socks.stop() }
             .onSuccess { ConnectTrace.record("Mozilla TUN bridge stopped") }
             .onFailure { AppLog.warn(LogCategory.MOZILLA, "tun bridge stop: ${it.message}") }
+        runCatching { tunDescriptor?.close() }
+            .onFailure { AppLog.warn(LogCategory.MOZILLA, "tun close: ${it.message}") }
+        tunDescriptor = null
         runCatching {
             if (mobile.Mobile.running()) mobile.Mobile.setOn(false)
         }
