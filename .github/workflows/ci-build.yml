@@ -135,21 +135,16 @@ jobs:
         if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          exec 3>&1
           PHASE=start
-          on_err() {
-            {
-              echo "::error::core.aar build failed during phase: ${PHASE}"
-              if [ -f /tmp/corebuild.log ]; then
-                tail -n 80 /tmp/corebuild.log | sed 's/^/::error::/'
-              fi
-            } >&3
+          fail() {
+            LOG_TAIL="$(tail -n 60 /tmp/corebuild.log 2>/dev/null | tr '\n' '\001' | sed 's/\001/%0A/g')"
+            echo "::error::core.aar build failed during phase: ${PHASE}%0A${LOG_TAIL}"
+            exit 1
           }
-          trap on_err ERR
+          trap fail ERR
           export PATH="$(go env GOPATH)/bin:$PATH"
           {
             PHASE=clone
-            echo "phase=$PHASE"
             git clone https://github.com/armanlife/arman-vpn-client /tmp/arman-vpn
             git -C /tmp/arman-vpn checkout --detach "${ARMAN_VPN_SHA}"
             export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
@@ -157,60 +152,78 @@ jobs:
               export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/28.2.13676358"
             fi
             PHASE=go-install
-            echo "phase=$PHASE"
             GOMOBILE_VERSION="v0.0.0-20260908204917-8b95e45f8d3e"
             go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
             PHASE=gomobile-bind
-            echo "phase=$PHASE"
             cd /tmp/arman-vpn/core
             # -javapkg isolates every generated class under io.aimobix.mozilla (same
             # mechanism liblantern.aar uses with lantern.io) so the two gomobile
             # outputs never collide at dex time.
             "$(go env GOPATH)/bin/gomobile" bind -target=android -androidapi 24 -trimpath -javapkg=io.aimobix.mozilla -o core.aar ./mobile
-            PHASE=shade
-            echo "phase=$PHASE"
-            # gomobile always names the native lib libgojni.so, and liblantern.aar
-            # already ships one: rename this copy to libmozgo.so and rewrite the
-            # System.loadLibrary("gojni") constant inside classes.jar to "mozgo"
-            # (same-length byte swap keeps the class files structurally valid).
-            python3 - <<'PY'
-          import os, zipfile
-          aar = "core.aar"
-          tmp = "core_shaded"
-          with zipfile.ZipFile(aar) as z:
-              z.extractall(tmp)
-          renamed = 0
-          libdir = os.path.join(tmp, "lib")
-          for abi in sorted(os.listdir(libdir)):
-              p = os.path.join(libdir, abi, "libgojni.so")
-              if os.path.exists(p):
-                  os.rename(p, os.path.join(libdir, abi, "libmozgo.so"))
-                  renamed += 1
-          assert renamed >= 3, f"expected libgojni.so in >=3 ABIs, renamed {renamed}"
-          cj = os.path.join(tmp, "classes.jar")
-          with zipfile.ZipFile(cj) as z:
-              entries = [(n, z.read(n)) for n in z.namelist()]
-          patched = 0
-          with zipfile.ZipFile(cj, "w", zipfile.ZIP_DEFLATED) as z:
-              for name, data in entries:
-                  if name.endswith(".class") and b"gojni" in data:
-                      data = data.replace(b"gojni", b"mozgo")
-                      patched += 1
-                  z.writestr(name, data)
-          assert patched >= 1, "no class referenced gojni"
-          with zipfile.ZipFile(aar, "w", zipfile.ZIP_DEFLATED) as z:
-              for root, _, files in os.walk(tmp):
-                  for f in files:
-                      fp = os.path.join(root, f)
-                      z.write(fp, os.path.relpath(fp, tmp))
-          print(f"shaded core.aar: {renamed} libs renamed, {patched} classes patched")
-          PY
-            PHASE=copy
-            echo "phase=$PHASE"
-            cp core.aar "${GITHUB_WORKSPACE}/app/libs/core.aar"
-            ls -lh "${GITHUB_WORKSPACE}/app/libs/core.aar"
+            ls -lh core.aar
           } > /tmp/corebuild.log 2>&1
-          echo "core.aar build phases all completed" >&3
+
+      - name: Shade core.aar (libgojni -> libmozgo vs liblantern)
+        if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd /tmp/arman-vpn/core
+          python3 - <<'PY'
+          import os, sys, zipfile, traceback
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          def summary(msg):
+              if summary_path:
+                  with open(summary_path, "a") as f:
+                      f.write(msg + "\n")
+          try:
+              aar = "core.aar"
+              with zipfile.ZipFile(aar) as z:
+                  names = z.namelist()
+              summary("### core.aar layout (%d entries)\n```\n%s\n```" % (len(names), "\n".join(names[:60])))
+              tmp = "core_shaded"
+              with zipfile.ZipFile(aar) as z:
+                  z.extractall(tmp)
+              renamed = 0
+              libdir = os.path.join(tmp, "lib")
+              abis = sorted(os.listdir(libdir)) if os.path.isdir(libdir) else []
+              for abi in abis:
+                  src = os.path.join(libdir, abi, "libgojni.so")
+                  if os.path.exists(src):
+                      os.rename(src, os.path.join(libdir, abi, "libmozgo.so"))
+                      renamed += 1
+              cj = os.path.join(tmp, "classes.jar")
+              with zipfile.ZipFile(cj) as z:
+                  entries = [(n, z.read(n)) for n in z.namelist()]
+              patched = 0
+              gojni_hits = [n for n, d in entries if n.endswith(".class") and b"gojni" in d]
+              with zipfile.ZipFile(cj, "w", zipfile.ZIP_DEFLATED) as z:
+                  for name, data in entries:
+                      if name.endswith(".class") and b"gojni" in data:
+                          data = data.replace(b"gojni", b"mozgo")
+                          patched += 1
+                      z.writestr(name, data)
+              with zipfile.ZipFile(aar, "w", zipfile.ZIP_DEFLATED) as z:
+                  for root, _, files in os.walk(tmp):
+                      for f in files:
+                          fp = os.path.join(root, f)
+                          z.write(fp, os.path.relpath(fp, tmp))
+              summary("shaded: abis=%s renamed=%d patched=%d" % (abis, renamed, patched))
+              print("::notice::shaded core.aar: abis=%s libs-renamed=%d classes-patched=%d" % (abis, renamed, patched))
+              problems = []
+              if renamed < 3:
+                  problems.append("renamed=%d (<3): lib layout was %s" % (renamed, abis))
+              if patched < 1:
+                  problems.append("patched=0: no class referenced 'gojni'; classes=%s" % [n for n, _ in entries][:40])
+              if problems:
+                  raise SystemExit("; ".join(problems))
+          except SystemExit:
+              raise
+          except Exception:
+              tb = traceback.format_exc()
+              summary("```traceback\n%s\n```" % tb)
+              print("::error::shade core.aar failed%0A" + tb.replace("\n", "%0A"))
+              sys.exit(1)
+          PY
 
       - name: Save Mozilla core AAR cache
         if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
