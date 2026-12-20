@@ -255,10 +255,25 @@ fun AimobixRoot(
         // A slow lookup from the previous engine must never overwrite the newer tunnel's result.
         ipRefreshJob?.cancel()
         ipRefreshJob = scope.launch {
-            ipInfo = ipInfo.copy(isRefreshing = true, errorMessage = null)
+            val mozillaConnected = vpnState.phase == ConnectionPhase.CONNECTED &&
+                vpnState.activeMethodId == MozillaEngine.ID
+            // The app is excluded from Mozilla's VPN to prevent a loop. Its direct
+            // IP is therefore NOT the VPN exit and must never be labelled as such.
+            ipInfo = if (mozillaConnected) IpInfo(isRefreshing = true)
+                     else ipInfo.copy(isRefreshing = true, errorMessage = null)
             if (settleDelayMs > 0L) delay(settleDelayMs)
             try {
-                val fresh = publicIpService.fetchCurrentIp()
+                val fresh = if (mozillaConnected) {
+                    val engine = MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine
+                    var exit: IpInfo? = null
+                    repeat(8) { attempt ->
+                        if (exit == null) {
+                            exit = engine?.readExitIp(context)?.getOrNull()
+                            if (exit == null && attempt < 7) delay(2_000)
+                        }
+                    }
+                    exit ?: IpInfo(errorMessage = "Mozilla exit IP is not available yet")
+                } else publicIpService.fetchCurrentIp()
                 ipInfo = if (fresh.ip.isNotBlank() || fresh.ipV4.isNotBlank() || fresh.ipV6.isNotBlank()) {
                     val primary = fresh.ip.ifBlank { fresh.ipV4.ifBlank { fresh.ipV6 } }
                     preferencesStore.saveLastIp(primary, fresh.countryCode, fresh.countryName, fresh.city)
@@ -396,7 +411,8 @@ fun AimobixRoot(
     }
 
     LaunchedEffect(ipSignal) {
-        if (ipSignal > 0L && settings.autoRefreshIp) {
+        if (ipSignal > 0L && (settings.autoRefreshIp || settings.selectedMethodId == MozillaEngine.ID ||
+                vpnState.activeMethodId == MozillaEngine.ID)) {
             refreshIpNow(settleDelayMs = 450L)
         }
     }
@@ -501,11 +517,7 @@ fun AimobixRoot(
                                 showReconnectNotice = false
                                 when (vpnState.phase) {
                                     ConnectionPhase.CONNECTED -> onRequestDisconnect()
-                                    ConnectionPhase.CONNECTING -> {
-                                        val elapsed = System.currentTimeMillis() - VpnStateBus.lastConnectAttemptMs
-                                        if (elapsed >= 1_500L) onRequestDisconnect()
-                                        else ConnectTrace.record("Ignored rapid double-tap (${elapsed}ms)")
-                                    }
+                                    ConnectionPhase.CONNECTING -> onRequestDisconnect()
                                     ConnectionPhase.DISCONNECTING -> {
                                         ConnectTrace.record("Disconnect already in progress")
                                     }

@@ -211,11 +211,13 @@ private fun ThemeMiniIconCard(
         ) {
             Canvas(modifier = Modifier.size(22.dp)) {
                 val fill = Brush.linearGradient(
-                    colors = listOf(palette.bright, palette.mid, palette.primary, palette.deep),
+                    colors = if (palette.id == "custom") listOf(palette.bright, palette.deep)
+                             else listOf(palette.bright, palette.mid, palette.primary, palette.deep),
                     start = Offset(0f, 0f),
                     end = Offset(size.width, size.height),
                 )
                 val path = androidx.compose.ui.graphics.Path().apply {
+                    fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
                     addPath(AimobixLogoVector.unitFullPath)
                     val sx = size.width / 100f
                     val sy = size.height / 100f

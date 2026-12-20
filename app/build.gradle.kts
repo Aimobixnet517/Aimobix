@@ -59,8 +59,8 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = aimobixVersionCode
-        // Shown in the system App info screen; CI appends the Vc build number.
-        versionName = "1.0.0" + (System.getenv("AIMOBIX_VERSION_CODE")?.let { " (Vc$it)" } ?: "")
+        // Keep the user-facing version clean; versionCode still increases for updates.
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

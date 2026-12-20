@@ -10,6 +10,7 @@ import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.engine.core.VpnMethodEngine
 import io.aimobix.vpn.model.GlobalVpnPolicy
+import io.aimobix.vpn.model.IpInfo
 import io.aimobix.vpn.model.MozillaSettings
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
@@ -420,6 +421,26 @@ class MozillaEngine : VpnMethodEngine {
 
     suspend fun removeAccount(context: Context, id: String): Result<Boolean> =
         coreCall(context, "DELETE", "/api/accounts/$id", null).map { true }
+
+    /** The core's exit probe runs through Mozilla, not this excluded app's physical route. */
+    suspend fun readExitIp(context: Context): Result<IpInfo> =
+        coreCall(context, "GET", "/api/status", null).mapCatching { body ->
+            val exit = JSONObject(body).optJSONObject("exit") ?: error("Mozilla exit IP not available yet")
+            val v4 = exit.optString("ipv4")
+            val v6 = exit.optString("ipv6")
+            check(v4.isNotBlank() || v6.isNotBlank()) { "Mozilla exit IP not available yet" }
+            val country = exit.optString("country_code")
+            val name = exit.optString("country_name")
+            IpInfo(
+                ip = v4.ifBlank { v6 }, ipV4 = v4, ipV6 = v6,
+                countryCode = country, countryName = name, city = exit.optString("city"),
+                v4CountryCode = if (v4.isNotBlank()) country else "",
+                v6CountryCode = if (v6.isNotBlank()) country else "",
+                v4CountryName = if (v4.isNotBlank()) name else "",
+                v6CountryName = if (v6.isNotBlank()) name else "",
+                updatedAtEpochMs = System.currentTimeMillis(),
+            )
+        }
 
     /** Engine phase: `waiting` + `no_accounts` means an account must be added. */
     suspend fun engineState(context: Context): Result<Pair<String, String>> =

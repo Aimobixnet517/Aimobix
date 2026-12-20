@@ -33,7 +33,9 @@ class MainActivity : ComponentActivity() {
     ) { result ->
         val method = pendingMethodId
         pendingMethodId = null
-        if (result.resultCode == RESULT_OK && method != null) {
+        // The user may have cancelled while the system permission dialog was open.
+        if (method == null) return@registerForActivityResult
+        if (result.resultCode == RESULT_OK) {
             ConnectTrace.record("VPN permission granted (RESULT_OK)")
             safeStartVpn(method, pendingSmartRouting)
         } else {
@@ -115,6 +117,8 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onRequestDisconnect = {
+                        // A pending permission result must not restart a cancelled attempt.
+                        pendingMethodId = null
                         ConnectTrace.record("Disconnect requested")
                         VpnStateBus.setDisconnecting()
                         runCatching { AimobixVpnService.stop(this) }

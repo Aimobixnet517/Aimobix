@@ -1,8 +1,11 @@
 package io.aimobix.vpn.ui.components
 
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -260,6 +264,39 @@ fun MozillaSignInDialog(
                     Text(text = stepText(st), fontSize = 11.5.sp, color = AimobixColors.TextSecondary, maxLines = 4)
                 }
                 if (st.needsAnswer) {
+                    if (st.step == "need_captcha") {
+                        // Only render bounded inline images supplied by the local core.
+                        val captchaBitmap = remember(st.captcha) {
+                            runCatching {
+                                val parts = st.captcha.split(',', limit = 2)
+                                require(parts.size == 2 && parts[0].startsWith("data:image/") && parts[0].endsWith(";base64"))
+                                require(parts[1].length <= 1_400_000)
+                                val bytes = Base64.decode(parts[1], Base64.DEFAULT)
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                                require(bounds.outWidth in 1..2048 && bounds.outHeight in 1..2048)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                            }.getOrNull()
+                        }
+                        if (captchaBitmap != null) {
+                            Image(
+                                bitmap = captchaBitmap,
+                                contentDescription = if (isFa) "تصویر امنیتی موزیلا" else "Mozilla CAPTCHA image",
+                                modifier = Modifier.fillMaxWidth().height(110.dp).background(Color.White),
+                            )
+                        } else {
+                            Text(
+                                if (isFa) "تصویر قابل نمایش نیست؛ ورود وب را امتحان کنید" else "Image unavailable; try web sign-in",
+                                color = AimobixColors.ErrorRed, fontSize = 11.sp,
+                            )
+                            ActionPill(
+                                label = if (isFa) "ورود وب" else "Web sign-in",
+                                color = Color(0xFF60A5FA),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = onOpenBrowser,
+                            )
+                        }
+                    }
                     Text(
                         text = if (isFa) "کد / چالش موزیلا:" else "Mozilla challenge:",
                         fontSize = 11.5.sp,

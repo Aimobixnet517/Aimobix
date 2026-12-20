@@ -5,6 +5,7 @@ import android.net.VpnService
 import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.VpnMethodEngine
 import io.aimobix.vpn.model.GlobalVpnPolicy
+import io.aimobix.vpn.model.IpInfo
 import io.aimobix.vpn.model.MozillaSettings
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
@@ -128,6 +129,9 @@ class MozillaEngine : VpnMethodEngine {
         Result.failure(IllegalStateException("core not bundled"))
 
     suspend fun signInCancel(context: Context, id: String): Result<Boolean> =
+        Result.failure(IllegalStateException("core not bundled"))
+
+    suspend fun readExitIp(context: Context): Result<IpInfo> =
         Result.failure(IllegalStateException("core not bundled"))
 
     suspend fun listAccounts(context: Context): Result<List<AccountRow>> =

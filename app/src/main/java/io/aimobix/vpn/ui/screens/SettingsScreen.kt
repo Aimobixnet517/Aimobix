@@ -193,10 +193,12 @@ fun SettingsScreen(
     LaunchedEffect(secLogs) {
         if (secLogs) {
             while (true) {
-                lanternLogTail = withContext(Dispatchers.IO) {
-                    AppLog.readLanternTail(maxLines = 80)
+                val (tail, crash) = withContext(Dispatchers.IO) {
+                    AppLog.readLanternTail(maxLines = 80) to AimobixApp.readLastCrash(context)
                 }
-                delay(1_000L)
+                lanternLogTail = tail
+                lastCrash = crash
+                delay(750L)
             }
         }
     }
@@ -270,7 +272,7 @@ fun SettingsScreen(
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 )
                 Text(
-                    text = "Aimobix ${BuildConfig.VERSION_NAME}",
+                    text = "Aimobix ${BuildConfig.VERSION_NAME.substringBefore(" (")}",
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
@@ -1096,7 +1098,7 @@ private fun AccordionSettingsCard(
                 borderBottomAlpha = 0.10f,
                 accentTint = AimobixColors.AmberMid,
                 borderWidth = 0.95.dp,
-                tintColor = Color(0xFF121524),
+                tintColor = AimobixThemePalettes.darken(AimobixColors.ActivePalette.mid, 0.14f),
                 tintAlpha = 0.74f,
             ),
     ) {

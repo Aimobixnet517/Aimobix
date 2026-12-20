@@ -27,16 +27,25 @@ object AimobixLogoVector {
         }
     }
 
-    fun unitBaseBrush(): Brush = Brush.linearGradient(
-        colorStops = arrayOf(
-            0.00f to AimobixColors.AmberGold,
-            0.35f to AimobixColors.AmberMid,
-            0.70f to AimobixColors.FlameOrange,
-            1.00f to AimobixColors.EmberRed,
-        ),
-        start = Offset(24f, 12f),
-        end = Offset(82f, 90f),
-    )
+    fun unitBaseBrush(): Brush {
+        val palette = AimobixColors.ActivePalette
+        return if (palette.id == "custom") {
+            Brush.linearGradient(
+                colors = listOf(palette.bright, palette.deep),
+                start = Offset(24f, 12f), end = Offset(82f, 90f),
+            )
+        } else {
+            Brush.linearGradient(
+                colorStops = arrayOf(
+                    0.00f to AimobixColors.AmberGold,
+                    0.35f to AimobixColors.AmberMid,
+                    0.70f to AimobixColors.FlameOrange,
+                    1.00f to AimobixColors.EmberRed,
+                ),
+                start = Offset(24f, 12f), end = Offset(82f, 90f),
+            )
+        }
+    }
 
     fun unitRimBrush(): Brush = Brush.linearGradient(
         colors = listOf(

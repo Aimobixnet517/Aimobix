@@ -138,7 +138,7 @@ object AimobixThemePalettes {
         val c2 = if (isMono) primaryColor else secondaryColor
         val mid = if (isMono) c1 else lerpColor(c1, c2, 0.50f)
         val ambient = darken(mid, 0.16f)
-        val iconKey = nearestIconKey(c1, isMono)
+        val iconKey = nearestIconKey(c1)
         return AimobixThemePalette(
             id = "custom",
             nameFa = "سفارشی",
@@ -171,14 +171,14 @@ object AimobixThemePalettes {
      * Custom colors resolve against the dense 15° hue grid (`hue000`..`hue345`) so the
      * launcher icon always lands within 7.5° of the user's exact chosen hue — never a
      * jarringly different color family (the old 6-anchor map sent e.g. yellow-green to
-     * the orange icon, which felt random). Desaturated / monochrome picks use `mono`.
+     * the orange icon, which felt random). Desaturated picks use `mono`.
      */
-    fun nearestIconKey(color: Color, isMono: Boolean): String {
+    fun nearestIconKey(color: Color): String {
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(color.toArgb(), hsv)
         val hue = hsv[0]
         val sat = hsv[1]
-        if (isMono || sat < 0.08f) return "mono"
+        if (sat < 0.08f) return "mono"
         // Round to the nearest 15° grid step (circular: 357° -> 000°, 352° -> 345°).
         // Locale.ROOT is CRITICAL: on Persian/Arabic system locales the default format()
         // would emit localized digits ("hue۲۴۰") which never matches the manifest
