@@ -45,6 +45,7 @@ data class ServerConfigItem(
     val countryCode: String = "",
     val city: String = "",
     val serverHost: String = "",
+    val serverPort: Int = 0,
     val delayMs: Int = 0,
     val consecutiveFailures: Int = 0,
     val isSelected: Boolean = false,
@@ -290,6 +291,7 @@ enum class LogCategory(val tag: String) {
     MTU("MTU"),
     CORE("CORE"),
     PROTON("PRT"),
+    MOZILLA("MZA"),
 }
 
 data class LogEntry(

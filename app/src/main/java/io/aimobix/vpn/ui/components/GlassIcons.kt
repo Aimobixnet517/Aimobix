@@ -395,6 +395,33 @@ fun ProtonGlassBadge(size: Dp = 38.dp) {
     }
 }
 
+/** Sculpted 3D Mozilla VPN glass badge carrying the fox artwork, seated on the themed lens. */
+@Composable
+fun MozillaGlassBadge(size: Dp = 38.dp) {
+    val palette = AimobixColors.ActivePalette
+    // Firefox-orange sheen layered onto the active theme's palette
+    val top = androidx.compose.ui.graphics.lerp(palette.bright, Color(0xFFFF9A3C), 0.40f)
+    val bottom = androidx.compose.ui.graphics.lerp(palette.deep, Color(0xFFE4400F), 0.44f)
+    val glow = androidx.compose.ui.graphics.lerp(palette.primary, Color(0xFFFF6611), 0.40f)
+    Box(modifier = Modifier.size(size)) {
+        GlassIconBadge(
+            accentTop = top,
+            accentBottom = bottom,
+            glowColor = glow,
+            size = size,
+        ) { /* lens only — the artwork overlays it */ }
+        Image(
+            painter = painterResource(io.aimobix.vpn.R.drawable.ic_method_mozilla),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .padding(size * 0.08f)
+                .clip(RoundedCornerShape(percent = 34)),
+        )
+    }
+}
+
 /** Sculpted 3D Server Configs glass icon (for Configs tab & sheet). */
 @Composable
 fun ConfigsGlassBadge(

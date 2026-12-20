@@ -27,3 +27,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Aimobix"
 include(":app")
+include(":hev-socks5-tunnel")

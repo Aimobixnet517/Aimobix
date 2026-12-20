@@ -9,6 +9,7 @@ on:
       - "build.gradle.kts"
       - "settings.gradle.kts"
       - "engine/**"
+      - "hev-socks5-tunnel/**"
       - "scripts/build-lantern-aar.sh"
       - "scripts/fetch-openvpn-deps.sh"
       - ".github/workflows/ci-build.yml"
@@ -20,6 +21,11 @@ on:
         description: "Build real liblantern.aar from getlantern/lantern before Gradle build"
         type: boolean
         default: true
+
+# Pinned armanlife/arman-vpn-client commit whose Go core (core/mobile) is bound
+# with gomobile into app/libs/core.aar for the Mozilla method.
+env:
+  ARMAN_VPN_SHA: "d42be7573ae36d512dd178b54b61304174a53c3e"
 
 permissions:
   contents: write
@@ -111,6 +117,43 @@ jobs:
         with:
           path: app/libs/liblantern.aar
           key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'scripts/build-lantern-aar.sh') }}
+
+      - name: Restore cached Mozilla core AAR (arman-vpn gomobile bind)
+        id: mozilla-core-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: app/libs/core.aar
+          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}
+
+      - name: Set up Go (Mozilla core)
+        if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+
+      - name: Build core.aar from arman-vpn (gomobile bind)
+        if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone https://github.com/armanlife/arman-vpn-client /tmp/arman-vpn
+          git -C /tmp/arman-vpn checkout --detach "${ARMAN_VPN_SHA}"
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          if [[ -z "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_HOME}/ndk/28.2.13676358" ]]; then
+            export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/28.2.13676358"
+          fi
+          GOMOBILE_VERSION="v0.0.0-20260908204917-8b95e45f8d3e"
+          go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
+          cd /tmp/arman-vpn/core
+          "$(go env GOPATH)/bin/gomobile" bind -target=android -androidapi 24 -o core.aar ./mobile
+          cp core.aar "${GITHUB_WORKSPACE}/app/libs/core.aar"
+          ls -lh "${GITHUB_WORKSPACE}/app/libs/core.aar"
+
+      - name: Save Mozilla core AAR cache
+        if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: app/libs/core.aar
+          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}
 
       - name: Inspect liblantern.aar native dependencies, 16KB alignment & hardening (pure ELF)
         run: |

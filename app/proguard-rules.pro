@@ -40,3 +40,9 @@
 # OkHttp warnings suppression.
 -dontwarn okhttp3.**
 -dontwarn okio.**
+
+# Mozilla method: gomobile bindings (mobile.*) and the hev-socks5-tunnel JNI
+# bridge bind native methods to Tun2Socks by name when the library loads.
+-keep class io.aimobix.vpn.mozilla.Tun2Socks { *; }
+-keep class mobile.** { *; }
+-keepclasseswithmembernames class * { native <methods>; }

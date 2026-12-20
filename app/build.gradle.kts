@@ -10,6 +10,9 @@ plugins {
 // Automatically wire the real Lantern native engine when app/libs/liblantern.aar is present.
 val lanternAarFile = file("libs/liblantern.aar")
 val hasLanternAar = lanternAarFile.exists()
+// Mozilla method: the arman-vpn Go core (gomobile bind) built by CI into libs/core.aar.
+val mozillaCoreAarFile = file("libs/core.aar")
+val hasMozillaCoreAar = mozillaCoreAarFile.exists()
 
 val lanternManifestText = rootProject.file("engine/lantern-manifest.json")
     .takeIf { it.exists() }
@@ -73,6 +76,7 @@ android {
 
         buildConfigField("boolean", "IS_DRAFT", "false")
         buildConfigField("boolean", "LANTERN_CORE_BUNDLED", hasLanternAar.toString())
+        buildConfigField("boolean", "MOZILLA_CORE_BUNDLED", hasMozillaCoreAar.toString())
         buildConfigField("String", "LANTERN_CORE_VERSION", "\"$lanternCoreVersion\"")
         buildConfigField("String", "ENGINE_CHANNEL", "\"stable\"")
         buildConfigField(
@@ -107,6 +111,7 @@ android {
     sourceSets {
         getByName("main") {
             java.srcDir(if (hasLanternAar) "src/lanternFull/java" else "src/lanternPreview/java")
+        java.srcDir(if (hasMozillaCoreAar) "src/mozillaCore/java" else "src/mozillaPreview/java")
         }
     }
 
@@ -197,6 +202,10 @@ dependencies {
     if (hasLanternAar) {
         implementation(files(lanternAarFile))
     }
+    if (hasMozillaCoreAar) {
+        implementation(files(mozillaCoreAarFile))
+    }
+    implementation(project(":hev-socks5-tunnel"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
