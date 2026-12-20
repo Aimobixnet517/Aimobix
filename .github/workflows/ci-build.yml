@@ -273,6 +273,8 @@ jobs:
               print("::error::shade core.aar failed%0A" + tb.replace("\n", "%0A"))
               sys.exit(1)
           PY
+          cp core.aar "${GITHUB_WORKSPACE}/app/libs/core.aar"
+          ls -lh "${GITHUB_WORKSPACE}/app/libs/core.aar"
 
       - name: Save Mozilla core AAR cache
         if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
