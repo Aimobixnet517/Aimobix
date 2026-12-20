@@ -97,6 +97,7 @@ class MozillaEngine : VpnMethodEngine {
 
     private fun dataDir(context: Context): File = File(context.filesDir, "core")
 
+    @Synchronized
     private fun ensureCore(context: Context, on: Boolean): Boolean {
         // Everything, including Mobile.running(), stays inside the catch:
         // a failed native class init throws Error (NoClassDefFoundError), which
@@ -167,7 +168,7 @@ class MozillaEngine : VpnMethodEngine {
                 val put = auth(
                     Request.Builder()
                         .url("http://$address/api/settings")
-                        .post(putBody.toRequestBody("application/json".toMediaType())),
+                        .put(putBody.toRequestBody("application/json".toMediaType())),
                 ).build()
                 client.newCall(put).execute().use { pr ->
                     if (!pr.isSuccessful) {
@@ -773,7 +774,8 @@ class MozillaEngine : VpnMethodEngine {
         cachedItems = cachedItems.map { it.copy(isSelected = it.tag == clean) }
         VpnStateBus.setSelectedConfigTag(clean, ID)
         ConnectTrace.record("Mozilla location selected: $clean")
-        if (mobile.Mobile.running()) applyLocation(ctx, clean)
+        // Persist selection offline; apply once at connect, or to an active tunnel only.
+        if (tunUp && runCatching { mobile.Mobile.running() }.getOrDefault(false)) applyLocation(ctx, clean)
         publish()
     }
 

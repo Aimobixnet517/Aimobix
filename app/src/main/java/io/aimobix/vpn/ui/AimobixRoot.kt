@@ -503,6 +503,10 @@ fun AimobixRoot(
                             } else {
                                 "No VPN"
                             },
+                            otherActiveMethodName = if (vpnState.activeMethodId != settings.selectedMethodId &&
+                                (vpnState.phase == ConnectionPhase.CONNECTED || vpnState.phase == ConnectionPhase.CONNECTING))
+                                MethodRegistry.descriptorFor(vpnState.activeMethodId).localizedName(settings.language)
+                            else null,
                             activeMethod = activeMethod,
                             configCount = serverConfigs.size,
                             isTestingConfigs = isTestingConfigs,
@@ -516,8 +520,11 @@ fun AimobixRoot(
                             onConnectToggle = {
                                 showReconnectNotice = false
                                 when (vpnState.phase) {
-                                    ConnectionPhase.CONNECTED -> onRequestDisconnect()
-                                    ConnectionPhase.CONNECTING -> onRequestDisconnect()
+                                    ConnectionPhase.CONNECTED, ConnectionPhase.CONNECTING -> {
+                                        if (vpnState.activeMethodId != settings.selectedMethodId)
+                                            onRequestConnect(settings.selectedMethodId, settings.smartRouting)
+                                        else onRequestDisconnect()
+                                    }
                                     ConnectionPhase.DISCONNECTING -> {
                                         ConnectTrace.record("Disconnect already in progress")
                                     }

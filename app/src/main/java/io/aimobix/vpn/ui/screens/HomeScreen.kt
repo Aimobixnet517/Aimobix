@@ -89,6 +89,7 @@ fun HomeScreen(
     vpnState: VpnRuntimeState,
     ipInfo: IpInfo,
     ipMethodName: String,
+    otherActiveMethodName: String? = null,
     activeMethod: VpnMethodDescriptor,
     configCount: Int,
     isTestingConfigs: Boolean,
@@ -210,13 +211,23 @@ fun HomeScreen(
             Spacer(modifier = Modifier.weight(0.28f))
 
             ConnectButton(
-                phase = vpnState.phase,
+                phase = if (otherActiveMethodName != null) ConnectionPhase.DISCONNECTED else vpnState.phase,
                 onClick = onConnectToggle,
             )
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            if (vpnState.phase == ConnectionPhase.CONNECTING && vpnState.statusDetail.isNotBlank()) {
+            if (otherActiveMethodName != null) {
+                Text(
+                    text = if (language.isRtl) "متصل به $otherActiveMethodName — برای تغییر متود، اتصال را بزنید"
+                           else "Connected to $otherActiveMethodName — tap connect to switch",
+                    color = AimobixColors.TextSecondary,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                )
+            }
+            if (otherActiveMethodName == null && vpnState.phase == ConnectionPhase.CONNECTING && vpnState.statusDetail.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

@@ -55,6 +55,20 @@ class AimobixApp : Application() {
         val dataRoot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) dataDir else filesDir
         ConnectTrace.attachStorage(filesDir, dataRoot)
         AppLog.info(LogCategory.APP, "Aimobix starting (sdk=${Build.VERSION.SDK_INT}, proc=$processName)")
+        // Java's uncaught-exception handler cannot capture native crashes or OS kills.
+        // Record Android's previous-process exit metadata without dumping private traces.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val am = getSystemService(ActivityManager::class.java)
+                val previous = am?.getHistoricalProcessExitReasons(packageName, 0, 5)
+                    ?.firstOrNull { it.processName == processName && it.pid != Process.myPid() }
+                if (previous != null) {
+                    AppLog.warn(LogCategory.APP,
+                        "Previous process exit: reason=${previous.reason}, status=${previous.status}, " +
+                            "time=${previous.timestamp}, importance=${previous.importance}")
+                }
+            }
+        }
 
         // Warm up hardware-backed AES-256-GCM key before `:proton` ever accesses the vault.
         SecureVault.encrypt("init")

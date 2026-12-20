@@ -1,0 +1,23 @@
+import pathlib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+class MozillaRegressionChecks(unittest.TestCase):
+    def test_core_start_is_serialized_and_settings_use_put(self):
+        source = (ROOT / 'app/src/mozillaCore/java/io/aimobix/vpn/mozilla/MozillaEngine.kt').read_text()
+        self.assertIn('@Synchronized\n    private fun ensureCore', source)
+        self.assertIn('.put(putBody.toRequestBody(', source)
+        self.assertIn('if (tunUp && runCatching { mobile.Mobile.running() }', source)
+
+    def test_switch_requests_new_method_and_displays_old_method(self):
+        root = (ROOT / 'app/src/main/java/io/aimobix/vpn/ui/AimobixRoot.kt').read_text()
+        home = (ROOT / 'app/src/main/java/io/aimobix/vpn/ui/screens/HomeScreen.kt').read_text()
+        self.assertIn('vpnState.activeMethodId != settings.selectedMethodId', root)
+        self.assertIn('onRequestConnect(settings.selectedMethodId, settings.smartRouting)', root)
+        self.assertIn('if (otherActiveMethodName != null) ConnectionPhase.DISCONNECTED', home)
+
+
+if __name__ == '__main__':
+    unittest.main()
