@@ -176,6 +176,7 @@ jobs:
                   with open(summary_path, "a") as f:
                       f.write(msg + "\n")
           try:
+              problems = []
               aar = "core.aar"
               with zipfile.ZipFile(aar) as z:
                   names = z.namelist()
@@ -215,9 +216,20 @@ jobs:
                           data = data.replace(b"gojni", b"mozgo")
                       # whole package: go/Seq, go/Universe, go/Universe$proxy...
                       data = data.replace(b"go/", b"mz/")
+                      if b"gojni" in data:
+                          problems.append("class %s still references gojni after shade" % name)
+                      if b"go/" in data:
+                          problems.append("class %s still references go/ after shade" % name)
                   elif name == "proguard.txt":
                       data = data.replace(b"class go.**", b"class mz.**")
+                      if b"class mz." not in data:
+                          problems.append("proguard.txt has no mz keep rule after shade")
                   out_entries.append((name, data))
+              seq_cls = [(n, d) for n, d in out_entries if n == "mz/Seq.class"]
+              if not seq_cls:
+                  problems.append("mz/Seq.class missing after shade")
+              elif b"mozgo" not in seq_cls[0][1]:
+                  problems.append("mz/Seq.class does not call loadLibrary(mozgo)")
               with zipfile.ZipFile(cj, "w", zipfile.ZIP_DEFLATED) as z:
                   for name, data in out_entries:
                       z.writestr(name, data)
@@ -235,11 +247,17 @@ jobs:
                           continue
                       with open(sp, "rb") as f:
                           b = f.read()
-                      b = b.replace(b"Java_go_Seq", b"Java_mz_Seq")
-                      b = b.replace(b"go/", b"mz/")
-                      b = b.replace(b"gojni", b"mozgo")
+                      if b"Java_go_Seq_init" not in b:
+                          problems.append("PRE: %s has no Java_go_Seq_init (gomobile export layout changed?)" % sp)
+                      nb = b.replace(b"Java_go_Seq", b"Java_mz_Seq")
+                      nb = nb.replace(b"go/", b"mz/")
+                      nb = nb.replace(b"gojni", b"mozgo")
+                      if b"Java_mz_Seq_init" not in nb:
+                          problems.append("POST: %s lost Java_mz_Seq_init after shade" % sp)
+                      if b"Java_go_Seq" in nb:
+                          problems.append("POST: %s still exports Java_go_Seq*" % sp)
                       with open(sp, "wb") as f:
-                          f.write(b)
+                          f.write(nb)
                       so_patched += 1
 
               # 4) Repackage
@@ -253,7 +271,6 @@ jobs:
                   renamed_abis, so_patched, gojni_classes, len(renamed_classes))
               summary(report)
               print("::notice::" + report)
-              problems = []
               if len(renamed_abis) < 3:
                   problems.append("native libs renamed in <3 abis: %s (so entries: %s)" % (renamed_abis, [n for n in names if n.endswith(".so")][:8]))
               if not gojni_classes:
@@ -541,7 +558,16 @@ jobs:
               for f_ in [x for x in forbid.split(',') if x]:
                   assert f_ not in libabis, f'{path}: unexpected lib for {f_}: {libabis}'
               assert all(z.getinfo(n).compress_type == 0 for n in names if n == 'resources.arsc')
-          print(f'::notice title=APK::verified {path.split("/")[-1]} ABIs={sorted(libabis)}')
+              mos = [n for n in names if n.startswith('lib/') and n.endswith('libmozgo.so')]
+              assert mos, f'{path}: libmozgo.so missing from APK (shade did not ship): {sorted(n for n in names if n.endswith(".so"))[:12]}'
+              for n in mos:
+                  b = z.read(n)
+                  assert b'Java_mz_Seq_init' in b, f'{path}:{n}: Java_mz_Seq_init missing (device would crash)'
+                  assert b'Java_go_Seq_init' not in b, f'{path}:{n}: unshaded Java_go_Seq_init present'
+              dex = z.read('classes.dex')
+              assert b'mozgo' in dex, f'{path}: classes.dex lacks loadLibrary("mozgo")'
+              assert b'Lmz/Seq;' in dex, f'{path}: classes.dex lacks mz/Seq'
+          print(f'::notice title=APK::verified {path.split("/")[-1]} ABIs={sorted(libabis)} mozgo-symbol=OK')
           PYAPK
             echo "::notice title=APK::${NAME} ($(ls -lh "${OUT}" | awk '{print $5}')) ${ABIS}"
           }

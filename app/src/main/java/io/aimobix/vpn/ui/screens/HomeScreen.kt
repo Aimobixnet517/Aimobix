@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.engine.proton.ProtonUiState
+import io.aimobix.vpn.mozilla.MozillaEngine
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
@@ -99,6 +100,8 @@ fun HomeScreen(
     onRefreshIp: () -> Unit,
     onOpenConfigs: () -> Unit,
     onOpenMethodSettings: () -> Unit,
+    mozillaAccountReady: Boolean = true,
+    onOpenMozillaSignIn: () -> Unit = {},
     onOpenProtonAuth: () -> Unit,
     onOpenProtonAccount: () -> Unit,
     onOpenMethods: () -> Unit,
@@ -381,7 +384,40 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (activeMethod.supportsConfigs) {
+                    // Mozilla: sign-in/sign-up lives on the home screen and the
+                    // server configs stay hidden until an account can connect.
+                    if (activeMethod.id == MozillaEngine.ID && !mozillaAccountReady) {
+                        Row(
+                            modifier = Modifier
+                                .glassSurface(
+                                    shape = RoundedCornerShape(percent = 50),
+                                    topAlpha = 0.24f,
+                                    bottomAlpha = 0.08f,
+                                    borderTopAlpha = 0.56f,
+                                    borderBottomAlpha = 0.14f,
+                                    accentTint = AimobixColors.AmberGold,
+                                    borderWidth = 1.dp,
+                                    tintColor = Color(0xFF1A1608),
+                                    tintAlpha = 0.60f,
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenMozillaSignIn()
+                                }
+                                .padding(horizontal = 15.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Text(
+                                text = if (language == AppLanguage.FA) "ورود / ثبت‌نام موزیلا" else "Mozilla sign in / sign up",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.AmberGold,
+                            )
+                        }
+                    }
+
+                    if (activeMethod.supportsConfigs && (activeMethod.id != MozillaEngine.ID || mozillaAccountReady)) {
                         Row(
                             modifier = Modifier
                                 .glassSurface(

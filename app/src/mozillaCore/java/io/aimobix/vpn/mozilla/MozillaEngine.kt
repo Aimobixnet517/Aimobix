@@ -96,15 +96,18 @@ class MozillaEngine : VpnMethodEngine {
     private fun dataDir(context: Context): File = File(context.filesDir, "core")
 
     private fun ensureCore(context: Context, on: Boolean): Boolean {
-        if (mobile.Mobile.running()) return true
+        // Everything, including Mobile.running(), stays inside the catch:
+        // a failed native class init throws Error (NoClassDefFoundError), which
+        // would otherwise escape to the caller and crash the app.
         return try {
+            if (mobile.Mobile.running()) return true
             val tz = TimeZone.getDefault()
             mobile.Mobile.setTimeZone(tz.id, tz.getOffset(System.currentTimeMillis()) / 1000)
             mobile.Mobile.start(dataDir(context).absolutePath, on)
             ConnectTrace.record("Mozilla core started")
             true
         } catch (t: Throwable) {
-            AppLog.warn(LogCategory.MOZILLA, "core start failed: ${t.message}")
+            AppLog.warn(LogCategory.MOZILLA, "core start failed: ${t.javaClass.simpleName}: ${t.message}")
             false
         }
     }
@@ -181,7 +184,9 @@ class MozillaEngine : VpnMethodEngine {
      * not a cosmetic toggle). Turning AdBlock off restores the plain system DNS.
      */
     private fun applyDnsPolicy(context: Context, policy: GlobalVpnPolicy) {
-        if (!mobile.Mobile.running()) return
+        // The method's own DNS preset wins over the global AdBlock DNS.
+        if (policy.mozillaSettings.dnsPreset != "auto") return
+        if (!ensureCore(context, on = false)) return
         val prefs = prefs(context)
         val wasPushed = prefs.getBoolean(KEY_PUSHED_BLOCKING_DNS, false)
         if (policy.blockAds && !wasPushed) {
@@ -216,14 +221,33 @@ class MozillaEngine : VpnMethodEngine {
             net.put("api_relay_enabled", s.relayEnabled && url.isNotEmpty())
             net.put("api_relay_ech", s.relayECH.ifBlank { "on" })
             net.put("hello_split", s.helloSplit.ifBlank { "auto" })
+
+            // DNS preset (global AdBlock only decides when the preset is "auto").
+            if (s.dnsPreset == "adguard" || s.dnsPreset == "custom") {
+                val resolver = if (s.dnsPreset == "adguard") BLOCKING_DOH else s.dnsCustom.trim()
+                if (resolver.isNotEmpty()) {
+                    val dns = config.optJSONObject("dns") ?: JSONObject().also { config.put("dns", it) }
+                    dns.put("servers", JSONArray().put(resolver))
+                    dns.put("fallback_to_system", true)
+                }
+            }
+
+            // Transport (h1/h2/h3 — h3 is QUIC) and IP strategy for Mozilla connections.
+            val proxy = config.optJSONObject("proxy") ?: JSONObject().also { config.put("proxy", it) }
+            proxy.put("transport", if (s.transport == "auto") "" else s.transport)
+            proxy.put("ip_version", if (s.ipVersion == "auto") "auto" else s.ipVersion)
         }
     }
 
     /** Public entry used when the settings sheet saves: boots the core if needed. */
     suspend fun applySettingsNow(context: Context, settings: MozillaSettings) {
         withContext(Dispatchers.IO) {
-            ensureCore(context, on = false)
-            applyNetworkSettings(context, settings)
+            runCatching {
+                ensureCore(context, on = false)
+                applyNetworkSettings(context, settings)
+            }.onFailure {
+                AppLog.warn(LogCategory.MOZILLA, "applySettingsNow failed: ${it.message}")
+            }
         }
     }
 
@@ -233,15 +257,41 @@ class MozillaEngine : VpnMethodEngine {
      */
     suspend fun readNetworkSettings(context: Context): Result<MozillaSettings> =
         coreCall(context, "GET", "/api/settings", null).mapCatching { body ->
-            val net = JSONObject(body).optJSONObject("config")
-                ?.optJSONObject("network") ?: JSONObject()
+            val config = JSONObject(body).optJSONObject("config") ?: JSONObject()
+            val net = config.optJSONObject("network") ?: JSONObject()
+            val dns = config.optJSONObject("dns") ?: JSONObject()
+            val proxy = config.optJSONObject("proxy") ?: JSONObject()
+            val servers = dns.optJSONArray("servers")
+            val first = servers?.optString(0).orEmpty()
+            val dnsPreset = when {
+                servers == null || servers.length() == 0 -> "auto"
+                first == BLOCKING_DOH -> "adguard"
+                else -> "custom"
+            }
             MozillaSettings(
                 relayEnabled = net.optBoolean("api_relay_enabled", false),
                 relayUrl = net.optString("api_relay"),
                 relayECH = net.optString("api_relay_ech").ifBlank { "on" },
                 helloSplit = net.optString("hello_split").ifBlank { "auto" },
+                dnsPreset = dnsPreset,
+                dnsCustom = if (dnsPreset == "custom") first else "",
+                transport = proxy.optString("transport").ifBlank { "auto" },
+                ipVersion = proxy.optString("ip_version").ifBlank { "auto" },
             )
         }
+
+    /**
+     * True when the core has an account that can actually connect — the home
+     * screen hides the server configs until sign-in/sign-up completes.
+     */
+    suspend fun hasUsableAccount(context: Context): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!ensureCore(context, on = false)) return@runCatching false
+            val st = engineState(context).getOrNull() ?: return@runCatching false
+            !(st.first == "waiting" &&
+                (st.second == "no_accounts" || st.second == "no_usable_account"))
+        }.getOrDefault(false)
+    }
 
     // ---------------------------------------------------------------------
     // Firefox Account sign-in (the core's interactive /api/signin flow)
@@ -487,7 +537,7 @@ class MozillaEngine : VpnMethodEngine {
             if (!mobile.Mobile.running()) {
                 throw IllegalStateException("Mozilla core stopped unexpectedly")
             }
-            val exit = mobile.Mobile.exitCountry()
+            val exit = runCatching { mobile.Mobile.exitCountry() }.getOrDefault("")
             if (exit.length == 2) {
                 lastExit = exit
                 ConnectTrace.record("Mozilla connected (exit=$exit)")
@@ -651,10 +701,10 @@ class MozillaEngine : VpnMethodEngine {
         return selectedTag(ctx)
     }
 
-    override fun isRunning(): Boolean = tunUp && mobile.Mobile.running()
+    override fun isRunning(): Boolean = tunUp && runCatching { mobile.Mobile.running() }.getOrDefault(false)
 
     override fun currentLocation(): String {
-        val exit = mobile.Mobile.exitCountry()
+        val exit = runCatching { mobile.Mobile.exitCountry() }.getOrDefault("")
         if (exit.length == 2) {
             lastExit = exit
             val country = Locale("en", exit).getDisplayCountry(Locale.ENGLISH)

@@ -45,4 +45,6 @@
 # bridge bind native methods to Tun2Socks by name when the library loads.
 -keep class io.aimobix.vpn.mozilla.Tun2Socks { *; }
 -keep class mobile.** { *; }
+-keep class mz.** { *; }
+-keep interface mz.** { *; }
 -keepclasseswithmembernames class * { native <methods>; }

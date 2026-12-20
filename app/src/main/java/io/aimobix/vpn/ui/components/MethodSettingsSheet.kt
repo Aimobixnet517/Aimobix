@@ -685,345 +685,80 @@ fun MethodSettingsSheet(
                             )
                         }
                     } else if (activeMethod.id == MozillaEngine.ID) {
-                        // Mozilla-specific Method Settings: every control writes the
-                        // bundled core's own config (PUT /api/settings) — real, live.
+                        // Mozilla method settings — every control writes the core's
+                        // real config (PUT /api/settings), seeded from the core on open.
+                        // Accounts live on the home screen (sign in / sign up).
                         val isFa = language == AppLanguage.FA
                         val ctx = LocalContext.current
                         val engine = remember { MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine }
-                        var accounts by remember { mutableStateOf<List<MozillaEngine.AccountRow>>(emptyList()) }
-                        var phaseCode by remember { mutableStateOf("") }
-                        var formOpen by remember { mutableStateOf(false) }
-                        var signIn by remember { mutableStateOf<MozillaEngine.SignInState?>(null) }
-                        var fxEmail by remember { mutableStateOf("") }
-                        var fxPassword by remember { mutableStateOf("") }
-                        var answerText by remember { mutableStateOf("") }
-                        var lastError by remember { mutableStateOf("") }
-                        var signInBusy by remember { mutableStateOf(false) }
-                        // Field states: seeded from the core's REAL config on open,
-                        // then written back to prefs + core on every change.
                         var relayOn by remember { mutableStateOf(mozillaSettings.relayEnabled) }
                         var relayEch by remember { mutableStateOf(mozillaSettings.relayECH) }
                         var hello by remember { mutableStateOf(mozillaSettings.helloSplit) }
                         var relayDraft by remember { mutableStateOf(mozillaSettings.relayUrl) }
-
-                        suspend fun refreshAccounts() {
-                            val e = engine ?: return
-                            e.listAccounts(ctx).onSuccess { accounts = it }
-                                .onFailure { lastError = it.message.orEmpty() }
-                            e.engineState(ctx).onSuccess { phaseCode = it.second }
-                        }
+                        var dnsPreset by remember { mutableStateOf(mozillaSettings.dnsPreset) }
+                        var dnsCustom by remember { mutableStateOf(mozillaSettings.dnsCustom) }
+                        var transport by remember { mutableStateOf(mozillaSettings.transport) }
+                        var ipVersion by remember { mutableStateOf(mozillaSettings.ipVersion) }
 
                         LaunchedEffect(visible) {
-                            if (visible && engine == null) return@LaunchedEffect
-                            if (visible) {
-                                // The core boots on demand (ensureCore in coreCall),
-                                // so this works even before the first connect.
-                                engine?.readNetworkSettings(ctx)?.getOrNull()?.let { core ->
+                            if (visible && engine != null) {
+                                engine.readNetworkSettings(ctx).getOrNull()?.let { core ->
                                     relayOn = core.relayEnabled
                                     relayEch = core.relayECH
                                     hello = core.helloSplit
                                     relayDraft = core.relayUrl
-                                }
-                                refreshAccounts()
-                            }
-                        }
-
-                        // Poll the interactive FxA sign-in while the core works.
-                        LaunchedEffect(signIn?.id, signIn?.step) {
-                            val e = engine ?: return@LaunchedEffect
-                            val id = signIn?.id ?: return@LaunchedEffect
-                            if (id.isEmpty()) return@LaunchedEffect
-                            var fails = 0
-                            while (true) {
-                                val s = signIn ?: break
-                                if (s.id != id || s.step != "working") break
-                                delay(1500)
-                                val r = e.signInPoll(ctx, id).getOrNull()
-                                if (r == null) {
-                                    // Transient network failure: retry visibly instead
-                                    // of silently freezing the dialog.
-                                    fails++
-                                    if (fails >= 3) {
-                                        lastError = "poll failed: core unreachable"
-                                        break
-                                    }
-                                    continue
-                                }
-                                fails = 0
-                                signIn = r
-                                if (r.isDone || r.isFailed) {
-                                    refreshAccounts()
-                                    break
+                                    dnsPreset = core.dnsPreset
+                                    dnsCustom = core.dnsCustom
+                                    transport = core.transport
+                                    ipVersion = core.ipVersion
                                 }
                             }
                         }
 
-                        // ---- Firefox Account (required by Mozilla before connecting) ----
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0xFF141826).copy(alpha = 0.90f))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
-                                .padding(13.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = if (isFa) "اکانت موزیلا (برای اتصال لازم است)" else "Mozilla account (required to connect)",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AimobixColors.AmberGold,
+                        fun saveAll(showToast: Boolean = true) {
+                            onUpdateMozillaSettings(
+                                mozillaSettings.copy(
+                                    relayEnabled = relayOn,
+                                    relayUrl = relayDraft.trim(),
+                                    relayECH = relayEch,
+                                    helloSplit = hello,
+                                    dnsPreset = dnsPreset,
+                                    dnsCustom = dnsCustom.trim(),
+                                    transport = transport,
+                                    ipVersion = ipVersion,
+                                ),
                             )
-                            if (accounts.isEmpty()) {
-                                Text(
-                                    text = when {
-                                        phaseCode == "no_accounts" && isFa ->
-                                            "اکانتی اضافه نشده — موزیلا بدون اکانت فعال وصل نمی‌شود."
-                                        phaseCode == "no_accounts" ->
-                                            "No account yet — Mozilla cannot connect without one."
-                                        isFa -> "در حال خواندن اکانت‌ها از هسته…"
-                                        else -> "Reading accounts from the core…"
-                                    },
-                                    fontSize = 11.sp,
-                                    color = AimobixColors.TextSecondary,
-                                )
+                            if (showToast) {
+                                Toast.makeText(
+                                    ctx,
+                                    if (isFa) "ذخیره و اعمال شد \u2713" else "Saved and applied \u2713",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
                             }
-                            accounts.forEach { acc ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = acc.email,
-                                        fontSize = 11.5.sp,
-                                        color = if (acc.active) AimobixColors.ConnectedGreen else AimobixColors.TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        text = when {
-                                            acc.active -> if (isFa) "فعال" else "Active"
-                                            acc.status == "ready" -> if (isFa) "آماده" else "Ready"
-                                            else -> acc.status
-                                        },
-                                        fontSize = 10.5.sp,
-                                        color = if (acc.active) AimobixColors.ConnectedGreen else AimobixColors.AmberGold,
-                                        modifier = Modifier.padding(horizontal = 6.dp),
-                                    )
-                                    Text(
-                                        text = if (isFa) "استفاده" else "Use",
-                                        fontSize = 10.5.sp,
-                                        color = AimobixColors.AmberGold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color.White.copy(alpha = 0.07f))
-                                            .clickable {
-                                                scope.launch {
-                                                    engine?.activateAccount(ctx, acc.id)
-                                                    refreshAccounts()
-                                                }
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (isFa) "حذف" else "Remove",
-                                        fontSize = 10.5.sp,
-                                        color = AimobixColors.ErrorRed,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color.White.copy(alpha = 0.07f))
-                                            .clickable {
-                                                scope.launch {
-                                                    engine?.removeAccount(ctx, acc.id)
-                                                    refreshAccounts()
-                                                }
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
-                                }
-                            }
-
-                            if (lastError.isNotBlank()) {
-                                Text(text = lastError, fontSize = 10.5.sp, color = AimobixColors.ErrorRed, maxLines = 2)
-                            }
-
-                            if (formOpen) {
-                                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    fun fieldBox(): Modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White.copy(alpha = 0.07f))
-                                        .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 12.dp, vertical = 9.dp)
-
-                                    if (signIn == null) {
-                                        BasicTextField(
-                                            value = fxEmail,
-                                            onValueChange = { fxEmail = it },
-                                            singleLine = true,
-                                            textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
-                                            cursorBrush = SolidColor(AimobixColors.AmberGold),
-                                            modifier = fieldBox(),
-                                        )
-                                        BasicTextField(
-                                            value = fxPassword,
-                                            onValueChange = { fxPassword = it },
-                                            singleLine = true,
-                                            textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
-                                            cursorBrush = SolidColor(AimobixColors.AmberGold),
-                                            modifier = fieldBox(),
-                                        )
-                                        ActionPill(
-                                            label = when {
-                                                signInBusy -> if (isFa) "در حال تماس با موزیلا…" else "Contacting Mozilla…"
-                                                else -> if (isFa) "شروع ورود" else "Start sign-in"
-                                            },
-                                            color = AimobixColors.ConnectedGreen,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            onClick = {
-                                                if (signInBusy) return@ActionPill
-                                                signInBusy = true
-                                                scope.launch {
-                                                    lastError = ""
-                                                    engine?.signInStart(ctx, fxEmail.trim(), fxPassword)
-                                                        ?.onSuccess { signIn = it; answerText = "" }
-                                                        ?.onFailure { lastError = it.message.orEmpty() }
-                                                    signInBusy = false
-                                                }
-                                            },
-                                        )
-                                    } else {
-                                        val st = signIn
-                                        if (st != null && st.message.isNotBlank()) {
-                                            Text(text = st.message, fontSize = 11.sp, color = AimobixColors.TextSecondary, maxLines = 4)
-                                        }
-                                        if (st != null && st.needsAnswer) {
-                                            if (st.captcha.isNotBlank()) {
-                                                Text(
-                                                    text = if (isFa) "کد/چالش موزیلا:" else "Mozilla challenge:",
-                                                    fontSize = 11.sp,
-                                                    color = AimobixColors.AmberGold,
-                                                )
-                                            }
-                                            BasicTextField(
-                                                value = answerText,
-                                                onValueChange = { answerText = it },
-                                                singleLine = true,
-                                                textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 13.sp),
-                                                cursorBrush = SolidColor(AimobixColors.AmberGold),
-                                                modifier = fieldBox(),
-                                            )
-                                            ActionPill(
-                                                label = when {
-                                                    signInBusy -> if (isFa) "در حال ارسال…" else "Submitting…"
-                                                    else -> if (isFa) "ارسال پاسخ" else "Submit answer"
-                                                },
-                                                color = AimobixColors.AmberGold,
-                                                modifier = Modifier.fillMaxWidth(),
-                                                onClick = {
-                                                    if (signInBusy) return@ActionPill
-                                                    signInBusy = true
-                                                    scope.launch {
-                                                        val id = st.id
-                                                        engine?.signInAnswer(ctx, id, answerText.trim())
-                                                            ?.onSuccess { signIn = it; answerText = "" }
-                                                            ?.onFailure { lastError = it.message.orEmpty() }
-                                                        signInBusy = false
-                                                    }
-                                                },
-                                            )
-                                        }
-                                        if (st != null && st.isDone) {
-                                            Text(
-                                                text = if (isFa) "اکانت با موفق اضافه شد ✓" else "Account added ✓",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = AimobixColors.ConnectedGreen,
-                                            )
-                                        }
-                                        if (st != null && st.isFailed) {
-                                            Text(
-                                                text = (st.error.ifBlank { st.step }),
-                                                fontSize = 11.sp,
-                                                color = AimobixColors.ErrorRed,
-                                                maxLines = 3,
-                                            )
-                                        }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                            if (st != null && st.isDone) {
-                                                ActionPill(
-                                                    label = if (isFa) "بستن" else "Close",
-                                                    color = AimobixColors.ConnectedGreen,
-                                                    modifier = Modifier.weight(1f),
-                                                    onClick = {
-                                                        formOpen = false
-                                                        signIn = null
-                                                        fxEmail = ""
-                                                        fxPassword = ""
-                                                        scope.launch { refreshAccounts() }
-                                                    },
-                                                )
-                                            } else {
-                                                ActionPill(
-                                                    label = if (isFa) "انصراف" else "Cancel",
-                                                    color = AimobixColors.ErrorRed,
-                                                    modifier = Modifier.weight(1f),
-                                                    onClick = {
-                                                        val id = st?.id
-                                                        scope.launch {
-                                                            if (!id.isNullOrEmpty()) engine?.signInCancel(ctx, id)
-                                                            signIn = null
-                                                            formOpen = false
-                                                        }
-                                                    },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            ActionPill(
-                                label = if (isFa) "افزودن اکانت موزیلا" else "Add Mozilla account",
-                                color = AimobixColors.AmberGold,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    formOpen = !formOpen
-                                    signIn = null
-                                    lastError = ""
-                                },
-                            )
                         }
 
-                        Spacer(modifier = Modifier.height(9.dp))
+                        fun cardMod(): Modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF141826).copy(alpha = 0.90f))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                            .padding(13.dp)
 
-                        // ---- Relay: network.api_relay (the real "if Mozilla is blocked" knob) ----
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0xFF141826).copy(alpha = 0.90f))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
-                                .padding(13.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                        // ---- Relay: network.api_relay (the real "if Mozilla is blocked") ----
+                        Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = if (isFa) "ریلی — اگر موزیلا فیلتر شد (Relay)" else "Relay — if Mozilla is blocked",
+                                text = if (isFa) "\u0631\u06cc\u0644\u06cc \u2014 \u0627\u06af\u0631 \u0645\u0648\u0632\u06cc\u0644\u0627 \u0641\u06cc\u0644\u062a\u0631 \u0634\u062f (Relay)" else "Relay \u2014 if Mozilla is blocked",
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AimobixColors.AmberGold,
                             )
                             MethodToggleCard(
-                                title = if (isFa) "فعال‌سازی ریلی" else "Use relay",
-                                subtitle = if (isFa) "درخواست‌های کنترلی از ریلی شخصی شما می‌روند؛ ترافیک VPN از آن رد نمی‌شود" else "Control-plane requests go through your own relay; VPN traffic never uses it",
+                                title = if (isFa) "\u0641\u0639\u0627\u0644\u0633\u0627\u0632\u06cc \u0631\u06cc\u0644\u06cc" else "Use relay",
+                                subtitle = if (isFa) "\u062f\u0631\u062e\u0648\u0627\u0633\u062a\u200c\u0647\u0627\u06cc \u06a9\u0646\u062a\u0631\u0644\u06cc \u0627\u0632 \u0631\u06cc\u0644\u06cc \u0634\u062e\u0635\u06cc \u0634\u0645\u0627 \u0645\u06cc\u200c\u0631\u0648\u0646\u062f\u061b \u062a\u0631\u0627\u0641\u06cc\u06a9 VPN \u0627\u0632 \u0622\u0646 \u0631\u062f \u0646\u0645\u06cc\u200c\u0634\u0648\u062f" else "Control-plane requests go through your own relay; VPN traffic never uses it",
                                 checked = relayOn,
                                 onCheckedChange = {
                                     relayOn = it
-                                    onUpdateMozillaSettings(
-                                        mozillaSettings.copy(relayEnabled = it, relayUrl = relayDraft.trim()),
-                                    )
+                                    saveAll()
                                 },
                             )
                             BasicTextField(
@@ -1040,43 +775,34 @@ fun MethodSettingsSheet(
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                             )
                             Text(
-                                text = if (isFa) "آدرس https ریلی (target در پارامتر url)" else "Relay https URL (target in the url parameter)",
+                                text = if (isFa) "\u0622\u062f\u0631\u0633 https \u0631\u06cc\u0644\u06cc (target \u062f\u0631 \u067e\u0627\u0631\u0627\u0645\u062a\u0631 url)" else "Relay https URL (target in the url parameter)",
                                 fontSize = 10.sp,
                                 color = AimobixColors.TextSecondary,
                             )
                             ActionPill(
-                                label = if (isFa) "ذخیره و اعمال ریلی" else "Save relay",
+                                label = if (isFa) "\u0630\u062e\u06cc\u0631\u0647 \u0648 \u0627\u0639\u0645\u0627\u0644 \u0631\u06cc\u0644\u06cc" else "Save relay",
                                 color = AimobixColors.ConnectedGreen,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    val updated = mozillaSettings.copy(
-                                        relayEnabled = relayOn,
-                                        relayUrl = relayDraft.trim(),
-                                        relayECH = relayEch,
-                                        helloSplit = hello,
-                                    )
-                                    onUpdateMozillaSettings(updated)
-                                    Toast.makeText(
-                                        ctx,
-                                        if (isFa) "ذخیره و اعمال شد ✓" else "Saved and applied ✓",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                },
+                                onClick = { saveAll() },
                             )
                             Text(
-                                text = if (isFa) "ECH (پنهان‌کردن نام ریلی)" else "ECH (hide the relay name)",
+                                text = if (isFa) "ECH \u067e\u0646\u0647\u0627\u0646\u200c\u06a9\u0631\u062f\u0646 \u0646\u0627\u0645 \u0631\u06cc\u0644\u06cc" else "ECH (hide the relay name)",
                                 fontSize = 11.sp,
                                 color = AimobixColors.TextSecondary,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                listOf("on" to (if (isFa) "روشن" else "On"), "require" to "Require", "off" to (if (isFa) "خاموش" else "Off")).forEach { (v, l) ->
+                                listOf(
+                                    "on" to (if (isFa) "\u0631\u0648\u0634\u0646" else "On"),
+                                    "require" to "Require",
+                                    "off" to (if (isFa) "\u062e\u0627\u0645\u0648\u0634" else "Off"),
+                                ).forEach { (v, l) ->
                                     MethodChip(
                                         label = l,
                                         selected = relayEch == v,
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             relayEch = v
-                                            onUpdateMozillaSettings(mozillaSettings.copy(relayECH = v))
+                                            saveAll()
                                         },
                                     )
                                 }
@@ -1086,25 +812,17 @@ fun MethodSettingsSheet(
                         Spacer(modifier = Modifier.height(9.dp))
 
                         // ---- TLS fragmentation: network.hello_split ----
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color(0xFF141826).copy(alpha = 0.90f))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
-                                .padding(13.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                        Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = if (isFa) "قطع بخشی از TLS (شکستن فیلتر بر اساس نام دامنه)" else "TLS fragmentation (defeat SNI filtering)",
+                                text = if (isFa) "\u0642\u0637\u0639 \u0628\u062e\u0634\u06cc \u0627\u0632 TLS \u0628\u0631\u0627\u06cc \u0634\u06a9\u0633\u062a\u0646 \u0641\u06cc\u0644\u062a\u0631 \u0628\u0631 \u0627\u0633\u0645 \u062f\u0627\u0645\u0646\u0647" else "TLS fragmentation (defeat SNI filtering)",
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AimobixColors.AmberGold,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                 listOf(
-                                    "auto" to (if (isFa) "خودکار" else "Auto"),
-                                    "off" to (if (isFa) "خاموش" else "Off"),
+                                    "auto" to (if (isFa) "\u062e\u0648\u062f\u06a9\u0627\u0631" else "Auto"),
+                                    "off" to (if (isFa) "\u062e\u0627\u0645\u0648\u0634" else "Off"),
                                     "first-byte" to "1st byte",
                                     "sni" to "SNI",
                                     "record" to "Record",
@@ -1115,13 +833,139 @@ fun MethodSettingsSheet(
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             hello = v
-                                            onUpdateMozillaSettings(mozillaSettings.copy(helloSplit = v))
+                                            saveAll()
                                         },
                                     )
                                 }
                             }
                             Text(
-                                text = if (isFa) "در شبکه‌هایی که بر اساس نام سرور فیلتر می‌کنند ClientHello را تقسیم می‌کند." else "Splits the TLS ClientHello on networks that filter by server name.",
+                                text = if (isFa) "\u062f\u0631 \u0634\u0628\u06a9\u0647\u200c\u0647\u0627\u06cc \u06a9\u0647 \u0628\u0631 \u0627\u0633\u0645 \u0646\u0627\u0645 \u0633\u0631\u0648\u0631 \u0641\u06cc\u0644\u062a\u0631 \u0645\u06cc\u200c\u06a9\u0646\u0646\u062f ClientHello \u0631\u0627 \u062a\u0642\u0633\u06cc\u0645 \u0645\u06cc\u200c\u06a9\u0646\u062f." else "Splits the TLS ClientHello on networks that filter by server name.",
+                                fontSize = 10.sp,
+                                color = AimobixColors.TextSecondary,
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(9.dp))
+
+                        // ---- DNS: dns.servers ----
+                        Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (isFa) "DNS \u2014 \u0631\u0633\u0644\u06cc\u0644\u06af\u0631 \u062f\u0631\u0628\u0627\u0631\u0647 \u0627\u0637\u0644\u0627\u0639\u0627\u062a" else "DNS \u2014 resolver for core connections",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.AmberGold,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(
+                                    "auto" to (if (isFa) "\u0633\u06cc\u0633\u062a\u0645 / \u062e\u0648\u062f\u06a9\u0627\u0631" else "System"),
+                                    "adguard" to "AdGuard",
+                                    "custom" to (if (isFa) "\u0633\u0637\u062d\u06cc" else "Custom"),
+                                ).forEach { (v, l) ->
+                                    MethodChip(
+                                        label = l,
+                                        selected = dnsPreset == v,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            dnsPreset = v
+                                            saveAll()
+                                        },
+                                    )
+                                }
+                            }
+                            if (dnsPreset == "custom") {
+                                BasicTextField(
+                                    value = dnsCustom,
+                                    onValueChange = { dnsCustom = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
+                                    cursorBrush = SolidColor(AimobixColors.AmberGold),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.07f))
+                                        .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                )
+                                ActionPill(
+                                    label = if (isFa) "\u0630\u062e\u06cc\u0631\u0647 \u0648 \u0627\u0639\u0645\u0627\u0644 DNS" else "Save DNS",
+                                    color = AimobixColors.ConnectedGreen,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { saveAll() },
+                                )
+                            }
+                            Text(
+                                text = if (isFa) "AdGuard \u062a\u0628\u0644\u06cc\u063a\u0627\u062a \u0648 \u0631\u062f\u06cc\u0628\u0647\u200c\u0647\u0627 \u0631\u0627 \u0645\u06cc\u200c\u0628\u0644\u0646\u062f \u062e\u0648\u062f \u0631\u0633\u0644\u06cc\u0644\u061b \u0633\u0637\u062d \u0647\u0645 DoH/DoT \u062f\u0644\u062e\u0648\u0627\u0647 \u062e\u0648\u062f\u062a\u0627\u0646 \u0628\u06af\u06cc\u0631\u06cc\u062f." else "AdGuard blocks ads/malware; Custom takes your own DoH/DoT URL.",
+                                fontSize = 10.sp,
+                                color = AimobixColors.TextSecondary,
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(9.dp))
+
+                        // ---- Transport (h1/h2/h3 — h3 is QUIC): proxy.transport ----
+                        Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (isFa) "\u0648\u0636\u0639\u06cc\u062a \u0627\u0631\u062a\u0628\u0627\u0637 \u0628\u0627 \u0645\u0648\u0632\u06cc\u0644\u0627" else "Transport to Mozilla",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.AmberGold,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(
+                                    "auto" to (if (isFa) "\u062e\u0648\u062f\u06a9\u0627\u0631" else "Auto"),
+                                    "h1" to "HTTP/1",
+                                    "h2" to "HTTP/2",
+                                    "h3" to "HTTP/3",
+                                ).forEach { (v, l) ->
+                                    MethodChip(
+                                        label = l,
+                                        selected = transport == v,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            transport = v
+                                            saveAll()
+                                        },
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isFa) "HTTP/3 \u062f\u0631 \u0645\u0634\u0627\u0628\u0647\u200c\u0647\u0627\u06cc \u06a9\u0647 QUIC \u0631\u0627 \u0641\u06cc\u0644\u062a\u0631 \u0645\u06cc\u200c\u06a9\u0646\u0646\u062f \u0631\u0627 \u0633\u0631\u06cc\u0639\u200c\u062a\u0631 \u0645\u06cc\u200c\u062f\u0647\u062f." else "HTTP/3 uses QUIC and survives networks that throttle TCP.",
+                                fontSize = 10.sp,
+                                color = AimobixColors.TextSecondary,
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(9.dp))
+
+                        // ---- IP strategy: proxy.ip_version ----
+                        Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (isFa) "\u0631\u0648\u0634 \u0627\u0639\u062f\u0627\u062f \u0627\u0631\u062a\u0628\u0627\u0637 (IPv4/IPv6)" else "IP strategy (IPv4/IPv6)",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.AmberGold,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(
+                                    "auto" to (if (isFa) "\u062e\u0648\u062f\u06a9\u0627\u0631" else "Auto"),
+                                    "dual" to "Dual",
+                                    "ipv6_first" to "IPv6 first",
+                                    "ipv4" to "IPv4",
+                                    "ipv6" to "IPv6",
+                                ).forEach { (v, l) ->
+                                    MethodChip(
+                                        label = l,
+                                        selected = ipVersion == v,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            ipVersion = v
+                                            saveAll()
+                                        },
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isFa) "IPv6 first \u062f\u0631 \u0634\u0628\u06a9\u0647\u200c\u0647\u0627\u06cc \u06a9\u0647 IPv6 \u0631\u0627 \u0641\u06cc\u0644\u062a\u0631 \u0645\u06cc\u200c\u06a9\u0646\u0646\u062f \u0645\u0648\u062c\u0648\u062f \u0627\u0633\u062a." else "IPv6 first prefers lines where IPv6 actually works.",
                                 fontSize = 10.sp,
                                 color = AimobixColors.TextSecondary,
                             )
@@ -1267,7 +1111,7 @@ private fun CredentialCopyRow(
 }
 
 @Composable
-private fun ActionPill(
+internal fun ActionPill(
     label: String,
     color: Color,
     modifier: Modifier = Modifier,

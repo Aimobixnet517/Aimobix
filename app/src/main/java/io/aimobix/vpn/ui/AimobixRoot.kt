@@ -92,6 +92,7 @@ import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
 import io.aimobix.vpn.ui.components.CircularBottomDock
 import io.aimobix.vpn.ui.components.LanternConfigsSheet
 import io.aimobix.vpn.ui.components.MethodSettingsSheet
+import io.aimobix.vpn.ui.components.MozillaSignInDialog
 import io.aimobix.vpn.ui.components.MethodsRibbon
 import io.aimobix.vpn.ui.components.ProtonAccessFlowOverlay
 import io.aimobix.vpn.ui.components.ProtonAccessStep
@@ -148,6 +149,9 @@ fun AimobixRoot(
     var methodsOpen by remember { mutableStateOf(false) }
     var configsOpen by remember { mutableStateOf(false) }
     var methodSettingsOpen by remember { mutableStateOf(false) }
+    var mozSignInOpen by remember { mutableStateOf(false) }
+    var mozillaAccountReady by remember { mutableStateOf(false) }
+    var mozillaReadyTick by remember { mutableStateOf(0) }
     var protonAuthOpen by remember { mutableStateOf(false) }
     var protonAccountOpen by remember { mutableStateOf(false) }
     var customThemeOpen by remember { mutableStateOf(false) }
@@ -396,6 +400,17 @@ fun AimobixRoot(
         BackHandler { leaveSettingsToHome() }
     }
 
+    // Mozilla: the home screen shows sign-in until the core has a usable
+    // account; the server configs appear right after sign-in/sign-up.
+    LaunchedEffect(settings.selectedMethodId, mozillaReadyTick) {
+        mozillaAccountReady = if (settings.selectedMethodId == MozillaEngine.ID) {
+            (MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine)
+                ?.hasUsableAccount(context) ?: false
+        } else {
+            true
+        }
+    }
+
     val activeMethod = remember(settings.selectedMethodId) {
         MethodRegistry.descriptorFor(settings.selectedMethodId)
     }
@@ -462,6 +477,8 @@ fun AimobixRoot(
                             telemetry = telemetry,
                             copy = copy,
                             language = settings.language,
+                            mozillaAccountReady = mozillaAccountReady,
+                            onOpenMozillaSignIn = { mozSignInOpen = true },
                             onConnectToggle = {
                                 showReconnectNotice = false
                                 when (vpnState.phase) {
@@ -838,6 +855,16 @@ fun AimobixRoot(
                         pendingSettingsRestart = false
                     }
                 },
+            )
+
+            MozillaSignInDialog(
+                visible = mozSignInOpen,
+                language = settings.language,
+                onSignedIn = {
+                    mozSignInOpen = false
+                    mozillaReadyTick++
+                },
+                onDismiss = { mozSignInOpen = false },
             )
 
             // Dedicated crash-free Proton Account modal (masked fields + eye toggles + logout!)

@@ -128,6 +128,8 @@ class MozillaEngine : VpnMethodEngine {
     suspend fun engineState(context: Context): Result<Pair<String, String>> =
         Result.failure(IllegalStateException("core not bundled"))
 
+    suspend fun hasUsableAccount(context: Context): Boolean = false
+
     companion object {
         const val ID = "mozilla"
     }

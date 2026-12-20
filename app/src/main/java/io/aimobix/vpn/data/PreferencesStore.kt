@@ -59,6 +59,10 @@ class PreferencesStore(context: Context) {
             relayUrl = prefs.getString(KEY_MOZ_RELAY_URL, "").orEmpty(),
             relayECH = prefs.getString(KEY_MOZ_RELAY_ECH, "on") ?: "on",
             helloSplit = prefs.getString(KEY_MOZ_HELLO_SPLIT, "auto") ?: "auto",
+            dnsPreset = prefs.getString(KEY_MOZ_DNS_PRESET, "auto") ?: "auto",
+            dnsCustom = prefs.getString(KEY_MOZ_DNS_CUSTOM, "").orEmpty(),
+            transport = prefs.getString(KEY_MOZ_TRANSPORT, "auto") ?: "auto",
+            ipVersion = prefs.getString(KEY_MOZ_IPVER, "auto") ?: "auto",
         )
         return AppSettings(
             language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),
@@ -162,6 +166,10 @@ class PreferencesStore(context: Context) {
             .putString(KEY_MOZ_RELAY_URL, moz.relayUrl)
             .putString(KEY_MOZ_RELAY_ECH, moz.relayECH)
             .putString(KEY_MOZ_HELLO_SPLIT, moz.helloSplit)
+            .putString(KEY_MOZ_DNS_PRESET, moz.dnsPreset)
+            .putString(KEY_MOZ_DNS_CUSTOM, moz.dnsCustom)
+            .putString(KEY_MOZ_TRANSPORT, moz.transport)
+            .putString(KEY_MOZ_IPVER, moz.ipVersion)
             .apply()
         _settings.value = readSettings()
         AppLog.info(LogCategory.VPN, "Mozilla settings saved")
@@ -304,6 +312,10 @@ class PreferencesStore(context: Context) {
     private const val KEY_MOZ_RELAY_URL = "moz_relay_url"
     private const val KEY_MOZ_RELAY_ECH = "moz_relay_ech"
     private const val KEY_MOZ_HELLO_SPLIT = "moz_hello_split"
+    private const val KEY_MOZ_DNS_PRESET = "moz_dns_preset"
+    private const val KEY_MOZ_DNS_CUSTOM = "moz_dns_custom"
+    private const val KEY_MOZ_TRANSPORT = "moz_transport"
+    private const val KEY_MOZ_IPVER = "moz_ipver"
         private const val KEY_AUTO_IP = "auto_ip"
         private const val KEY_DAILY_SYNC = "daily_sync"
         private const val KEY_METHOD_ID = "selected_method"

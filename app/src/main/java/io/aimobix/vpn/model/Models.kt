@@ -265,6 +265,14 @@ data class MozillaSettings(
     val relayECH: String = "on",
     /** TLS ClientHello splitting: "auto" | "off" | "first-byte" | "sni" | "record". */
     val helloSplit: String = "auto",
+    /** Core DNS preset: "auto" (global AdBlock policy decides) | "adguard" | "custom". */
+    val dnsPreset: String = "auto",
+    /** Resolver used when dnsPreset == "custom" (https:// DoH, tls:// DoT, or IP). */
+    val dnsCustom: String = "",
+    /** Transport to Mozilla: "auto" | "h1" | "h2" | "h3" (QUIC). */
+    val transport: String = "auto",
+    /** IP strategy: "auto" | "dual" | "ipv6_first" | "ipv4" | "ipv6". */
+    val ipVersion: String = "auto",
 )
 
 /**
