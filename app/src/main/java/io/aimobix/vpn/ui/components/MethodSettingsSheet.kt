@@ -698,9 +698,13 @@ fun MethodSettingsSheet(
                         var fxPassword by remember { mutableStateOf("") }
                         var answerText by remember { mutableStateOf("") }
                         var lastError by remember { mutableStateOf("") }
-                        var relayDraft by remember(mozillaSettings.relayUrl) {
-                            mutableStateOf(mozillaSettings.relayUrl)
-                        }
+                        var signInBusy by remember { mutableStateOf(false) }
+                        // Field states: seeded from the core's REAL config on open,
+                        // then written back to prefs + core on every change.
+                        var relayOn by remember { mutableStateOf(mozillaSettings.relayEnabled) }
+                        var relayEch by remember { mutableStateOf(mozillaSettings.relayECH) }
+                        var hello by remember { mutableStateOf(mozillaSettings.helloSplit) }
+                        var relayDraft by remember { mutableStateOf(mozillaSettings.relayUrl) }
 
                         suspend fun refreshAccounts() {
                             val e = engine ?: return
@@ -710,7 +714,18 @@ fun MethodSettingsSheet(
                         }
 
                         LaunchedEffect(visible) {
-                            if (visible && engine != null) refreshAccounts()
+                            if (visible && engine == null) return@LaunchedEffect
+                            if (visible) {
+                                // The core boots on demand (ensureCore in coreCall),
+                                // so this works even before the first connect.
+                                engine?.readNetworkSettings(ctx)?.getOrNull()?.let { core ->
+                                    relayOn = core.relayEnabled
+                                    relayEch = core.relayECH
+                                    hello = core.helloSplit
+                                    relayDraft = core.relayUrl
+                                }
+                                refreshAccounts()
+                            }
                         }
 
                         // Poll the interactive FxA sign-in while the core works.
@@ -718,11 +733,23 @@ fun MethodSettingsSheet(
                             val e = engine ?: return@LaunchedEffect
                             val id = signIn?.id ?: return@LaunchedEffect
                             if (id.isEmpty()) return@LaunchedEffect
+                            var fails = 0
                             while (true) {
                                 val s = signIn ?: break
                                 if (s.id != id || s.step != "working") break
                                 delay(1500)
-                                val r = e.signInPoll(ctx, id).getOrNull() ?: break
+                                val r = e.signInPoll(ctx, id).getOrNull()
+                                if (r == null) {
+                                    // Transient network failure: retry visibly instead
+                                    // of silently freezing the dialog.
+                                    fails++
+                                    if (fails >= 3) {
+                                        lastError = "poll failed: core unreachable"
+                                        break
+                                    }
+                                    continue
+                                }
+                                fails = 0
                                 signIn = r
                                 if (r.isDone || r.isFailed) {
                                     refreshAccounts()
@@ -849,15 +876,21 @@ fun MethodSettingsSheet(
                                             modifier = fieldBox(),
                                         )
                                         ActionPill(
-                                            label = if (isFa) "شروع ورود" else "Start sign-in",
+                                            label = when {
+                                                signInBusy -> if (isFa) "در حال تماس با موزیلا…" else "Contacting Mozilla…"
+                                                else -> if (isFa) "شروع ورود" else "Start sign-in"
+                                            },
                                             color = AimobixColors.ConnectedGreen,
                                             modifier = Modifier.fillMaxWidth(),
                                             onClick = {
+                                                if (signInBusy) return@ActionPill
+                                                signInBusy = true
                                                 scope.launch {
                                                     lastError = ""
                                                     engine?.signInStart(ctx, fxEmail.trim(), fxPassword)
                                                         ?.onSuccess { signIn = it; answerText = "" }
                                                         ?.onFailure { lastError = it.message.orEmpty() }
+                                                    signInBusy = false
                                                 }
                                             },
                                         )
@@ -883,15 +916,21 @@ fun MethodSettingsSheet(
                                                 modifier = fieldBox(),
                                             )
                                             ActionPill(
-                                                label = if (isFa) "ارسال پاسخ" else "Submit answer",
+                                                label = when {
+                                                    signInBusy -> if (isFa) "در حال ارسال…" else "Submitting…"
+                                                    else -> if (isFa) "ارسال پاسخ" else "Submit answer"
+                                                },
                                                 color = AimobixColors.AmberGold,
                                                 modifier = Modifier.fillMaxWidth(),
                                                 onClick = {
+                                                    if (signInBusy) return@ActionPill
+                                                    signInBusy = true
                                                     scope.launch {
                                                         val id = st.id
                                                         engine?.signInAnswer(ctx, id, answerText.trim())
                                                             ?.onSuccess { signIn = it; answerText = "" }
                                                             ?.onFailure { lastError = it.message.orEmpty() }
+                                                        signInBusy = false
                                                     }
                                                 },
                                             )
@@ -979,8 +1018,13 @@ fun MethodSettingsSheet(
                             MethodToggleCard(
                                 title = if (isFa) "فعال‌سازی ریلی" else "Use relay",
                                 subtitle = if (isFa) "درخواست‌های کنترلی از ریلی شخصی شما می‌روند؛ ترافیک VPN از آن رد نمی‌شود" else "Control-plane requests go through your own relay; VPN traffic never uses it",
-                                checked = mozillaSettings.relayEnabled,
-                                onCheckedChange = { onUpdateMozillaSettings(mozillaSettings.copy(relayEnabled = it)) },
+                                checked = relayOn,
+                                onCheckedChange = {
+                                    relayOn = it
+                                    onUpdateMozillaSettings(
+                                        mozillaSettings.copy(relayEnabled = it, relayUrl = relayDraft.trim()),
+                                    )
+                                },
                             )
                             BasicTextField(
                                 value = relayDraft,
@@ -1005,7 +1049,18 @@ fun MethodSettingsSheet(
                                 color = AimobixColors.ConnectedGreen,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
-                                    onUpdateMozillaSettings(mozillaSettings.copy(relayUrl = relayDraft.trim()))
+                                    val updated = mozillaSettings.copy(
+                                        relayEnabled = relayOn,
+                                        relayUrl = relayDraft.trim(),
+                                        relayECH = relayEch,
+                                        helloSplit = hello,
+                                    )
+                                    onUpdateMozillaSettings(updated)
+                                    Toast.makeText(
+                                        ctx,
+                                        if (isFa) "ذخیره و اعمال شد ✓" else "Saved and applied ✓",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 },
                             )
                             Text(
@@ -1017,9 +1072,12 @@ fun MethodSettingsSheet(
                                 listOf("on" to (if (isFa) "روشن" else "On"), "require" to "Require", "off" to (if (isFa) "خاموش" else "Off")).forEach { (v, l) ->
                                     MethodChip(
                                         label = l,
-                                        selected = mozillaSettings.relayECH == v,
+                                        selected = relayEch == v,
                                         modifier = Modifier.weight(1f),
-                                        onClick = { onUpdateMozillaSettings(mozillaSettings.copy(relayECH = v)) },
+                                        onClick = {
+                                            relayEch = v
+                                            onUpdateMozillaSettings(mozillaSettings.copy(relayECH = v))
+                                        },
                                     )
                                 }
                             }
@@ -1053,9 +1111,12 @@ fun MethodSettingsSheet(
                                 ).forEach { (v, l) ->
                                     MethodChip(
                                         label = l,
-                                        selected = mozillaSettings.helloSplit == v,
+                                        selected = hello == v,
                                         modifier = Modifier.weight(1f),
-                                        onClick = { onUpdateMozillaSettings(mozillaSettings.copy(helloSplit = v)) },
+                                        onClick = {
+                                            hello = v
+                                            onUpdateMozillaSettings(mozillaSettings.copy(helloSplit = v))
+                                        },
                                     )
                                 }
                             }

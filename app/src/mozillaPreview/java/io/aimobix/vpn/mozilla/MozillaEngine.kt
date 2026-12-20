@@ -101,6 +101,9 @@ class MozillaEngine : VpnMethodEngine {
 
     suspend fun applySettingsNow(context: Context, settings: MozillaSettings) = Unit
 
+    suspend fun readNetworkSettings(context: Context): Result<MozillaSettings> =
+        Result.failure(IllegalStateException("core not bundled"))
+
     suspend fun signInStart(context: Context, email: String, password: String): Result<SignInState> =
         Result.failure(IllegalStateException("core not bundled"))
 

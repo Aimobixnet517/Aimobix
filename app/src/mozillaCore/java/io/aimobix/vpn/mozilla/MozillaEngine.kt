@@ -139,6 +139,7 @@ class MozillaEngine : VpnMethodEngine {
      */
     private fun updateCoreConfig(context: Context, mutate: (JSONObject) -> Unit) {
         runCatching {
+            ensureCore(context, on = false)
             val token = File(dataDir(context), "local-api.token").takeIf { it.exists() }
                 ?.readText()?.trim().orEmpty()
             val address = mobile.Mobile.dashboardAddress().ifBlank { return }
@@ -218,12 +219,29 @@ class MozillaEngine : VpnMethodEngine {
         }
     }
 
-    /** Public entry used when the settings sheet saves while the core runs. */
+    /** Public entry used when the settings sheet saves: boots the core if needed. */
     suspend fun applySettingsNow(context: Context, settings: MozillaSettings) {
         withContext(Dispatchers.IO) {
-            if (mobile.Mobile.running()) applyNetworkSettings(context, settings)
+            ensureCore(context, on = false)
+            applyNetworkSettings(context, settings)
         }
     }
+
+    /**
+     * Reads the core's REAL `network.*` config so the sheet shows what is
+     * actually applied (the sheet seeds itself from this on open).
+     */
+    suspend fun readNetworkSettings(context: Context): Result<MozillaSettings> =
+        coreCall(context, "GET", "/api/settings", null).mapCatching { body ->
+            val net = JSONObject(body).optJSONObject("config")
+                ?.optJSONObject("network") ?: JSONObject()
+            MozillaSettings(
+                relayEnabled = net.optBoolean("api_relay_enabled", false),
+                relayUrl = net.optString("api_relay"),
+                relayECH = net.optString("api_relay_ech").ifBlank { "on" },
+                helloSplit = net.optString("hello_split").ifBlank { "auto" },
+            )
+        }
 
     // ---------------------------------------------------------------------
     // Firefox Account sign-in (the core's interactive /api/signin flow)
@@ -329,6 +347,9 @@ class MozillaEngine : VpnMethodEngine {
         body: String?,
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            // The dashboard must work before the first connect too (account
+            // sign-in, settings): boot the daemon on demand, proxy stays off.
+            ensureCore(context, on = false)
             val token = File(dataDir(context), "local-api.token").takeIf { it.exists() }
                 ?.readText()?.trim().orEmpty()
             val address = mobile.Mobile.dashboardAddress().ifBlank {
@@ -401,6 +422,26 @@ class MozillaEngine : VpnMethodEngine {
         if (Tun2Socks.running) {
             // Recovery/restart path: never stack a second bridge on a live TUN.
             runCatching { Tun2Socks.stop() }
+        }
+
+        // No usable account -> refuse BEFORE the TUN comes up. A TUN whose core
+        // is waiting blackholes all traffic; that must never look connected.
+        run {
+            var phase = ""
+            var code = ""
+            val settleDeadline = SystemClock.elapsedRealtime() + 6_000
+            while (SystemClock.elapsedRealtime() < settleDeadline) {
+                val st = engineState(context).getOrNull() ?: break
+                phase = st.first
+                code = st.second
+                if (phase.isNotEmpty() && phase != "starting") break
+                delay(400)
+            }
+            if (phase == "waiting" && (code == "no_accounts" || code == "no_usable_account")) {
+                throw IllegalStateException(
+                    "Mozilla needs a signed-in account: add one in Method Settings (no usable account)",
+                )
+            }
         }
 
         val selected = selectedTag(context)
