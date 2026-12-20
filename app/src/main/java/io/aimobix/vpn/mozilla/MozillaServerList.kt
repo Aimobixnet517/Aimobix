@@ -24,7 +24,7 @@ object MozillaServerList {
         "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/vpn-serverlist/records"
     private const val BUNDLED_ASSET = "mozilla/vpn-serverlist.json"
     private const val DEFAULT_PORT = 2499
-    private const val FETCH_TIMEOUT_MS = 12_000
+    private const val FETCH_TIMEOUT_MS = 12_000L
 
     /**
      * Firefox version the core pretends to be. Remote Settings records can carry
@@ -56,7 +56,7 @@ object MozillaServerList {
     private fun client(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .callTimeout(FETCH_TIMEOUT_MS + 4_000, TimeUnit.MILLISECONDS)
+        .callTimeout(FETCH_TIMEOUT_MS + 4_000L, TimeUnit.MILLISECONDS)
         .build()
 
     private fun fetchRemote(): List<MozillaLocation>? {

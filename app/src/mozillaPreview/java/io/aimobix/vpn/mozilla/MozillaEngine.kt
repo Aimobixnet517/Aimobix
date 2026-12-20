@@ -69,7 +69,7 @@ class MozillaEngine : VpnMethodEngine {
 
     override fun isRunning(): Boolean = false
 
-    override suspend fun currentLocation(): String = ""
+    override fun currentLocation(): String = ""
 
     companion object {
         const val ID = "mozilla"

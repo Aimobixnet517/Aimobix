@@ -94,11 +94,11 @@ class MozillaEngine : VpnMethodEngine {
     private fun dataDir(context: Context): File = File(context.filesDir, "core")
 
     private fun ensureCore(context: Context, on: Boolean): Boolean {
-        if (mobile.Mobile.running()) return true
+        if (io.aimobix.mozilla.Mobile.running()) return true
         return try {
             val tz = TimeZone.getDefault()
-            mobile.Mobile.setTimeZone(tz.id, tz.getOffset(System.currentTimeMillis()) / 1000)
-            mobile.Mobile.start(dataDir(context).absolutePath, on)
+            io.aimobix.mozilla.Mobile.setTimeZone(tz.id, tz.getOffset(System.currentTimeMillis()) / 1000)
+            io.aimobix.mozilla.Mobile.start(dataDir(context).absolutePath, on)
             ConnectTrace.record("Mozilla core started")
             true
         } catch (t: Throwable) {
@@ -113,7 +113,7 @@ class MozillaEngine : VpnMethodEngine {
         runCatching {
             val token = File(dataDir(context), "local-api.token").takeIf { it.exists() }
                 ?.readText()?.trim().orEmpty()
-            val address = mobile.Mobile.dashboardAddress().ifBlank { return }
+            val address = io.aimobix.mozilla.Mobile.dashboardAddress().ifBlank { return }
             val body = JSONObject().put("country", tag).toString()
             val client = OkHttpClient.Builder()
                 .connectTimeout(2, TimeUnit.SECONDS)
@@ -166,13 +166,13 @@ class MozillaEngine : VpnMethodEngine {
 
         val selected = selectedTag(context)
         applyLocation(context, selected)
-        mobile.Mobile.setOn(true)
-        mobile.Mobile.connect()
+        io.aimobix.mozilla.Mobile.setOn(true)
+        io.aimobix.mozilla.Mobile.connect()
         started.set(true)
         ConnectTrace.record("Mozilla connect requested (location=$selected)")
 
-        val mtu = mobile.Mobile.tunMTU().takeIf { it > 0 } ?: 1400
-        val configPath = mobile.Mobile.tunConfig(mtu)
+        val mtu = io.aimobix.mozilla.Mobile.tunMTU().takeIf { it > 0 } ?: 1400
+        val configPath = io.aimobix.mozilla.Mobile.tunConfig(mtu)
             ?: throw IllegalStateException("Mozilla core did not produce a TUN config")
 
         val builder = createBuilder()
@@ -202,27 +202,27 @@ class MozillaEngine : VpnMethodEngine {
         val deadline = SystemClock.elapsedRealtime() + 90_000
         var lastError = ""
         while (SystemClock.elapsedRealtime() < deadline) {
-            if (!mobile.Mobile.running()) {
+            if (!io.aimobix.mozilla.Mobile.running()) {
                 throw IllegalStateException("Mozilla core stopped unexpectedly")
             }
-            val exit = mobile.Mobile.exitCountry()
+            val exit = io.aimobix.mozilla.Mobile.exitCountry()
             if (exit.length == 2) {
                 lastExit = exit
                 ConnectTrace.record("Mozilla connected (exit=$exit)")
                 return@withContext
             }
-            if (!mobile.Mobile.isOn() && !mobile.Mobile.connectPending()) {
-                val err = mobile.Mobile.lastError().ifBlank { "connection was given up" }
+            if (!io.aimobix.mozilla.Mobile.isOn() && !io.aimobix.mozilla.Mobile.connectPending()) {
+                val err = io.aimobix.mozilla.Mobile.lastError().ifBlank { "connection was given up" }
                 throw IllegalStateException("Mozilla: $err")
             }
-            val err = mobile.Mobile.lastError()
+            val err = io.aimobix.mozilla.Mobile.lastError()
             if (err.isNotBlank() && err != lastError) {
                 lastError = err
                 ConnectTrace.record("Mozilla core: $err")
             }
             delay(250)
         }
-        val err = mobile.Mobile.lastError()
+        val err = io.aimobix.mozilla.Mobile.lastError()
         throw IllegalStateException(
             if (err.isNotBlank()) "Mozilla: $err" else "Mozilla connect timed out",
         )
@@ -242,7 +242,7 @@ class MozillaEngine : VpnMethodEngine {
             .onSuccess { ConnectTrace.record("Mozilla TUN bridge stopped") }
             .onFailure { AppLog.warn(LogCategory.MOZILLA, "tun bridge stop: ${it.message}") }
         runCatching {
-            if (mobile.Mobile.running()) mobile.Mobile.setOn(false)
+            if (io.aimobix.mozilla.Mobile.running()) io.aimobix.mozilla.Mobile.setOn(false)
         }
         tunUp = false
         lastExit = ""
@@ -298,7 +298,7 @@ class MozillaEngine : VpnMethodEngine {
                                 java.net.Socket().use { socket ->
                                     socket.connect(
                                         java.net.InetSocketAddress(item.serverHost, port),
-                                        SpeedConfigProfile.HEALTH_PROBE_TIMEOUT_MS.toLong(),
+                                        SpeedConfigProfile.HEALTH_PROBE_TIMEOUT_MS,
                                     )
                                 }
                             }.isSuccess
@@ -338,7 +338,7 @@ class MozillaEngine : VpnMethodEngine {
                 java.net.Socket().use { socket ->
                     socket.connect(
                         java.net.InetSocketAddress(item.serverHost, port),
-                        SpeedConfigProfile.HEALTH_PROBE_TIMEOUT_MS.toLong(),
+                        SpeedConfigProfile.HEALTH_PROBE_TIMEOUT_MS,
                     )
                 }
             }.isSuccess
@@ -360,7 +360,7 @@ class MozillaEngine : VpnMethodEngine {
         cachedItems = cachedItems.map { it.copy(isSelected = it.tag == clean) }
         VpnStateBus.setSelectedConfigTag(clean, ID)
         ConnectTrace.record("Mozilla location selected: $clean")
-        if (mobile.Mobile.running()) applyLocation(ctx, clean)
+        if (io.aimobix.mozilla.Mobile.running()) applyLocation(ctx, clean)
         publish()
     }
 
@@ -369,10 +369,10 @@ class MozillaEngine : VpnMethodEngine {
         return selectedTag(ctx)
     }
 
-    override fun isRunning(): Boolean = tunUp && mobile.Mobile.running()
+    override fun isRunning(): Boolean = tunUp && io.aimobix.mozilla.Mobile.running()
 
-    override suspend fun currentLocation(): String {
-        val exit = mobile.Mobile.exitCountry()
+    override fun currentLocation(): String {
+        val exit = io.aimobix.mozilla.Mobile.exitCountry()
         if (exit.length == 2) {
             lastExit = exit
             val country = Locale("en", exit).getDisplayCountry(Locale.ENGLISH)
