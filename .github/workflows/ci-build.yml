@@ -123,7 +123,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: app/libs/core.aar
-          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}
+          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}-${{ hashFiles('.github/workflows/ci-build.yml') }}
 
       - name: Set up Go (Mozilla core)
         if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
@@ -213,8 +213,8 @@ jobs:
                       if b"gojni" in data:
                           gojni_classes.append(name)
                           data = data.replace(b"gojni", b"mozgo")
-                      data = data.replace(b"Lgo/", b"Lmz/")
-                      data = data.replace(b"go/Seq", b"mz/Seq")
+                      # whole package: go/Seq, go/Universe, go/Universe$proxy...
+                      data = data.replace(b"go/", b"mz/")
                   elif name == "proguard.txt":
                       data = data.replace(b"class go.**", b"class mz.**")
                   out_entries.append((name, data))
@@ -236,7 +236,7 @@ jobs:
                       with open(sp, "rb") as f:
                           b = f.read()
                       b = b.replace(b"Java_go_Seq", b"Java_mz_Seq")
-                      b = b.replace(b"go/Seq", b"mz/Seq")
+                      b = b.replace(b"go/", b"mz/")
                       b = b.replace(b"gojni", b"mozgo")
                       with open(sp, "wb") as f:
                           f.write(b)
@@ -281,7 +281,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: app/libs/core.aar
-          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}
+          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}-${{ hashFiles('.github/workflows/ci-build.yml') }}
 
       - name: Inspect liblantern.aar native dependencies, 16KB alignment & hardening (pure ELF)
         run: |
