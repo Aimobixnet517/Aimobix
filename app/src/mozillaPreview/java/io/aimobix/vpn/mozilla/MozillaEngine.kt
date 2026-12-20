@@ -97,6 +97,8 @@ class MozillaEngine : VpnMethodEngine {
         val active: Boolean,
         val enabled: Boolean,
         val usedPercent: Double,
+        val usageKnown: Boolean = false,
+        val unlimited: Boolean = false,
     )
 
     suspend fun applySettingsNow(context: Context, settings: MozillaSettings) = Unit

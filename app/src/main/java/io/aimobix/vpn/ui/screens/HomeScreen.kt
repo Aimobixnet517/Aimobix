@@ -101,7 +101,8 @@ fun HomeScreen(
     onOpenConfigs: () -> Unit,
     onOpenMethodSettings: () -> Unit,
     mozillaAccountReady: Boolean = true,
-    onOpenMozillaSignIn: () -> Unit = {},
+    mozillaAccountCount: Int? = null,
+    onOpenMozillaAccounts: () -> Unit = {},
     onOpenProtonAuth: () -> Unit,
     onOpenProtonAccount: () -> Unit,
     onOpenMethods: () -> Unit,
@@ -377,6 +378,18 @@ fun HomeScreen(
                 }
             }
 
+            if (activeMethod.id == MozillaEngine.ID) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = if (language == AppLanguage.FA) "حساب‌های موزیلا: ${mozillaAccountCount?.toString() ?: "—"}"
+                           else "Mozilla accounts: ${mozillaAccountCount?.toString() ?: "—"}",
+                    color = AimobixColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.10f))
+                        .clickable { onOpenMozillaAccounts() }.padding(horizontal = 16.dp, vertical = 9.dp),
+                )
+            }
+
             // Method tabs placed directly beneath the IP / auth button: Configs + Method Settings
             if (activeMethod.supportsConfigs || activeMethod.supportsMethodSettings) {
                 Spacer(modifier = Modifier.height(14.dp))
@@ -384,39 +397,6 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Mozilla: sign-in/sign-up lives on the home screen and the
-                    // server configs stay hidden until an account can connect.
-                    if (activeMethod.id == MozillaEngine.ID && !mozillaAccountReady) {
-                        Row(
-                            modifier = Modifier
-                                .glassSurface(
-                                    shape = RoundedCornerShape(percent = 50),
-                                    topAlpha = 0.24f,
-                                    bottomAlpha = 0.08f,
-                                    borderTopAlpha = 0.56f,
-                                    borderBottomAlpha = 0.14f,
-                                    accentTint = AimobixColors.AmberGold,
-                                    borderWidth = 1.dp,
-                                    tintColor = Color(0xFF1A1608),
-                                    tintAlpha = 0.60f,
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onOpenMozillaSignIn()
-                                }
-                                .padding(horizontal = 15.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            Text(
-                                text = if (language == AppLanguage.FA) "ورود / ثبت‌نام موزیلا" else "Mozilla sign in / sign up",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AimobixColors.AmberGold,
-                            )
-                        }
-                    }
-
                     if (activeMethod.supportsConfigs && (activeMethod.id != MozillaEngine.ID || mozillaAccountReady)) {
                         Row(
                             modifier = Modifier

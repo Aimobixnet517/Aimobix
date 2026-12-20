@@ -103,6 +103,7 @@ fun LanternConfigsSheet(
     testingTags: Set<String> = emptySet(),
     copy: AimobixCopy,
     isProtonMode: Boolean = false,
+    isMozillaMode: Boolean = false,
     activeConfigTag: String = "",
     onSelectConfig: (String) -> Unit,
     onSelectAutoConfig: ((String) -> Unit)? = null,
@@ -1017,7 +1018,7 @@ fun LanternConfigsSheet(
                                         node.city.isNotBlank() -> node.city
                                         else -> node.tag
                                     }
-                                    val sub = listOfNotNull(
+                                    val sub = if (isMozillaMode) "" else listOfNotNull(
                                         node.type.takeIf { it.isNotBlank() }?.uppercase(),
                                         node.serverHost.takeIf { it.isNotBlank() },
                                     ).joinToString(" • ").ifBlank { node.tag }
@@ -1028,7 +1029,7 @@ fun LanternConfigsSheet(
                                             subtitle = sub,
                                             // Real protocol label beside every non-Lantern
                                             // config — no grouping.
-                                            protocolBadge = node.protocolBadge,
+                                            protocolBadge = if (isMozillaMode) "" else node.protocolBadge,
                                             protocolKind = "",
                                             status = node.status,
                                             delayMs = node.delayMs,

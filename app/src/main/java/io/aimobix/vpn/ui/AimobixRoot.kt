@@ -93,6 +93,7 @@ import io.aimobix.vpn.ui.components.CircularBottomDock
 import io.aimobix.vpn.ui.components.LanternConfigsSheet
 import io.aimobix.vpn.ui.components.MethodSettingsSheet
 import io.aimobix.vpn.ui.components.MozillaBrowserSignIn
+import io.aimobix.vpn.ui.components.MozillaAccountsDialog
 import io.aimobix.vpn.ui.components.MozillaSignInDialog
 import io.aimobix.vpn.ui.components.MethodsRibbon
 import io.aimobix.vpn.ui.components.ProtonAccessFlowOverlay
@@ -150,6 +151,8 @@ fun AimobixRoot(
     var methodsOpen by remember { mutableStateOf(false) }
     var configsOpen by remember { mutableStateOf(false) }
     var methodSettingsOpen by remember { mutableStateOf(false) }
+    var mozAccountsOpen by remember { mutableStateOf(false) }
+    var mozillaAccountCount by remember { mutableStateOf<Int?>(null) }
     var mozSignInOpen by remember { mutableStateOf(false) }
     var mozBrowserOpen by remember { mutableStateOf(false) }
     var mozillaAccountReady by remember { mutableStateOf(false) }
@@ -413,6 +416,18 @@ fun AimobixRoot(
         }
     }
 
+    LaunchedEffect(settings.selectedMethodId, mozillaReadyTick) {
+        if (settings.selectedMethodId != MozillaEngine.ID) {
+            mozillaAccountCount = null
+        } else {
+            val engine = MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine
+            while (true) {
+                mozillaAccountCount = engine?.listAccounts(context)?.getOrNull()?.size
+                delay(15_000)
+            }
+        }
+    }
+
     val activeMethod = remember(settings.selectedMethodId) {
         MethodRegistry.descriptorFor(settings.selectedMethodId)
     }
@@ -422,7 +437,7 @@ fun AimobixRoot(
     val isProtonSelected = activeMethod.id == ProtonEngine.ID
 
     val anyOverlayOpen = methodsOpen || configsOpen || methodSettingsOpen || youtubeChooserOpen ||
-        protonAuthOpen || protonAccessStep != ProtonAccessStep.IDLE
+        mozAccountsOpen || mozSignInOpen || mozBrowserOpen || protonAuthOpen || protonAccessStep != ProtonAccessStep.IDLE
     val backdropBlurModifier = if (anyOverlayOpen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Modifier.blur(18.dp)
     } else {
@@ -480,7 +495,8 @@ fun AimobixRoot(
                             copy = copy,
                             language = settings.language,
                             mozillaAccountReady = mozillaAccountReady,
-                            onOpenMozillaSignIn = { mozSignInOpen = true },
+                            mozillaAccountCount = mozillaAccountCount,
+                            onOpenMozillaAccounts = { mozAccountsOpen = true },
                             onConnectToggle = {
                                 showReconnectNotice = false
                                 when (vpnState.phase) {
@@ -631,6 +647,7 @@ fun AimobixRoot(
                 testingTags = testingServerTags,
                 copy = copy,
                 isProtonMode = isProtonSelected,
+                isMozillaMode = activeMethod.id == MozillaEngine.ID,
                 activeConfigTag = if (
                     isProtonSelected && vpnState.phase == ConnectionPhase.CONNECTED &&
                         vpnState.activeMethodId == ProtonEngine.ID
@@ -857,6 +874,14 @@ fun AimobixRoot(
                         pendingSettingsRestart = false
                     }
                 },
+            )
+
+            MozillaAccountsDialog(
+                visible = mozAccountsOpen,
+                language = settings.language,
+                onAdd = { mozAccountsOpen = false; mozSignInOpen = true },
+                onChanged = { mozillaReadyTick++ },
+                onDismiss = { mozAccountsOpen = false },
             )
 
             MozillaSignInDialog(

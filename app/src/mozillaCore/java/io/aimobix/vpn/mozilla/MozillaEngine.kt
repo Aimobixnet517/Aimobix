@@ -9,7 +9,6 @@ import io.aimobix.vpn.BuildConfig
 import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.engine.core.VpnMethodEngine
-import io.aimobix.vpn.model.AppRoutingMode
 import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.MozillaSettings
 import io.aimobix.vpn.model.ServerConfigItem
@@ -325,6 +324,8 @@ class MozillaEngine : VpnMethodEngine {
         val active: Boolean,
         val enabled: Boolean,
         val usedPercent: Double,
+        val usageKnown: Boolean = false,
+        val unlimited: Boolean = false,
     )
 
     private fun signInStateFrom(json: JSONObject): SignInState = SignInState(
@@ -408,6 +409,8 @@ class MozillaEngine : VpnMethodEngine {
                     active = o.optBoolean("active"),
                     enabled = o.optBoolean("enabled"),
                     usedPercent = o.optDouble("used_percent", 0.0),
+                    usageKnown = o.optJSONObject("usage") != null,
+                    unlimited = o.optJSONObject("usage")?.optBoolean("unlimited") == true,
                 )
             }
         }
@@ -611,8 +614,9 @@ class MozillaEngine : VpnMethodEngine {
     }
 
     private fun applyApps(builder: VpnService.Builder, policy: GlobalVpnPolicy, context: Context) {
-        if (policy.appRoutingMode != AppRoutingMode.EXCLUDE_SELECTED) return
         val self = context.packageName
+        // The core's outbound sockets must never loop back into its own VPN.
+        builder.addDisallowedApplication(self)
         for (pkg in policy.effectiveExcludedPackages(self)) {
             runCatching { builder.addDisallowedApplication(pkg) }
                 .onFailure { AppLog.warn(LogCategory.MOZILLA, "excluded app $pkg missing") }
@@ -627,7 +631,10 @@ class MozillaEngine : VpnMethodEngine {
             .onFailure { AppLog.warn(LogCategory.MOZILLA, "tun close: ${it.message}") }
         tunDescriptor = null
         runCatching {
-            if (mobile.Mobile.running()) mobile.Mobile.setOn(false)
+            if (mobile.Mobile.running()) {
+                mobile.Mobile.stopTun()
+                mobile.Mobile.setOn(false)
+            }
         }
         tunUp = false
         lastExit = ""
