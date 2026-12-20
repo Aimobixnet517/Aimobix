@@ -92,6 +92,7 @@ import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
 import io.aimobix.vpn.ui.components.CircularBottomDock
 import io.aimobix.vpn.ui.components.LanternConfigsSheet
 import io.aimobix.vpn.ui.components.MethodSettingsSheet
+import io.aimobix.vpn.ui.components.MozillaBrowserSignIn
 import io.aimobix.vpn.ui.components.MozillaSignInDialog
 import io.aimobix.vpn.ui.components.MethodsRibbon
 import io.aimobix.vpn.ui.components.ProtonAccessFlowOverlay
@@ -150,6 +151,7 @@ fun AimobixRoot(
     var configsOpen by remember { mutableStateOf(false) }
     var methodSettingsOpen by remember { mutableStateOf(false) }
     var mozSignInOpen by remember { mutableStateOf(false) }
+    var mozBrowserOpen by remember { mutableStateOf(false) }
     var mozillaAccountReady by remember { mutableStateOf(false) }
     var mozillaReadyTick by remember { mutableStateOf(0) }
     var protonAuthOpen by remember { mutableStateOf(false) }
@@ -865,6 +867,24 @@ fun AimobixRoot(
                     mozillaReadyTick++
                 },
                 onDismiss = { mozSignInOpen = false },
+                onOpenBrowser = {
+                    mozSignInOpen = false
+                    mozBrowserOpen = true
+                },
+            )
+
+            MozillaBrowserSignIn(
+                visible = mozBrowserOpen,
+                language = settings.language,
+                onSignedIn = {
+                    mozBrowserOpen = false
+                    mozillaReadyTick++
+                },
+                onDismiss = { mozBrowserOpen = false },
+                onUseForm = {
+                    mozBrowserOpen = false
+                    mozSignInOpen = true
+                },
             )
 
             // Dedicated crash-free Proton Account modal (masked fields + eye toggles + logout!)

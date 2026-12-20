@@ -107,6 +107,18 @@ class MozillaEngine : VpnMethodEngine {
     suspend fun signInStart(context: Context, email: String, password: String): Result<SignInState> =
         Result.failure(IllegalStateException("core not bundled"))
 
+    suspend fun startBrowserSignIn(
+        context: Context,
+        email: String,
+        sessionToken: String,
+    ): Result<SignInState> = Result.failure(IllegalStateException("core not bundled"))
+
+    suspend fun openSignInProxy(context: Context): Result<String> =
+        Result.failure(IllegalStateException("core not bundled"))
+
+    suspend fun closeSignInProxy(context: Context): Result<Boolean> =
+        Result.failure(IllegalStateException("core not bundled"))
+
     suspend fun signInPoll(context: Context, id: String): Result<SignInState> =
         Result.failure(IllegalStateException("core not bundled"))
 

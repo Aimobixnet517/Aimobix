@@ -53,6 +53,7 @@ fun MozillaSignInDialog(
     language: AppLanguage,
     onSignedIn: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenBrowser: () -> Unit = {},
 ) {
     if (!visible) return
     val isFa = language == AppLanguage.FA
@@ -60,6 +61,7 @@ fun MozillaSignInDialog(
     val scope = rememberCoroutineScope()
     val engine = remember { MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine }
 
+    var mode by remember { mutableStateOf("home") } // "home" = two options, "manual" = form
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var signIn by remember { mutableStateOf<MozillaEngine.SignInState?>(null) }
@@ -96,6 +98,35 @@ fun MozillaSignInDialog(
         }
     }
 
+    // The core's step messages are English; say them the way the person
+    // needs to act (wrong password, two-factor codes, unblock, CAPTCHA).
+    fun stepText(s: MozillaEngine.SignInState): String = when (s.step) {
+        "working" -> if (isFa) "در حال تماس با موزیلا…" else "Contacting Mozilla…"
+        "need_email_code" -> if (isFa) "کد تأیید ارسال‌شده به ایمیل را وارد کنید" else "Enter the code sent to your email"
+        "need_totp" -> if (isFa) "کد دو مرحله‌ای از اپلیکیشن Authenticator را وارد کنید" else "Enter the two-factor code from your authenticator app"
+        "need_unblock_code" -> if (isFa) "کد رفع انسداد (unblock) ارسال‌شده به ایمیل را وارد کنید" else "Enter the unblock code from your email"
+        "need_captcha" -> if (isFa) "چالش امنیتی موزیلا را حل کنید" else "Solve Mozilla's security challenge"
+        "need_email_link" -> if (isFa) "لینک تأیید ارسال‌شده به ایمیل را باز کنید" else "Open the confirmation link in your email"
+        else -> s.message
+    }
+
+    fun mappedError(s: MozillaEngine.SignInState): String = when (s.errorCode) {
+        "wrong_password" -> if (isFa) "رمز عبور اشتباه است — دوباره وارد کنید" else "Wrong password — try again"
+        "no_account" -> if (isFa) "چنین ایمیلی در موزیلا ثبت‌نام نیست" else "No Mozilla account has this email"
+        "no_password" -> if (isFa) "این حساب رمز ندارد (ورود با گوگل/اپل) — از ورود وب استفاده کنید" else "This account has no password — use the web sign-in"
+        "too_many_attempts" -> if (isFa) "موزیلا درخواست کرد صبر کنید — کمی بعد دوباره" else "Mozilla asks you to wait — try again shortly"
+        "unblock_code_rejected" -> if (isFa) "کد رفع انسداد اشتباه بود" else "The unblock code was wrong"
+        "wrong_code" -> if (isFa) "کد تأیید اشتباه است" else "The verification code is wrong"
+        "wrong_totp" -> if (isFa) "کد دو مرحله‌ای اشتباه است" else "The two-factor code is wrong"
+        "too_many_codes" -> if (isFa) "کد‌های اشتباه زیاد شد — ورود را دوباره شروع کنید" else "Too many wrong codes — start the sign-in again"
+        "timed_out" -> if (isFa) "مهلت ورود تمام شد — دوباره تلاش کنید" else "The sign-in timed out — try again"
+        "network" -> if (isFa) "دسترسی به موزیلا ممکن نشد — از ورود وب استفاده کنید" else "Mozilla could not be reached — use the web sign-in"
+        "dns" -> if (isFa) "DNS جواب نداد — ورود وب را امتحان کنید" else "DNS failed — try the web sign-in"
+        "blocked" -> if (isFa) "موزیلا ورود دستی را رد کرد — از ورود وب استفاده کنید" else "Mozilla refused the manual sign-in — use the web sign-in"
+        "token_blocked" -> if (isFa) "موزیلا درخواست نهایی را رد کرد — از ورود وب استفاده کنید" else "Mozilla refused the final request — use the web sign-in"
+        else -> s.error.ifBlank { s.step }
+    }
+
     fun fieldBox(): Modifier = Modifier
         .fillMaxWidth()
         .clip(RoundedCornerShape(12.dp))
@@ -123,12 +154,42 @@ fun MozillaSignInDialog(
             )
 
             val st = signIn
-            if (st == null) {
+            if (st == null && mode == "home") {
+                // Two ways in, like the reference: the in-app browser page
+                // (a real device session) or the manual email/password form.
                 Text(
                     text = if (isFa) {
-                        "برای اتصال به موزیلا به یک حساب Firefox (FxA) لازم است. رمز هرگز ذخیره نمی‌شود."
+                        "برای اتصال به موزیلا به حساب Firefox لازم است. روش ورود را بزنید:"
                     } else {
-                        "Mozilla needs a Firefox Account (FxA) to connect. The password is never stored."
+                        "Mozilla needs a Firefox Account. Choose how to sign in:"
+                    },
+                    fontSize = 11.5.sp,
+                    color = AimobixColors.TextSecondary,
+                )
+                ActionPill(
+                    label = if (isFa) "ورود از طریق وب (درون برنامه)" else "Sign in with the web (in-app)",
+                    color = Color(0xFF60A5FA),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenBrowser,
+                )
+                ActionPill(
+                    label = if (isFa) "ورود دستی (ایمیل و رمز)" else "Manual sign-in (email + password)",
+                    color = AimobixColors.ConnectedGreen,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { mode = "manual" },
+                )
+                ActionPill(
+                    label = if (isFa) "انصراف" else "Cancel",
+                    color = AimobixColors.ErrorRed,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onDismiss,
+                )
+            } else if (st == null) {
+                Text(
+                    text = if (isFa) {
+                        "رمز هرگز ذخیره نمی‌شود. اگر کد دو مرحله‌ای خواست، همین‌جا می‌پرسیم."
+                    } else {
+                        "The password is never stored. Two-factor codes are asked right here."
                     },
                     fontSize = 11.5.sp,
                     color = AimobixColors.TextSecondary,
@@ -170,6 +231,12 @@ fun MozillaSignInDialog(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ActionPill(
+                        label = if (isFa) "بازگشت" else "Back",
+                        color = AimobixColors.AmberGold,
+                        modifier = Modifier.weight(1f),
+                        onClick = { mode = "home" },
+                    )
+                    ActionPill(
                         label = if (isFa) "ساخت حساب جدید" else "Create account",
                         color = Color(0xFF60A5FA),
                         modifier = Modifier.weight(1f),
@@ -181,16 +248,16 @@ fun MozillaSignInDialog(
                             }
                         },
                     )
-                    ActionPill(
-                        label = if (isFa) "انصراف" else "Cancel",
-                        color = AimobixColors.ErrorRed,
-                        modifier = Modifier.weight(1f),
-                        onClick = onDismiss,
-                    )
                 }
+                ActionPill(
+                    label = if (isFa) "انصراف" else "Cancel",
+                    color = AimobixColors.ErrorRed,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onDismiss,
+                )
             } else {
-                if (st.message.isNotBlank()) {
-                    Text(text = st.message, fontSize = 11.5.sp, color = AimobixColors.TextSecondary, maxLines = 4)
+                if (st.message.isNotBlank() || st.step.isNotBlank()) {
+                    Text(text = stepText(st), fontSize = 11.5.sp, color = AimobixColors.TextSecondary, maxLines = 4)
                 }
                 if (st.needsAnswer) {
                     Text(
@@ -238,11 +305,20 @@ fun MozillaSignInDialog(
                 }
                 if (st.isFailed) {
                     Text(
-                        text = st.error.ifBlank { st.step },
+                        text = mappedError(st),
                         fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = AimobixColors.ErrorRed,
                         maxLines = 4,
                     )
+                    if (st.error.isNotBlank() && mappedError(st) != st.error) {
+                        Text(
+                            text = st.error,
+                            fontSize = 10.sp,
+                            color = AimobixColors.TextSecondary,
+                            maxLines = 2,
+                        )
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (st.isDone) {

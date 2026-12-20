@@ -336,6 +336,40 @@ class MozillaEngine : VpnMethodEngine {
         accountId = json.optString("account_id"),
     )
 
+    /**
+     * Adds an account from the in-app browser: the WebView took the person
+     * through accounts.firefox.com and captured the session token (the
+     * fxaccounts:login WebChannel message — a real device session, so
+     * Mozilla sees a normal sign-in); the core exchanges it for tokens.
+     * Polled like any sign-in.
+     */
+    suspend fun startBrowserSignIn(
+        context: Context,
+        email: String,
+        sessionToken: String,
+    ): Result<SignInState> =
+        coreCall(
+            context, "POST", "/api/signin/browser",
+            JSONObject().put("email", email).put("session_token", sessionToken).toString(),
+        ).mapCatching { body -> signInStateFrom(JSONObject(body)) }
+
+    /**
+     * Opens the core's proxy for the browser sign-in and returns its
+     * address ("127.0.0.1:port"): the WebView reaches Mozilla's pages the
+     * way the core's own account requests do — with no account and the VPN
+     * off — instead of the one address the system's DNS gives.
+     */
+    suspend fun openSignInProxy(context: Context): Result<String> =
+        coreCall(context, "POST", "/api/signin/browser/proxy",
+            JSONObject().put("port", 0).toString(),
+        ).mapCatching { body ->
+            JSONObject(body).optString("address").ifBlank { error("no sign-in proxy address") }
+        }
+
+    /** The sign-in page closed: the proxy stops serving. */
+    suspend fun closeSignInProxy(context: Context): Result<Boolean> =
+        coreCall(context, "DELETE", "/api/signin/browser/proxy", null).map { true }
+
     /** Starts an interactive FxA sign-in; poll [signInPoll] until it settles. */
     suspend fun signInStart(context: Context, email: String, password: String): Result<SignInState> =
         coreCall(context, "POST", "/api/signin",
