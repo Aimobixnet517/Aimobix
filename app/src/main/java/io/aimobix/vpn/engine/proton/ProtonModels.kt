@@ -631,6 +631,10 @@ object ProtonConfigBuilder {
             }
             appendLine("client")
             appendLine("dev tun")
+            // Default routes must exist even when the server does not push them: without
+            // this the TUN comes up and every probe still egresses on the real uplink
+            // (exit IP stays the ISP's) — exactly the "connected but no real traffic" failure.
+            appendLine("redirect-gateway def1")
             appendLine("proto $protoLine")
             for (p in ports) {
                 appendLine("remote $remoteIp $p")

@@ -580,8 +580,8 @@ class ProtonEngine : VpnMethodEngine {
                 }
             }
             val runProfile = relay?.let {
-                OpenVpnLinkRuntime.effective(profile, tcp = true, relayPort = it.localPort)
-            } ?: OpenVpnLinkRuntime.effective(profile, tcp = false)
+                OpenVpnLinkRuntime.effective(profile, relayPort = it.localPort)
+            } ?: OpenVpnLinkRuntime.effective(profile)
             AppLog.info(
                 LogCategory.PROTON,
                 "Proton OpenVPN link=" + if (relay != null) {
@@ -1045,6 +1045,10 @@ class ProtonEngine : VpnMethodEngine {
         // Imported profiles are the user's own file — never rewrite them.
         if (server.isCustomImported) return rawProfile
         var profile = rawProfile
+        // Guarantee default routes on fetched templates too (see buildOpenVpnProfile).
+        if (!Regex("(?m)^\\s*redirect-gateway\\b").containsMatchIn(profile)) {
+            profile = "redirect-gateway def1\n" + profile
+        }
         val v6 = server.entryIpv6.trim().removeSurrounding("[")
         if (v6.isNotBlank() && v6.contains(':')) {
             val remoteLine = Regex("(?m)^(\\s*remote\\s+)(\\S+)(\\s+\\d+.*)$")

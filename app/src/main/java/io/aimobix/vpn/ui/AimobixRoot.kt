@@ -64,7 +64,6 @@ import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.lantern.LanternServers
-import io.aimobix.vpn.engine.openvpn.TunnelBearEngine
 import io.aimobix.vpn.engine.proton.ProtonApiClient
 import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
 import io.aimobix.vpn.engine.proton.ProtonEngine
@@ -403,7 +402,6 @@ fun AimobixRoot(
         MethodRegistry.methods.filter { it.isAvailable && !it.isComingSoon && it.id != ProtonEngine.ID }
     }
     val isProtonSelected = activeMethod.id == ProtonEngine.ID
-    val isTunnelBearSelected = activeMethod.id == TunnelBearEngine.ID
 
     val anyOverlayOpen = methodsOpen || configsOpen || methodSettingsOpen || youtubeChooserOpen ||
         protonAuthOpen || protonAccessStep != ProtonAccessStep.IDLE
@@ -505,11 +503,6 @@ fun AimobixRoot(
                                 protonAccountOpen = true
                             },
                             onOpenMethods = { methodsOpen = true },
-                            onTunnelBearAccountChanged = {
-                                if (vpnState.phase == ConnectionPhase.CONNECTED && vpnState.activeMethodId == TunnelBearEngine.ID) {
-                                    onRequestDisconnect()
-                                }
-                            },
                             onGitHubClick = { onOpenExternalUrl(AimobixLinks.GITHUB_URL) },
                             onTelegramClick = { onOpenExternalUrl(AimobixLinks.TELEGRAM_URL) },
                             onYouTubeClick = { youtubeChooserOpen = true },
@@ -659,12 +652,10 @@ fun AimobixRoot(
                 },
                 onTestAll = when {
                     isProtonSelected -> { protocolFilter -> AimobixVpnService.testServers(context, ProtonEngine.ID, protocolFilter) }
-                    isTunnelBearSelected -> { protocolFilter -> AimobixVpnService.testServers(context, TunnelBearEngine.ID, protocolFilter) }
                     else -> null
                 },
                 onTestSingle = when {
                     isProtonSelected -> { tag -> AimobixVpnService.testSingleServer(context, ProtonEngine.ID, tag) }
-                    isTunnelBearSelected -> { tag -> AimobixVpnService.testSingleServer(context, TunnelBearEngine.ID, tag) }
                     else -> null
                 },
                 onExportOvpn = if (isProtonSelected) {
@@ -742,17 +733,12 @@ fun AimobixRoot(
                 activeMethod = activeMethod,
                 language = settings.language,
                 smartRouting = settings.smartRouting,
-                tunnelBearLinkMode = settings.tunnelBearLinkMode,
                 protonSettings = settings.protonSettings,
                 protonState = protonState,
                 isProtonConnected = isConnected && isProtonSelected,
                 copy = copy,
                 onToggleSmartRouting = { enabled ->
                     preferencesStore.setSmartRouting(enabled)
-                    if (isConnected) pendingSettingsRestart = true
-                },
-                onUpdateTunnelBearLink = { mode ->
-                    preferencesStore.setTunnelBearLinkMode(mode)
                     if (isConnected) pendingSettingsRestart = true
                 },
                 onUpdateProtonSettings = { updated ->

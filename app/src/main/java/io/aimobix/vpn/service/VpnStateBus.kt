@@ -35,7 +35,7 @@ object VpnStateBus {
     val serverConfigsByMethod: StateFlow<Map<String, List<ServerConfigItem>>> = _configsByMethod.asStateFlow()
 
     // Testing/selection state is scoped to an engine just like the config list. Without this,
-    // a TunnelBear test can make Lantern rows spin (or select a same-named server) in the UI.
+    // a test in one engine can make another engine's rows spin (or select a same-named server).
     private val _isTestingConfigs = MutableStateFlow(false)
     val isTestingConfigs: StateFlow<Boolean> = _isTestingConfigs.asStateFlow()
     private val _testingConfigsByMethod = MutableStateFlow<Map<String, Boolean>>(emptyMap())

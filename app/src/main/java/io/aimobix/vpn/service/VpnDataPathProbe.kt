@@ -33,6 +33,7 @@ object VpnDataPathProbe {
 
     private const val MAX_CALL_TIMEOUT_MS = 3_500L
     private const val RETRY_DELAY_MS = 250L
+    private const val MIN_VERIFY_BUDGET_MS = 14_000L
 
     // Put Google first: the attached device log shows Google returns HTTP 204 through
     // Proton on this carrier while Cloudflare times out. The old order spent the entire
@@ -42,6 +43,11 @@ object VpnDataPathProbe {
         "https://www.gstatic.com/generate_204",
         "https://cp.cloudflare.com/generate_204",
         "https://www.msftconnecttest.com/connecttest.txt",
+        // Plain-HTTP canaries: no TLS flight to spend on a cold H+/5G link — if the
+        // tunnel routes, these answer inside the first second and the check passes.
+        "http://cp.cloudflare.com/generate_204",
+        "http://www.msftconnecttest.com/connecttest.txt",
+        "http://neverssl.com/",
     )
 
     private val client: OkHttpClient by lazy {
@@ -75,7 +81,11 @@ object VpnDataPathProbe {
      * [timeoutMs] bounds the whole verification window, not each individual URL.
      */
     suspend fun verify(timeoutMs: Long): VpnDataPathProbeResult = withContext(Dispatchers.IO) {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(1L)
+        // Success returns on the first answered canary, so a generous floor only delays the
+        // FAILURE verdict — it never slows a working tunnel. On H+/5G the first TLS flight
+        // alone can eat the whole nominal 7-8s budget and fake a dead data path.
+        val budget = timeoutMs.coerceAtLeast(MIN_VERIFY_BUDGET_MS)
+        val deadline = SystemClock.elapsedRealtime() + budget
         var last = VpnDataPathProbeResult(
             isHealthy = false,
             detail = "no HTTPS response",
@@ -101,7 +111,7 @@ object VpnDataPathProbe {
             val remaining = deadlineMs - SystemClock.elapsedRealtime()
             if (remaining <= 0L) break
             attempts++
-            lastEndpoint = url.substringAfter("https://").substringBefore('/')
+            lastEndpoint = url.substringAfter("://").substringBefore('/')
             val startedAt = SystemClock.elapsedRealtime()
             val request = Request.Builder()
                 .url(url)

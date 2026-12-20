@@ -72,7 +72,7 @@ jobs:
           path: .cache/openvpn-deps
           key: openvpn-deps-${{ hashFiles('scripts/fetch-openvpn-deps.sh') }}
 
-      - name: Fetch pinned OpenVPN3 dependencies (TunnelBear method)
+      - name: Fetch pinned OpenVPN3 dependencies (OpenVPN methods)
         run: |
           chmod +x scripts/fetch-openvpn-deps.sh
           ./scripts/fetch-openvpn-deps.sh

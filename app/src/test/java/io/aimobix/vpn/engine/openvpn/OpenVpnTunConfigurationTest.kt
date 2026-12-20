@@ -69,7 +69,7 @@ class OpenVpnTunConfigurationTest {
         val v6Default = listOf(Triple("::", 0, true))
         val partialRoute = listOf(Triple("10.8.0.0", 24, false))
 
-        // TunnelBear / Proton OpenVPN: v4+v6 addresses, only a v4 default route pushed.
+        // Proton OpenVPN: v4+v6 addresses, only a v4 default route pushed.
         // The v6 side is covered by the TUN catch-all, so establishing must proceed.
         assertNull(
             openVpnTunConfigurationError(

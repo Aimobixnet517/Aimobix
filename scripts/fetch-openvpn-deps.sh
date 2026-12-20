@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Fetch pinned OpenVPN3 + crypto dependencies for the TunnelBear OpenVPN method.
+# Fetch pinned OpenVPN3 + crypto dependencies for the OpenVPN methods.
 #
-# The TunnelBear method embeds the official OpenVPN 3 C++ core (MPL-2.0) and builds
+# The OpenVPN methods embed the official OpenVPN 3 C++ core (MPL-2.0) and builds
 # it through app/src/main/cpp/CMakeLists.txt. Sources are NOT committed to the repo:
 # they are downloaded here with pinned versions + SHA256 verification so builds are
 # reproducible. Requires network access to codeload.github.com (GitHub).

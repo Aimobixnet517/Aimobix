@@ -18,19 +18,14 @@ package io.aimobix.vpn.engine.openvpn
  * project's policy; this is an independent implementation.
  */
 object OpenVpnLinkRuntime {
-    /** Measured from Iran: TunnelBear answers OpenVPN over TCP on this port. */
-    const val TUNNELBEAR_TCP_PORT = 7011
     /** Proton's OpenVPN TCP entry port. */
     const val PROTON_TCP_PORT = 443
 
-    fun isTunnelBear(content: String): Boolean =
-        REMOTE_HOST.findAll(content).any { it.groupValues[1].endsWith(".lazerpenguin.com", ignoreCase = true) }
-
     /**
-     * @param tcp move a TunnelBear profile to TCP [TUNNELBEAR_TCP_PORT].
-     * @param relayPort the loopback port of an [OpenVpnSplitRelay] that dials the server itself.
+     * @param relayPort the loopback port of an [OpenVpnSplitRelay] that dials the server itself;
+     * when present the profile is moved onto that loopback TCP endpoint.
      */
-    fun effective(content: String, tcp: Boolean, relayPort: Int? = null): String {
+    fun effective(content: String, relayPort: Int? = null): String {
         // The file's own credentials go to the core through its API; in the config they become
         // the bare directive that tells it the server wants them.
         val raw = content.replace("\r\n", "\n").split("\n")
@@ -57,7 +52,7 @@ object OpenVpnLinkRuntime {
             if (!first.isNullOrBlank()) lines.add("cipher $first")
         }
 
-        val moveToTcp = (tcp && isTunnelBear(content)) || relayPort != null
+        val moveToTcp = relayPort != null
         if (moveToTcp) {
             val seenRemotes = mutableSetOf<String>()
             for (i in lines.indices) {
@@ -67,11 +62,7 @@ object OpenVpnLinkRuntime {
                     "remote" -> {
                         val parts = t.split(Regex("\\s+"))
                         if (parts.size >= 2) {
-                            lines[i] = if (relayPort != null) {
-                                "remote 127.0.0.1 $relayPort tcp-client"
-                            } else {
-                                "remote ${parts[1]} $TUNNELBEAR_TCP_PORT tcp-client"
-                            }
+                            lines[i] = "remote 127.0.0.1 $relayPort tcp-client"
                         }
                         // Collapse duplicates the rewrite may have produced.
                         if (!seenRemotes.add(lines[i].trim()) && lines[i].trim().startsWith("remote ")) {

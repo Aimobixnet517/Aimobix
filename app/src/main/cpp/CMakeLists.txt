@@ -1,4 +1,4 @@
-# Native build for the TunnelBear OpenVPN method.
+# Native build for the OpenVPN methods (Proton OpenVPN).
 #
 # Embeds the official OpenVPN 3 C++ core (third_party/openvpn3, fetched and
 # SHA256-pinned by scripts/fetch-openvpn-deps.sh) together with mbedTLS (TLS),

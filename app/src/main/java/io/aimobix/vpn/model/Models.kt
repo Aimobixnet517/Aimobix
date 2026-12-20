@@ -260,8 +260,6 @@ data class GlobalVpnPolicy(
     val blockAds: Boolean = false,
     val dnsConfig: DnsConfig = DnsConfig(),
     val protonSettings: ProtonSettings = ProtonSettings(),
-    /** TunnelBear link mode: "relay" = Split-Relay over TCP 7011 (default), "direct" = plain UDP 443. */
-    val tunnelBearLinkMode: String = "relay",
 ) {
     /** Effective excluded packages for VpnService.Builder. */
     fun effectiveExcludedPackages(selfPackage: String): Set<String> {
@@ -317,8 +315,6 @@ data class AppSettings(
     val customThemeMono: Boolean = false,
     val customThemePrimaryArgb: Int = 0xFFFF6D00.toInt(),
     val customThemeSecondaryArgb: Int = 0xFFFFE047.toInt(),
-    /** TunnelBear link mode: "relay" = Split-Relay over TCP 7011 (default), "direct" = plain UDP 443. */
-    val tunnelBearLinkMode: String = "relay",
 ) {
     fun toPolicy(): GlobalVpnPolicy = GlobalVpnPolicy(
         smartRouting = smartRouting,
@@ -327,6 +323,5 @@ data class AppSettings(
         blockAds = blockAds,
         dnsConfig = dnsConfig,
         protonSettings = protonSettings,
-        tunnelBearLinkMode = tunnelBearLinkMode,
     )
 }

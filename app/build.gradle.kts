@@ -87,7 +87,7 @@ android {
         )
     }
 
-    // TunnelBear OpenVPN method: native OpenVPN3 core (fetched by scripts/fetch-openvpn-deps.sh).
+    // OpenVPN methods (Proton OpenVPN): native OpenVPN3 core (fetched by scripts/fetch-openvpn-deps.sh).
     // NDK/CMake versions match the CI toolchain (android-actions/setup-android packages).
     ndkVersion = "28.2.13676358"
 

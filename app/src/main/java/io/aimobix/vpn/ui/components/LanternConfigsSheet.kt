@@ -996,8 +996,8 @@ fun LanternConfigsSheet(
                                 )
                             }
 
-                            // A TunnelBear-only sheet has no Lantern group, but its OpenVPN
-                            // profiles must still be listed as ordinary independently selectable rows.
+                            // A sheet without Lantern groups still lists other engines'
+                            // profiles as ordinary independently selectable rows.
                             if (nonLanternNodes.isNotEmpty()) {
                                 if (lanternGroups.isNotEmpty()) {
                                     item(key = "other_header") {
@@ -1027,7 +1027,7 @@ fun LanternConfigsSheet(
                                             title = title,
                                             subtitle = sub,
                                             // Real protocol label beside every non-Lantern
-                                            // config (TunnelBear: "OpenVPN") — no grouping.
+                                            // config — no grouping.
                                             protocolBadge = node.protocolBadge,
                                             protocolKind = "",
                                             status = node.status,

@@ -1,4 +1,4 @@
-// Aimobix JNI bridge for the official OpenVPN 3 C++ core (TunnelBear method).
+// Aimobix JNI bridge for the official OpenVPN 3 C++ core (OpenVPN methods).
 //
 // Original Aimobix code (Apache-2.0). Uses only the public OpenVPN3 client API
 // (client/ovpncli.hpp, MPL-2.0) — no upstream sources are copied here.
@@ -325,7 +325,7 @@ class AimobixOpenVpnClient final : public api::OpenVPNClient {
     }
 
     // External-PKI callbacks: only reached for profiles without embedded
-    // cert/key. TunnelBear profiles are self-contained, so fail loudly.
+    // cert/key. Bundled profiles are self-contained, so fail loudly.
     void external_pki_cert_request(api::ExternalPKICertRequest &) override {
         AO_LOGE("external_pki_cert_request: profiles must embed cert/key");
     }
@@ -383,7 +383,7 @@ Java_io_aimobix_vpn_engine_openvpn_OpenVpnNative_nativeRun(
         cfg.guiVersion = "Aimobix";
         cfg.connTimeout = 90;              // bound endless retry; the app has its own deadline
         cfg.googleDnsFallback = true;      // usable DNS even if a redirect-gw profile pushes none
-        cfg.autologinSessions = false;     // TunnelBear uses user/pass, not autologin tickets
+        cfg.autologinSessions = false;     // user/pass profiles, not autologin tickets
         cfg.retryOnAuthFailed = false;     // bad credentials must surface immediately
 
         const api::EvalConfig eval = client->eval_config(cfg);
