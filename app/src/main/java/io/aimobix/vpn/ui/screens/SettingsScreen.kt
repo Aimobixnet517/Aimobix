@@ -2,7 +2,6 @@ package io.aimobix.vpn.ui.screens
 
 import android.content.Intent
 import android.graphics.Bitmap
-import io.aimobix.vpn.BuildConfig
 import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
