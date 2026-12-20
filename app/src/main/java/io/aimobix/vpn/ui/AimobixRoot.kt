@@ -526,7 +526,8 @@ fun AimobixRoot(
                                         else onRequestDisconnect()
                                     }
                                     ConnectionPhase.DISCONNECTING -> {
-                                        ConnectTrace.record("Disconnect already in progress")
+                                        // Cancel a pending method switch, even while the old tunnel tears down.
+                                        onRequestDisconnect()
                                     }
                                     else -> {
                                         onRequestConnect(settings.selectedMethodId, settings.smartRouting)

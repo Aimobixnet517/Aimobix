@@ -62,6 +62,8 @@ class AimobixVpnService : VpnService() {
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler)
     private val powerLock = TunnelPowerLock("vpn_wakelock")
     @Volatile private var activeMethodId: String = LanternEngine.ID
+    // activeMethodId is a requested destination, not proof that an engine was started.
+    @Volatile private var ownedMethodId: String? = null
     @Volatile private var activeTestJob: kotlinx.coroutines.Job? = null
     @Volatile private var networkRecoveryJob: Job? = null
     @Volatile private var lastTunnelRecoveryAtMs: Long = 0L
@@ -104,7 +106,8 @@ class AimobixVpnService : VpnService() {
         when (intent?.action) {
             ACTION_WARM_UP -> {
                 serviceScope.launch {
-                    runCatching { MethodRegistry.engineFor(activeMethodId).warmUp(this@AimobixVpnService) }
+                    val selected = preferencesStore.reloadFromDisk().selectedMethodId
+                    runCatching { MethodRegistry.engineFor(selected).warmUp(this@AimobixVpnService) }
                         .onFailure { t ->
                             val msg = describeThrowable(t)
                             Log.w(TAG, "warmUp skipped: $msg")
@@ -228,7 +231,7 @@ class AimobixVpnService : VpnService() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                val previousMethod = activeMethodId
+                val previousMethod = ownedMethodId
                 activeMethodId = methodId
                 val promoted = promoteForeground(connectingNotificationText(methodId))
                 if (!promoted) {
@@ -243,7 +246,7 @@ class AimobixVpnService : VpnService() {
                     if (requestGeneration != startRequestGeneration || userDisconnected || activeMethodId != methodId) {
                         return@launch
                     }
-                    if (previousMethod != methodId) {
+                    if (previousMethod != null && previousMethod != methodId) {
                         // Cancel any in-flight start/recovery for the old engine before waiting
                         // for its recovery lock, so changing methods remains responsive.
                         stopTunnel(stopServiceAfter = false, methodId = previousMethod, keepForeground = true)
@@ -289,6 +292,7 @@ class AimobixVpnService : VpnService() {
             }
 
             val engine = MethodRegistry.engineFor(methodId)
+            ownedMethodId = methodId
             session.publishIfCurrent { VpnStateBus.setConnecting(methodId, "Starting engine…") }
             try {
                 session.executeWithDeadline(
@@ -442,7 +446,7 @@ class AimobixVpnService : VpnService() {
     private suspend fun stopTunnel(
         stopServiceAfter: Boolean,
         keepUnderlyingMonitor: Boolean = false,
-        methodId: String = activeMethodId,
+        methodId: String? = ownedMethodId,
         keepForeground: Boolean = false,
     ) {
         if (!keepUnderlyingMonitor) {
@@ -457,7 +461,8 @@ class AimobixVpnService : VpnService() {
             },
         ) {
             try {
-                MethodRegistry.engineFor(methodId).stop()
+                if (methodId != null) MethodRegistry.engineFor(methodId).stop()
+                if (ownedMethodId == methodId) ownedMethodId = null
             } catch (t: Throwable) {
                 Log.w(TAG, "Error stopping engine", t)
                 ConnectTrace.record("Stop warning: ${describeThrowable(t)}")
@@ -475,7 +480,7 @@ class AimobixVpnService : VpnService() {
     }
 
     override fun onRevoke() {
-        val currentMethod = activeMethodId
+        val currentMethod = ownedMethodId
         if (currentMethod == ProtonEngine.ID) {
             // WireGuard GoBackend$VpnService owns the live TUN interface when Proton is active;
             // Android fires onRevoke() on AimobixVpnService during Lantern -> Proton handoff.
@@ -492,7 +497,8 @@ class AimobixVpnService : VpnService() {
         LiveTelemetryTracker.stop()
         teardownScope.launch {
             startGate.runStop(onMarkStopping = { VpnStateBus.setDisconnecting() }) {
-                runCatching { MethodRegistry.engineFor(currentMethod).stop() }
+                if (currentMethod != null) runCatching { MethodRegistry.engineFor(currentMethod).stop() }
+                if (ownedMethodId == currentMethod) ownedMethodId = null
                 VpnStateBus.setDisconnected()
                 refreshQuickTile()
             }
@@ -509,10 +515,11 @@ class AimobixVpnService : VpnService() {
         UnderlyingNetworkMonitor.stop()
         LiveTelemetryTracker.stop()
         powerLock.release()
-        val currentMethod = activeMethodId
+        val currentMethod = ownedMethodId
         teardownScope.launch {
             startGate.runStop {
-                runCatching { MethodRegistry.engineFor(currentMethod).stop() }
+                if (currentMethod != null) runCatching { MethodRegistry.engineFor(currentMethod).stop() }
+                if (ownedMethodId == currentMethod) ownedMethodId = null
                 if (VpnStateBus.state.value.phase != ConnectionPhase.ERROR) {
                     VpnStateBus.setDisconnected()
                 }

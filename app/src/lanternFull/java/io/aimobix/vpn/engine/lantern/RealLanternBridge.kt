@@ -688,16 +688,22 @@ private class RealLanternBridge : LanternBridge {
             VpnStateBus.setTestingConfigs(false, LanternEngine.ID)
             watchdog?.stop()
             watchdog = null
+            ConnectTrace.record("Lantern stop: closing TUN")
+            val hadVpn = activeVpnService != null || adapter != null
             adapter?.closeTun()
             platformDelegate.detach()
             socketGuard.clear()
-            if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
+            // Warm-up alone does not create a VPN. Calling into Lantern while setup
+            // is still starting can block indefinitely and stall a method switch.
+            if (nativeReady && hadVpn) {
+                ConnectTrace.record("Lantern stop: calling native stopVPN")
                 runCatching { Mobile.stopVPN() }
                     .onFailure { t ->
                         Log.w(TAG, "Mobile.stopVPN failed", t)
                         ConnectTrace.record("Mobile.stopVPN warn: ${describeChain(t)}")
                     }
             }
+            ConnectTrace.record("Lantern stop: native teardown returned")
             DefaultNetworkMonitor.stop()
             activeVpnService = null
             adapter = null

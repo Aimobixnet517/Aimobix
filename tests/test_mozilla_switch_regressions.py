@@ -18,6 +18,14 @@ class MozillaRegressionChecks(unittest.TestCase):
         self.assertIn('onRequestConnect(settings.selectedMethodId, settings.smartRouting)', root)
         self.assertIn('if (otherActiveMethodName != null) ConnectionPhase.DISCONNECTED', home)
 
+    def test_cold_start_does_not_stop_phantom_lantern(self):
+        service = (ROOT / 'app/src/main/java/io/aimobix/vpn/service/AimobixVpnService.kt').read_text()
+        bridge = (ROOT / 'app/src/lanternFull/java/io/aimobix/vpn/engine/lantern/RealLanternBridge.kt').read_text()
+        self.assertIn('private var ownedMethodId: String? = null', service)
+        self.assertIn('previousMethod != null && previousMethod != methodId', service)
+        self.assertIn('preferencesStore.reloadFromDisk().selectedMethodId', service)
+        self.assertIn('if (nativeReady && hadVpn)', bridge)
+
 
 if __name__ == '__main__':
     unittest.main()
