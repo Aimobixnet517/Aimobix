@@ -674,6 +674,9 @@ fun AimobixRoot(
                 ) vpnState.activeConfigTag else "",
                 onSelectConfig = { tag ->
                     AimobixVpnService.selectServer(context, settings.selectedMethodId, tag)
+                    if (isConnected && vpnState.activeMethodId == MozillaEngine.ID && settings.selectedMethodId == MozillaEngine.ID) {
+                        pendingSettingsRestart = true
+                    }
                     if (isConnected && settings.autoRefreshIp) {
                         refreshIpNow(settleDelayMs = 850L)
                     }
@@ -685,6 +688,9 @@ fun AimobixRoot(
                         LanternServers.AUTO_TAG,
                         protocolFilter,
                     )
+                    if (isConnected && vpnState.activeMethodId == MozillaEngine.ID && settings.selectedMethodId == MozillaEngine.ID) {
+                        pendingSettingsRestart = true
+                    }
                     if (isConnected && settings.autoRefreshIp) {
                         refreshIpNow(settleDelayMs = 850L)
                     }
@@ -796,9 +802,10 @@ fun AimobixRoot(
                 mozillaSettings = settings.mozillaSettings,
                 onUpdateMozillaSettings = { updated ->
                     preferencesStore.setMozillaSettings(updated)
-                    scope.launch {
-                        (MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine)
-                            ?.applySettingsNow(context, updated)
+                    // Save locally; avoid restarting the native core under a live TUN.
+                    // The connection startup applies the latest complete settings atomically.
+                    if (isConnected && vpnState.activeMethodId == MozillaEngine.ID) {
+                        pendingSettingsRestart = true
                     }
                 },
                 copy = copy,

@@ -9,7 +9,9 @@ class MozillaRegressionChecks(unittest.TestCase):
         source = (ROOT / 'app/src/mozillaCore/java/io/aimobix/vpn/mozilla/MozillaEngine.kt').read_text()
         self.assertIn('@Synchronized\n    private fun ensureCore', source)
         self.assertIn('.put(putBody.toRequestBody(', source)
-        self.assertIn('if (tunUp && runCatching { mobile.Mobile.running() }', source)
+        self.assertIn('if (tunUp) ConnectTrace.record', source)
+        self.assertIn('if (s.transport == "auto") "h2"', source)
+        self.assertIn('tag == "fastest" || tag == "auto" || tag.isBlank()) ""', source)
 
     def test_switch_requests_new_method_and_displays_old_method(self):
         root = (ROOT / 'app/src/main/java/io/aimobix/vpn/ui/AimobixRoot.kt').read_text()

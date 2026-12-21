@@ -666,8 +666,9 @@ private class RealLanternBridge : LanternBridge {
                 // (prevents stale interface routing that previously required disconnect + reconnect!)
                 DefaultNetworkMonitor.forceRepublishCurrentInterface()
                 bgScope.launch {
+                    // Do not switch relays on a single slow startup probe: doing so
+                    // interrupts fresh connections and can cause repeated flapping.
                     refreshServerConfigs(fetchRemote = false)
-                    stabilizeFirstConnect(vpnService)
                 }
                 startWatchdog(vpnService, onStatus)
             }

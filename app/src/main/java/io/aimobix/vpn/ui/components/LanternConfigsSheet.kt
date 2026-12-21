@@ -599,7 +599,11 @@ fun LanternConfigsSheet(
                 } else {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = copy.configsUpdateHint,
+                        text = if (isMozillaMode) {
+                            if (copy.protonFilterAll == "همه")
+                                "موزیلا کشور را انتخاب می‌کند، نه شهر دقیق؛ تغییر سرور در اتصال بعدی اعمال می‌شود."
+                            else "Mozilla selects a country, not a specific city; changes apply on reconnect."
+                        } else copy.configsUpdateHint,
                         fontSize = 10.5.sp,
                         color = AimobixColors.TextSecondary.copy(alpha = 0.86f),
                     )

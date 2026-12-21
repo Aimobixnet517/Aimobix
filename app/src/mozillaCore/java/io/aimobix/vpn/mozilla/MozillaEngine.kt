@@ -86,7 +86,9 @@ class MozillaEngine : VpnMethodEngine {
         context.getSharedPreferences("mozilla_method", Context.MODE_PRIVATE)
 
     private fun selectedTag(context: Context): String =
-        prefs(context).getString(KEY_SELECTED, "fastest") ?: "fastest"
+        prefs(context).getString(KEY_SELECTED, "auto").orEmpty().let {
+            if (it.isBlank() || it == "fastest") "auto" else it
+        }
 
     private fun publish() {
         val selected = appContext()?.let { selectedTag(it) } ?: "fastest"
@@ -117,12 +119,11 @@ class MozillaEngine : VpnMethodEngine {
 
     /** Applies the saved location through the core's dashboard API (fastest = empty country). */
     private fun applyLocation(context: Context, tag: String) {
-        if (tag == "fastest" || tag == "auto" || tag.isBlank()) return
-        val country = tag.substringBefore('/') // "DE/MUC" -> country code the API expects
+        val country = if (tag == "fastest" || tag == "auto" || tag.isBlank()) "" else tag.substringBefore('/') // "DE/MUC" -> country code the API expects
         runCatching {
             val token = File(dataDir(context), "local-api.token").takeIf { it.exists() }
                 ?.readText()?.trim().orEmpty()
-            val address = mobile.Mobile.dashboardAddress().ifBlank { return }
+            val address = mobile.Mobile.dashboardAddress().ifBlank { error("Mozilla dashboard unavailable") }
             val body = JSONObject().put("country", country).toString()
             val client = OkHttpClient.Builder()
                 .connectTimeout(2, TimeUnit.SECONDS)
@@ -134,9 +135,9 @@ class MozillaEngine : VpnMethodEngine {
                 .apply { if (token.isNotEmpty()) header("X-Local-Token", token) }
                 .build()
             client.newCall(request).execute().use { r ->
-                if (!r.isSuccessful) AppLog.warn(LogCategory.MOZILLA, "location POST HTTP ${r.code}")
+                check(r.isSuccessful) { "Mozilla location POST HTTP ${r.code}" }
             }
-        }.onFailure { AppLog.warn(LogCategory.MOZILLA, "applyLocation($tag) failed: ${it.message}") }
+        }.getOrThrow()
     }
 
     /**
@@ -145,10 +146,10 @@ class MozillaEngine : VpnMethodEngine {
      */
     private fun updateCoreConfig(context: Context, mutate: (JSONObject) -> Unit) {
         runCatching {
-            ensureCore(context, on = false)
+            check(ensureCore(context, on = false)) { "Mozilla core failed to start" }
             val token = File(dataDir(context), "local-api.token").takeIf { it.exists() }
                 ?.readText()?.trim().orEmpty()
-            val address = mobile.Mobile.dashboardAddress().ifBlank { return }
+            val address = mobile.Mobile.dashboardAddress().ifBlank { error("Mozilla dashboard unavailable") }
             val client = OkHttpClient.Builder()
                 .connectTimeout(2, TimeUnit.SECONDS)
                 .readTimeout(5, TimeUnit.SECONDS)
@@ -158,10 +159,9 @@ class MozillaEngine : VpnMethodEngine {
             val get = auth(Request.Builder().url("http://$address/api/settings")).build()
             client.newCall(get).execute().use { r ->
                 if (!r.isSuccessful) {
-                    AppLog.warn(LogCategory.MOZILLA, "settings GET HTTP ${r.code}")
-                    return
+                    error("Mozilla settings GET HTTP ${r.code}")
                 }
-                val payload = r.body?.string() ?: return
+                val payload = r.body?.string() ?: error("Empty Mozilla settings response")
                 val config = JSONObject(payload).getJSONObject("config")
                 mutate(config)
                 val putBody = JSONObject().put("config", config).toString()
@@ -172,13 +172,13 @@ class MozillaEngine : VpnMethodEngine {
                 ).build()
                 client.newCall(put).execute().use { pr ->
                     if (!pr.isSuccessful) {
-                        AppLog.warn(LogCategory.MOZILLA, "settings PUT HTTP ${pr.code}")
+                        error("Mozilla settings PUT HTTP ${pr.code}")
                     } else {
                         ConnectTrace.record("Mozilla core settings updated")
                     }
                 }
             }
-        }.onFailure { AppLog.warn(LogCategory.MOZILLA, "core settings update failed: ${it.message}") }
+        }.getOrThrow()
     }
 
     /**
@@ -225,19 +225,17 @@ class MozillaEngine : VpnMethodEngine {
             net.put("api_relay_ech", s.relayECH.ifBlank { "on" })
             net.put("hello_split", s.helloSplit.ifBlank { "auto" })
 
-            // DNS preset (global AdBlock only decides when the preset is "auto").
-            if (s.dnsPreset == "adguard" || s.dnsPreset == "custom") {
-                val resolver = if (s.dnsPreset == "adguard") BLOCKING_DOH else s.dnsCustom.trim()
-                if (resolver.isNotEmpty()) {
-                    val dns = config.optJSONObject("dns") ?: JSONObject().also { config.put("dns", it) }
-                    dns.put("servers", JSONArray().put(resolver))
-                    dns.put("fallback_to_system", true)
-                }
+            // Remove DNS settings left by the retired Mozilla-specific UI.
+            if (s.dnsPreset != "auto") {
+                val dns = config.optJSONObject("dns") ?: JSONObject().also { config.put("dns", it) }
+                dns.put("servers", JSONArray())
+                dns.put("fallback_to_system", true)
             }
 
             // Transport (h1/h2/h3 — h3 is QUIC) and IP strategy for Mozilla connections.
             val proxy = config.optJSONObject("proxy") ?: JSONObject().also { config.put("proxy", it) }
-            proxy.put("transport", if (s.transport == "auto") "" else s.transport)
+            // This core has no automatic transport mode: h2 is its documented default.
+            proxy.put("transport", if (s.transport == "auto") "h2" else s.transport)
             proxy.put("ip_version", if (s.ipVersion == "auto") "auto" else s.ipVersion)
         }
     }
@@ -532,7 +530,7 @@ class MozillaEngine : VpnMethodEngine {
         policy: GlobalVpnPolicy,
     ) = withContext(Dispatchers.IO) {
         val context = vpnService.applicationContext
-        if (!ensureCore(context, on = true)) {
+        if (!ensureCore(context, on = false)) {
             throw IllegalStateException("Mozilla core failed to start")
         }
         if (Tun2Socks.running) {
@@ -564,9 +562,8 @@ class MozillaEngine : VpnMethodEngine {
         }
 
         val selected = selectedTag(context)
-        applyLocation(context, selected)
-        applyDnsPolicy(context, policy)
         applyNetworkSettings(context, policy.mozillaSettings)
+        applyLocation(context, selected)
         mobile.Mobile.setOn(true)
         mobile.Mobile.connect()
         started.set(true)
@@ -774,8 +771,8 @@ class MozillaEngine : VpnMethodEngine {
         cachedItems = cachedItems.map { it.copy(isSelected = it.tag == clean) }
         VpnStateBus.setSelectedConfigTag(clean, ID)
         ConnectTrace.record("Mozilla location selected: $clean")
-        // Persist selection offline; apply once at connect, or to an active tunnel only.
-        if (tunUp && runCatching { mobile.Mobile.running() }.getOrDefault(false)) applyLocation(ctx, clean)
+        // Persist offline; the next connection applies the choice.
+        if (tunUp) ConnectTrace.record("Mozilla location saved; reconnect to apply")
         publish()
     }
 

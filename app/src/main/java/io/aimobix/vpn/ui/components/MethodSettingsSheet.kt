@@ -685,35 +685,15 @@ fun MethodSettingsSheet(
                             )
                         }
                     } else if (activeMethod.id == MozillaEngine.ID) {
-                        // Mozilla method settings — every control writes the core's
-                        // real config (PUT /api/settings), seeded from the core on open.
-                        // Accounts live on the home screen (sign in / sign up).
+                        // Persist edits locally; apply the complete selection on next connect.
                         val isFa = language == AppLanguage.FA
                         val ctx = LocalContext.current
-                        val engine = remember { MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine }
                         var relayOn by remember { mutableStateOf(mozillaSettings.relayEnabled) }
                         var relayEch by remember { mutableStateOf(mozillaSettings.relayECH) }
                         var hello by remember { mutableStateOf(mozillaSettings.helloSplit) }
                         var relayDraft by remember { mutableStateOf(mozillaSettings.relayUrl) }
-                        var dnsPreset by remember { mutableStateOf(mozillaSettings.dnsPreset) }
-                        var dnsCustom by remember { mutableStateOf(mozillaSettings.dnsCustom) }
                         var transport by remember { mutableStateOf(mozillaSettings.transport) }
                         var ipVersion by remember { mutableStateOf(mozillaSettings.ipVersion) }
-
-                        LaunchedEffect(visible) {
-                            if (visible && engine != null) {
-                                engine.readNetworkSettings(ctx).getOrNull()?.let { core ->
-                                    relayOn = core.relayEnabled
-                                    relayEch = core.relayECH
-                                    hello = core.helloSplit
-                                    relayDraft = core.relayUrl
-                                    dnsPreset = core.dnsPreset
-                                    dnsCustom = core.dnsCustom
-                                    transport = core.transport
-                                    ipVersion = core.ipVersion
-                                }
-                            }
-                        }
 
                         fun saveAll(showToast: Boolean = true) {
                             onUpdateMozillaSettings(
@@ -722,8 +702,6 @@ fun MethodSettingsSheet(
                                     relayUrl = relayDraft.trim(),
                                     relayECH = relayEch,
                                     helloSplit = hello,
-                                    dnsPreset = dnsPreset,
-                                    dnsCustom = dnsCustom.trim(),
                                     transport = transport,
                                     ipVersion = ipVersion,
                                 ),
@@ -731,7 +709,7 @@ fun MethodSettingsSheet(
                             if (showToast) {
                                 Toast.makeText(
                                     ctx,
-                                    if (isFa) "ذخیره و اعمال شد \u2713" else "Saved and applied \u2713",
+                                    if (isFa) "ذخیره شد؛ در اتصال بعدی اعمال می‌شود" else "Saved; applies on next connection",
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
@@ -847,61 +825,6 @@ fun MethodSettingsSheet(
 
                         Spacer(modifier = Modifier.height(9.dp))
 
-                        // ---- DNS: dns.servers ----
-                        Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = if (isFa) "DNS \u2014 \u0631\u0633\u0644\u06cc\u0644\u06af\u0631 \u062f\u0631\u0628\u0627\u0631\u0647 \u0627\u0637\u0644\u0627\u0639\u0627\u062a" else "DNS \u2014 resolver for core connections",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AimobixColors.AmberGold,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                listOf(
-                                    "auto" to (if (isFa) "\u0633\u06cc\u0633\u062a\u0645 / \u062e\u0648\u062f\u06a9\u0627\u0631" else "System"),
-                                    "adguard" to "AdGuard",
-                                    "custom" to (if (isFa) "\u0633\u0637\u062d\u06cc" else "Custom"),
-                                ).forEach { (v, l) ->
-                                    MethodChip(
-                                        label = l,
-                                        selected = dnsPreset == v,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = {
-                                            dnsPreset = v
-                                            saveAll()
-                                        },
-                                    )
-                                }
-                            }
-                            if (dnsPreset == "custom") {
-                                BasicTextField(
-                                    value = dnsCustom,
-                                    onValueChange = { dnsCustom = it },
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
-                                    cursorBrush = SolidColor(AimobixColors.AmberGold),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White.copy(alpha = 0.07f))
-                                        .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                )
-                                ActionPill(
-                                    label = if (isFa) "\u0630\u062e\u06cc\u0631\u0647 \u0648 \u0627\u0639\u0645\u0627\u0644 DNS" else "Save DNS",
-                                    color = AimobixColors.ConnectedGreen,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onClick = { saveAll() },
-                                )
-                            }
-                            Text(
-                                text = if (isFa) "AdGuard \u062a\u0628\u0644\u06cc\u063a\u0627\u062a \u0648 \u0631\u062f\u06cc\u0628\u0647\u200c\u0647\u0627 \u0631\u0627 \u0645\u06cc\u200c\u0628\u0644\u0646\u062f \u062e\u0648\u062f \u0631\u0633\u0644\u06cc\u0644\u061b \u0633\u0637\u062d \u0647\u0645 DoH/DoT \u062f\u0644\u062e\u0648\u0627\u0647 \u062e\u0648\u062f\u062a\u0627\u0646 \u0628\u06af\u06cc\u0631\u06cc\u062f." else "AdGuard blocks ads/malware; Custom takes your own DoH/DoT URL.",
-                                fontSize = 10.sp,
-                                color = AimobixColors.TextSecondary,
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(9.dp))
-
                         // ---- Transport (h1/h2/h3 — h3 is QUIC): proxy.transport ----
                         Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
@@ -912,7 +835,7 @@ fun MethodSettingsSheet(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                 listOf(
-                                    "auto" to (if (isFa) "\u062e\u0648\u062f\u06a9\u0627\u0631" else "Auto"),
+                                    "auto" to (if (isFa) "پیش‌فرض (HTTP/2)" else "Default (HTTP/2)"),
                                     "h1" to "HTTP/1",
                                     "h2" to "HTTP/2",
                                     "h3" to "HTTP/3",
