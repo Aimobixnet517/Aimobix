@@ -259,7 +259,8 @@ fun AimobixRoot(
                 vpnState.activeMethodId == MozillaEngine.ID
             // The app is excluded from Mozilla's VPN to prevent a loop. Its direct
             // IP is therefore NOT the VPN exit and must never be labelled as such.
-            ipInfo = if (mozillaConnected) IpInfo(isRefreshing = true)
+            // Never keep a prior network's IP visible as the connected VPN exit.
+            ipInfo = if (vpnState.phase == ConnectionPhase.CONNECTED) IpInfo(isRefreshing = true)
                      else ipInfo.copy(isRefreshing = true, errorMessage = null)
             if (settleDelayMs > 0L) delay(settleDelayMs)
             try {
@@ -273,7 +274,7 @@ fun AimobixRoot(
                         }
                     }
                     exit ?: IpInfo(errorMessage = "Mozilla exit IP is not available yet")
-                } else publicIpService.fetchCurrentIp()
+                } else publicIpService.fetchCurrentIp(requireVpn = vpnState.phase == ConnectionPhase.CONNECTED)
                 ipInfo = if (fresh.ip.isNotBlank() || fresh.ipV4.isNotBlank() || fresh.ipV6.isNotBlank()) {
                     val primary = fresh.ip.ifBlank { fresh.ipV4.ifBlank { fresh.ipV6 } }
                     preferencesStore.saveLastIp(primary, fresh.countryCode, fresh.countryName, fresh.city)

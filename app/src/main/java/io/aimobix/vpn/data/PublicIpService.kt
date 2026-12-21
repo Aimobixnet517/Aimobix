@@ -44,8 +44,9 @@ class PublicIpService(context: Context? = null) {
         .retryOnConnectionFailure(true)
         .build()
 
-    suspend fun fetchCurrentIp(): IpInfo = withContext(Dispatchers.IO) {
-        val route = clientForCurrentRoute()
+    suspend fun fetchCurrentIp(requireVpn: Boolean = false): IpInfo = withContext(Dispatchers.IO) {
+        val route = clientForCurrentRoute(requireVpn)
+            ?: return@withContext IpInfo(errorMessage = "VPN route is not available for IP lookup")
         supervisorScope {
             val primaryJob = async(Dispatchers.IO) { racePrimary(route.client) }
             val v4Job = async(Dispatchers.IO) { runCatching { raceFamily(4, route) }.getOrNull() }
@@ -83,16 +84,16 @@ class PublicIpService(context: Context? = null) {
      * Bind lookups to the active VPN Network when Android exposes one. In particular, an IPv6
      * lookup must not silently escape over the physical network when the tunnel has no IPv6 route.
      */
-    private fun clientForCurrentRoute(): RouteClient {
-        val context = appContext ?: return RouteClient(client, null)
+    private fun clientForCurrentRoute(requireVpn: Boolean): RouteClient? {
+        val context = appContext ?: return if (requireVpn) null else RouteClient(client, null)
         val manager = context.getSystemService(ConnectivityManager::class.java)
-            ?: return RouteClient(client, null)
-        val network = manager.activeNetwork ?: return RouteClient(client, null)
+            ?: return if (requireVpn) null else RouteClient(client, null)
+        val network = manager.activeNetwork ?: return if (requireVpn) null else RouteClient(client, null)
         val isVpn = runCatching {
             manager.getNetworkCapabilities(network)
                 ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         }.getOrDefault(false)
-        if (!isVpn) return RouteClient(client, null)
+        if (!isVpn) return if (requireVpn) null else RouteClient(client, null)
         return RouteClient(client.newBuilder().socketFactory(network.socketFactory).build(), network)
     }
 

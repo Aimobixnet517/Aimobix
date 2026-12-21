@@ -66,7 +66,7 @@ object LiveTelemetryTracker {
     @Volatile
     private var job: Job? = null
 
-    fun start(onStallDetected: (() -> Unit)? = null) {
+    fun start(probeAppRoute: Boolean = true, onStallDetected: (() -> Unit)? = null) {
         if (job?.isActive == true) return
         val uid = Process.myUid()
         job = scope.launch {
@@ -107,7 +107,9 @@ object LiveTelemetryTracker {
                     pingFails = 0
                     stallNotified = false
                 }
-                if (tick == 1 || tick % PING_EVERY_TICKS == 0) {
+                // Some engines must exclude this app's UID to prevent a routing loop.
+                // Its direct-route RTT is not a measurement of the VPN tunnel.
+                if (probeAppRoute && (tick == 1 || tick % PING_EVERY_TICKS == 0)) {
                     val measured = measureRealPingMs()
                     lastPingMs = measured
                     if (measured > 0L) {

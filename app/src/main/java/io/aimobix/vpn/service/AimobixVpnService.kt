@@ -26,6 +26,7 @@ import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.proton.ProtonEngine
 import io.aimobix.vpn.engine.proton.ProtonProtocol
 import io.aimobix.vpn.engine.proton.ProtonStore
+import io.aimobix.vpn.mozilla.MozillaEngine
 import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.GlobalVpnPolicy
@@ -41,6 +42,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Foreground Android VpnService driving Aimobix's pluggable engines and shared [GlobalVpnPolicy]
@@ -68,6 +70,7 @@ class AimobixVpnService : VpnService() {
     @Volatile private var networkRecoveryJob: Job? = null
     @Volatile private var lastTunnelRecoveryAtMs: Long = 0L
     @Volatile private var startRequestGeneration: Long = 0L
+    private val userStopInProgress = AtomicBoolean(false)
     /** Serializes engine starts with automatic failover/recovery so stale signals cannot stop a new method. */
     private val recoveryMutex = Mutex()
     private lateinit var preferencesStore: PreferencesStore
@@ -118,10 +121,31 @@ class AimobixVpnService : VpnService() {
             ACTION_STOP -> {
                 userDisconnected = true
                 startRequestGeneration++
+                if (!userStopInProgress.compareAndSet(false, true)) {
+                    ConnectTrace.record("Stop already requested; waiting for native teardown")
+                    return START_NOT_STICKY
+                }
                 activeTestJob?.cancel()
                 activeTestJob = null
                 io.aimobix.vpn.engine.proton.ProtonApiClient.cancelInFlightCalls()
-                serviceScope.launch { stopTunnel(stopServiceAfter = true) }
+                // JNI cannot be interrupted safely. Report a slow stop instead of
+                // claiming it finished or allowing a second tunnel to overlap it.
+                val slowStopNotice = serviceScope.launch {
+                    delay(8_000L)
+                    if (userStopInProgress.get() && VpnStateBus.state.value.phase == ConnectionPhase.DISCONNECTING) {
+                        val message = "VPN is still stopping; wait for cleanup before reconnecting"
+                        ConnectTrace.record(message)
+                        VpnStateBus.setError(message)
+                    }
+                }
+                serviceScope.launch {
+                    try {
+                        stopTunnel(stopServiceAfter = true)
+                    } finally {
+                        userStopInProgress.set(false)
+                        slowStopNotice.cancel()
+                    }
+                }
             }
             ACTION_REFRESH_CONFIG -> {
                 serviceScope.launch {
@@ -221,6 +245,12 @@ class AimobixVpnService : VpnService() {
                 }
             }
             else -> {
+                if (userStopInProgress.get()) {
+                    // A startForegroundService request must be promoted even if declined.
+                    promoteForeground(connectingNotificationText(activeMethodId))
+                    VpnStateBus.setError("VPN is still stopping; wait for cleanup before reconnecting")
+                    return START_NOT_STICKY
+                }
                 userDisconnected = false
                 val requestGeneration = ++startRequestGeneration
                 val methodId = intent?.getStringExtra(EXTRA_METHOD_ID) ?: LanternEngine.ID
@@ -324,7 +354,7 @@ class AimobixVpnService : VpnService() {
                             onUnderlyingNetworkChanged(methodId, online, reason)
                         }
                     }
-                    LiveTelemetryTracker.start {
+                    LiveTelemetryTracker.start(probeAppRoute = methodId != MozillaEngine.ID) {
                         if (methodId == LanternEngine.ID) {
                             requestDnsFailover(this@AimobixVpnService)
                         } else {
@@ -384,6 +414,11 @@ class AimobixVpnService : VpnService() {
             return
         }
         VpnStateBus.requestIpRefresh()
+        if (methodId == MozillaEngine.ID) {
+            // The app UID bypasses Mozilla's TUN; app-route canaries are not VPN tests.
+            AppLog.info(LogCategory.NET, "Mozilla handles network recovery in its core")
+            return
+        }
         networkRecoveryJob = serviceScope.launch {
             // Give OpenVPN/WireGuard their native handover window before deciding the tunnel is stale.
             delay(NETWORK_HANDOVER_SETTLE_MS)

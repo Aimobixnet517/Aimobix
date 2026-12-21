@@ -838,15 +838,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="v1.0.0-draft"
           Vc="${{ github.run_number }}"
+          TAG="v1.0.0-draft-${Vc}"
           ARM64="Aimobix-arm64-v8a.apk"
           V7A="Aimobix-armeabi-v7a.apk"
           UNIVERSAL="Aimobix-universal.apk"
           NOTES="Aimobix 1.0.0 — Draft Vc${Vc} (arm64-v8a / armeabi-v7a / universal)"
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release delete "${TAG}" --yes || true
-          fi
+          # Each build has its own draft; never remove an existing release.
           gh release create "${TAG}" \
             "dist-apks/${ARM64}" "dist-apks/${V7A}" "dist-apks/${UNIVERSAL}" \
             dist-apks/SHA256SUMS.txt \
