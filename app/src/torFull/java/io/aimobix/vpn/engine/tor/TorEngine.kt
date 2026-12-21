@@ -86,12 +86,16 @@ class TorEngine : VpnMethodEngine {
                 val service = bindTor(context)
                 tor = service
                 socksPort = awaitCircuit(service, mode, if (settings.mode == TorSettingsStore.AUTO) 48_000L else 160_000L)
+                // Bootstrap alone does not prove the candidate can pass HTTPS.
+                // A failed probe must advance auto mode to the next transport.
+                TorSocksProbe.exitIp(socksPort, 20_000)
                 selectedMode = mode
                 break
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 lastError = error
+                socksPort = 0
                 TorProgress.fail(mode, error.message.orEmpty())
                 io.aimobix.vpn.service.AppLog.warn(io.aimobix.vpn.model.LogCategory.NET, "Tor $mode failed: ${error.message}")
                 stopTorAndTransports(context)
