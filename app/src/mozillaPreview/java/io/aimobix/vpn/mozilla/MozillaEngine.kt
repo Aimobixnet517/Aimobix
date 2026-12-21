@@ -37,6 +37,7 @@ class MozillaEngine : VpnMethodEngine {
         supportsAutoMtu = true,
         hasBuiltInAdFilter = false,
         isVpnTunnel = true,
+        supportsCustomIpDns = false,
     )
 
     override val isCoreBundled: Boolean = false

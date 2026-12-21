@@ -1323,15 +1323,9 @@ private class RealLanternBridge : LanternBridge {
                 onStatus(if (online) "Connected" else "Waiting for network…")
             },
             onSlowThroughput = {
-                // Guardian observed sustained real-but-slow traffic (zero extra probe bytes)
-                // — re-run the throughput trial to land on a genuinely faster relay.
-                bgScope.launch {
-                    optimizeSpeedRelay(
-                        vpnService = vpnService,
-                        reason = "guardian-slow",
-                        minCooldownMs = SpeedConfigProfile.SPEED_OPT_GUARDIAN_COOLDOWN_MS,
-                    )
-                }
+                // Rotating through candidates tears down active streams and can make
+                // an already-slow link flap. Keep the current session stable.
+                AppLog.warn(LogCategory.SPEED, "Sustained slow traffic; keeping the current relay")
             },
         )
         watchdog = wd

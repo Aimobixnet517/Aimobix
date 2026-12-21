@@ -22,6 +22,21 @@ class ConnectionSafetyContractTests(unittest.TestCase):
         self.assertIn('userStopInProgress.compareAndSet(false, true)', source)
         self.assertIn('VPN is still stopping; wait for cleanup before reconnecting', source)
 
+    def test_failover_preserves_explicit_dns_and_ignores_intercepted_probe(self):
+        source = (ROOT / 'app/src/main/java/io/aimobix/vpn/engine/core/DnsFailoverManager.kt').read_text()
+        self.assertIn('currentCfg.mode != DnsMode.AUTO', source)
+        self.assertIn('currentResult.error?.contains("Fake-IP"', source)
+
+    def test_mozilla_does_not_claim_custom_dns_for_device_traffic(self):
+        source = (ROOT / 'app/src/mozillaCore/java/io/aimobix/vpn/mozilla/MozillaEngine.kt').read_text()
+        self.assertIn('supportsCustomIpDns = false', source)
+
+    def test_slow_link_does_not_rotate_lantern_relays(self):
+        source = (ROOT / 'app/src/lanternFull/java/io/aimobix/vpn/engine/lantern/RealLanternBridge.kt').read_text()
+        callback = source.split('onSlowThroughput = {', 1)[1].split('},', 1)[0]
+        self.assertNotIn('autoOptimize', callback)
+        self.assertNotIn('restartVPN', callback)
+
     def test_each_push_creates_distinct_draft_without_deleting_release(self):
         workflow = (ROOT / '.github/workflows/ci-build.yml').read_text()
         self.assertIn('TAG="v1.0.0-draft-${Vc}"', workflow)

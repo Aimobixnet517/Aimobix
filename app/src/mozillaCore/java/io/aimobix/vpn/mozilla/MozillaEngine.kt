@@ -66,6 +66,7 @@ class MozillaEngine : VpnMethodEngine {
         supportsAutoMtu = true,            // MTU comes from the core (Mobile.tunMTU)
         hasBuiltInAdFilter = false,
         isVpnTunnel = true,
+        supportsCustomIpDns = false,
     )
 
     override val isCoreBundled: Boolean = BuildConfig.MOZILLA_CORE_BUNDLED

@@ -20,4 +20,6 @@ data class MethodCapabilities(
     val hasBuiltInAdFilter: Boolean = false,
     /** False for non-VPN utility methods (e.g. DNS Scanner) so VPN tunnels & permissions stay isolated. */
     val isVpnTunnel: Boolean = true,
+    /** True only if numeric DNS choices actually configure device-traffic DNS. */
+    val supportsCustomIpDns: Boolean = true,
 )

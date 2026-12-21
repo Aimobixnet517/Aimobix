@@ -646,7 +646,8 @@ fun SettingsScreen(
                 DnsMode.entries.forEach { mode ->
                     val modeSupported = when (mode) {
                         DnsMode.DOT, DnsMode.DOH -> caps.supportsEncryptedDns
-                        DnsMode.IPV6 -> caps.supportsIpv6Dns
+                        DnsMode.IPV4 -> caps.supportsCustomIpDns
+                        DnsMode.IPV6 -> caps.supportsCustomIpDns && caps.supportsIpv6Dns
                         else -> true
                     }
                     val selected = settings.dnsConfig.mode == mode
@@ -669,16 +670,27 @@ fun SettingsScreen(
                 }
             }
 
+            if (!caps.supportsCustomIpDns) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (settings.language == AppLanguage.FA)
+                        "DNS سفارشی برای ترافیک دستگاه در متود $activeMethodLabel فعلاً پشتیبانی نمی‌شود."
+                    else "Custom DNS for device traffic is not currently supported by $activeMethodLabel.",
+                    fontSize = 10.sp,
+                    color = AimobixColors.TextSecondary,
+                )
+            }
+
             if (!caps.supportsEncryptedDns) {
                 Spacer(modifier = Modifier.height(8.dp))
                 val usingLocked = settings.dnsConfig.mode == DnsMode.DOT || settings.dnsConfig.mode == DnsMode.DOH
                 Text(
                     text = if (settings.language == AppLanguage.FA) {
                         if (usingLocked) "🔒 متود $activeMethodLabel از DoT/DoH پشتیبانی نمی‌کند و موقتاً از DNS پیش‌فرض (Auto) استفاده می‌کند."
-                        else "🔒 DoT و DoH در متود $activeMethodLabel قفل هستند (WireGuard فقط IPv4/IPv6 می‌پذیرد)."
+                        else "🔒 DoT و DoH در متود $activeMethodLabel پشتیبانی نمی‌شوند."
                     } else {
                         if (usingLocked) "🔒 $activeMethodLabel does not support DoT/DoH — using Auto resolver while active."
-                        else "🔒 DoT/DoH are locked for $activeMethodLabel (WireGuard accepts numeric IPv4/IPv6 only)."
+                        else "🔒 DoT/DoH are unsupported for $activeMethodLabel."
                     },
                     fontSize = 10.sp,
                     color = AimobixColors.AmberGold,
