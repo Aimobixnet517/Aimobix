@@ -21,6 +21,10 @@ on:
         description: "Build real liblantern.aar from getlantern/lantern before Gradle build"
         type: boolean
         default: true
+      publish_release:
+        description: "Publish this build as Aimobix 1.0.0"
+        type: boolean
+        default: false
 
 # Pinned armanlife/arman-vpn-client commit whose Go core (core/mobile) is bound
 # with gomobile into app/libs/core.aar for the Mozilla method.
@@ -849,6 +853,19 @@ jobs:
             --draft --prerelease --target "${GITHUB_SHA}" \
             --title "Draft Vc${Vc}" --notes "${NOTES}"
           echo "::notice title=Draft Release::Published ${ARM64}, ${V7A}, ${UNIVERSAL}"
+
+      - name: Publish requested public release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create v1.0.0 \
+            dist-apks/Aimobix-arm64-v8a.apk \
+            dist-apks/Aimobix-armeabi-v7a.apk \
+            dist-apks/Aimobix-universal.apk \
+            dist-apks/SHA256SUMS.txt \
+            --target "${GITHUB_SHA}" --title "Aimobix 1.0.0" --notes ""
 
       - name: Upload Aimobix APKs (arm64-v8a, armeabi-v7a, universal)
         uses: actions/upload-artifact@v4
