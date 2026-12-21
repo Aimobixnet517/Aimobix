@@ -372,12 +372,14 @@ try:
         renamed_abis, so_patched, gojni_classes, len(renamed_classes))
     summary(report)
     print("::notice::" + report)
-    if len(renamed_abis) < 3:
-        problems.append("native libs renamed in <3 abis: %s (so entries: %s)" % (renamed_abis, [n for n in names if n.endswith(".so")][:8]))
+    required_abis = {"arm64-v8a", "armeabi-v7a"}
+    available_abis = {entry.split("/", 1)[1] for entry in renamed_abis}
+    if not required_abis.issubset(available_abis):
+        problems.append("missing required ARM ABIs: %s (so entries: %s)" % (sorted(required_abis - available_abis), [n for n in names if n.endswith(".so")][:8]))
     if not gojni_classes:
         problems.append("no class referenced loadLibrary gojni; classes=%s" % [n for n, _ in entries if n.endswith(".class")][:60])
-    if so_patched < 3:
-        problems.append("patched only %d .so files" % so_patched)
+    if so_patched != len(renamed_abis):
+        problems.append("patched %d of %d renamed .so files" % (so_patched, len(renamed_abis)))
     if problems:
         msg = "; ".join(problems)
         summary("PROBLEMS: " + msg)

@@ -6,6 +6,8 @@ import java.net.IDN
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import org.json.JSONObject
+import io.aimobix.vpn.model.IpInfo
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -44,6 +46,50 @@ internal object TorSocksProbe {
         } finally {
             runCatching { plain.close() }
         }
+    }
+
+    /** Read the exit address only via the verified TLS endpoint and the Tor SOCKS listener. */
+    fun exitIp(socksPort: Int, timeoutMs: Int = 20_000): IpInfo {
+        val plain = connect(socksPort, HOST, 443, timeoutMs)
+        try {
+            val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                .createSocket(plain, HOST, 443, true) as SSLSocket
+            tls.use { socket ->
+                socket.soTimeout = timeoutMs
+                socket.sslParameters = socket.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                socket.startHandshake()
+                socket.outputStream.write("GET /api/ip HTTP/1.0\r\nHost: $HOST\r\nAccept: application/json\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                socket.outputStream.flush()
+                val input = DataInputStream(socket.inputStream)
+                val status = readStatusLine(input).split(' ', limit = 3)
+                if (status.size < 2 || status[1] != "200") throw IOException("Tor exit IP service failed")
+                var total = 0
+                while (true) {
+                    val line = readStatusLine(input)
+                    total += line.length + 2
+                    if (total > 8192) throw IOException("HTTP headers too large")
+                    if (line.isEmpty()) break
+                    if (line.startsWith("Transfer-Encoding:", ignoreCase = true)) throw IOException("Unexpected transfer encoding")
+                }
+                val body = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (body.size() + count > 8192) throw IOException("HTTP body too large")
+                    body.write(buffer, 0, count)
+                }
+                val json = JSONObject(body.toString(Charsets.UTF_8.name()))
+                if (!json.optBoolean("IsTor", false)) throw IOException("Exit IP was not identified as Tor")
+                val address = json.optString("IP").trim()
+                // Numeric-only parsing avoids any app-side DNS lookup.
+                if (address.isEmpty() || address.any { it !in "0123456789abcdefABCDEF:." }) throw IOException("Invalid exit IP")
+                val family = if (address.contains(':')) android.system.OsConstants.AF_INET6 else android.system.OsConstants.AF_INET
+                val parsed = android.system.Os.inet_pton(family, address) ?: throw IOException("Invalid exit IP")
+                if (parsed.isAnyLocalAddress || parsed.isLoopbackAddress || parsed.isLinkLocalAddress || parsed.isSiteLocalAddress) throw IOException("Invalid exit IP")
+                return if (address.contains(':')) IpInfo(ip = address, ipV6 = address) else IpInfo(ip = address, ipV4 = address)
+            }
+        } finally { runCatching { plain.close() } }
     }
 
     /** SOCKS5 domain-name request; destination DNS resolution happens at the proxy. */

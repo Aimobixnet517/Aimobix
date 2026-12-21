@@ -57,6 +57,7 @@ class TorEngine : VpnMethodEngine {
     private val activeTransports = mutableListOf<String>()
     private val running = AtomicBoolean(false)
     @Volatile private var selectedMode = ""
+    @Volatile private var activeSocksPort = 0
     @Volatile private var shutdownUnconfirmed = false
 
     override suspend fun start(vpnService: VpnService, createBuilder: () -> VpnService.Builder, policy: GlobalVpnPolicy) = withContext(Dispatchers.IO) {
@@ -118,6 +119,7 @@ class TorEngine : VpnMethodEngine {
         // A real HTTPS request over Tor SOCKS; this is not proof of device-wide no-leak routing.
         val latency = TorSocksProbe.measure(socksPort, 20_000)
         VpnStateBus.updatePingMs(latency)
+        activeSocksPort = socksPort
         running.set(true)
         pingJob = scope.launch {
             while (isActive && running.get()) {
@@ -153,7 +155,7 @@ class TorEngine : VpnMethodEngine {
         }
         val ports = mutableMapOf<String, Int>()
         for (name in names) {
-            pt.start(name, null)
+            pt.start(name, "")
             activeTransports.add(name)
             ports[name] = pt.port(name).toInt().also { require(it in 1..65535) { "$name transport failed to listen" } }
         }
@@ -200,6 +202,7 @@ class TorEngine : VpnMethodEngine {
 
     override suspend fun stop() = withContext(NonCancellable + Dispatchers.IO) {
         running.set(false)
+        activeSocksPort = 0
         pingJob?.cancelAndJoin()
         pingJob = null
         if (vpn != null && !shutdownUnconfirmed) {
@@ -222,6 +225,14 @@ class TorEngine : VpnMethodEngine {
         tor = null
         for (name in activeTransports.asReversed()) runCatching { controller?.stop(name) }
         activeTransports.clear(); controller = null
+    }
+
+    suspend fun readExitIp(): Result<io.aimobix.vpn.model.IpInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val port = activeSocksPort
+            check(running.get() && port in 1..65535) { "Tor is not connected" }
+            TorSocksProbe.exitIp(port)
+        }
     }
 
     override suspend fun refreshConfig() = Unit

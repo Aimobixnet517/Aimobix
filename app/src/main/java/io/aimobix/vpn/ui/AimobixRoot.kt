@@ -265,8 +265,9 @@ fun AimobixRoot(
             if (settleDelayMs > 0L) delay(settleDelayMs)
             try {
                 val fresh = if (vpnState.phase == ConnectionPhase.CONNECTED && vpnState.activeMethodId == "tor") {
-                    // The Tor engine excludes our UID; never label the app's direct IP as the Tor exit.
-                    IpInfo(errorMessage = "Tor exit IP is not available yet")
+                    // The app UID bypasses the VPN: query only through the Tor SOCKS listener.
+                    val engine = MethodRegistry.engineFor("tor") as? io.aimobix.vpn.engine.tor.TorEngine
+                    engine?.readExitIp()?.getOrNull() ?: IpInfo(errorMessage = "Tor exit IP is not available yet")
                 } else if (mozillaConnected) {
                     val engine = MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine
                     var exit: IpInfo? = null
