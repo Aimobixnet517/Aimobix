@@ -59,7 +59,7 @@ class MozillaEngine : VpnMethodEngine {
     )
 
     override val capabilities: MethodCapabilities = MethodCapabilities(
-        supportsCustomAdBlockList = false, // global AdBlock still flows via GlobalVpnPolicy in later slices
+        supportsCustomAdBlockList = false, // core DNS settings do not filter device traffic
         supportsEncryptedDns = false,      // DoH/MTU/relay knobs ride inside the core config (method settings next slice)
         supportsIpv6Dns = false,
         supportsSplitTunnel = true,        // per-app routing enforced on our TUN builder
@@ -182,33 +182,19 @@ class MozillaEngine : VpnMethodEngine {
         }.getOrThrow()
     }
 
-    /**
-     * Global AdBlock -> the core's DNS servers: a filtering DoH resolver that
-     * blocks ads, trackers and malware for EVERY device traffic (real blocking,
-     * not a cosmetic toggle). Turning AdBlock off restores the plain system DNS.
-     */
-    private fun applyDnsPolicy(context: Context, policy: GlobalVpnPolicy) {
-        // The method's own DNS preset wins over the global AdBlock DNS.
-        if (policy.mozillaSettings.dnsPreset != "auto") return
-        if (!ensureCore(context, on = false)) return
+    /** Remove only the resolver installed by older Aimobix versions. The core's
+     * dns.servers controls its own connections, not device traffic DNS. */
+    private fun removeLegacyBlockingDns(context: Context) {
         val prefs = prefs(context)
-        val wasPushed = prefs.getBoolean(KEY_PUSHED_BLOCKING_DNS, false)
-        if (policy.blockAds && !wasPushed) {
-            updateCoreConfig(context) { config ->
-                val dns = config.optJSONObject("dns") ?: JSONObject().also { config.put("dns", it) }
-                dns.put("servers", JSONArray().put(BLOCKING_DOH))
-                dns.put("fallback_to_system", true)
-            }
-            prefs.edit().putBoolean(KEY_PUSHED_BLOCKING_DNS, true).apply()
-            AppLog.info(LogCategory.MOZILLA, "AdBlock DNS enabled")
-        } else if (!policy.blockAds && wasPushed) {
-            updateCoreConfig(context) { config ->
-                val dns = config.optJSONObject("dns") ?: return@updateCoreConfig
+        if (!prefs.getBoolean(KEY_PUSHED_BLOCKING_DNS, false)) return
+        updateCoreConfig(context) { config ->
+            val dns = config.optJSONObject("dns") ?: return@updateCoreConfig
+            val servers = dns.optJSONArray("servers") ?: return@updateCoreConfig
+            if (servers.length() == 1 && servers.optString(0) == BLOCKING_DOH) {
                 dns.put("servers", JSONArray())
             }
-            prefs.edit().putBoolean(KEY_PUSHED_BLOCKING_DNS, false).apply()
-            AppLog.info(LogCategory.MOZILLA, "AdBlock DNS disabled")
         }
+        prefs.edit().putBoolean(KEY_PUSHED_BLOCKING_DNS, false).apply()
     }
 
     /**
@@ -225,13 +211,6 @@ class MozillaEngine : VpnMethodEngine {
             net.put("api_relay_enabled", s.relayEnabled && url.isNotEmpty())
             net.put("api_relay_ech", s.relayECH.ifBlank { "on" })
             net.put("hello_split", s.helloSplit.ifBlank { "auto" })
-
-            // Remove DNS settings left by the retired Mozilla-specific UI.
-            if (s.dnsPreset != "auto") {
-                val dns = config.optJSONObject("dns") ?: JSONObject().also { config.put("dns", it) }
-                dns.put("servers", JSONArray())
-                dns.put("fallback_to_system", true)
-            }
 
             // Transport (h1/h2/h3 — h3 is QUIC) and IP strategy for Mozilla connections.
             val proxy = config.optJSONObject("proxy") ?: JSONObject().also { config.put("proxy", it) }
@@ -501,7 +480,7 @@ class MozillaEngine : VpnMethodEngine {
     override suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean) {
         withContext(Dispatchers.IO) {
             val ctx = appContext() ?: return@withContext
-            applyDnsPolicy(ctx, policy)
+            removeLegacyBlockingDns(ctx)
         }
     }
 
@@ -563,6 +542,7 @@ class MozillaEngine : VpnMethodEngine {
         }
 
         val selected = selectedTag(context)
+        removeLegacyBlockingDns(context)
         applyNetworkSettings(context, policy.mozillaSettings)
         applyLocation(context, selected)
         mobile.Mobile.setOn(true)

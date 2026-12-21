@@ -219,9 +219,15 @@ class AimobixVpnService : VpnService() {
                         DnsFailoverManager.runIfNeeded(
                             preferencesStore = preferencesStore,
                             activeMethodId = methodAtTrigger,
+                            shouldContinue = {
+                                !userDisconnected && activeMethodId == methodAtTrigger &&
+                                    startRequestGeneration == generationAtTrigger
+                            },
                             disconnectNow = { stopTunnel(stopServiceAfter = false) },
                             reconnectNow = {
-                                if (!userDisconnected && activeMethodId == methodAtTrigger) {
+                                if (!userDisconnected && activeMethodId == methodAtTrigger &&
+                                    startRequestGeneration == generationAtTrigger
+                                ) {
                                     promoteForeground(connectingNotificationText(methodAtTrigger))
                                     startTunnel(methodAtTrigger, currentPolicy())
                                 }

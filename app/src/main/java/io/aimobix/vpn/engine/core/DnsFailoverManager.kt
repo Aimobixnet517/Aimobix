@@ -30,6 +30,7 @@ object DnsFailoverManager {
     suspend fun runIfNeeded(
         preferencesStore: PreferencesStore,
         activeMethodId: String,
+        shouldContinue: () -> Boolean,
         disconnectNow: suspend () -> Unit,
         reconnectNow: suspend () -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
@@ -50,6 +51,7 @@ object DnsFailoverManager {
                 return@withContext false
             }
             val currentResult = testConfig(currentCfg)
+            if (!shouldContinue() || preferencesStore.settings.value.dnsConfig != currentCfg) return@withContext false
             if (currentResult.ok) {
                 AppLog.info(
                     LogCategory.DNS,
@@ -71,6 +73,16 @@ object DnsFailoverManager {
             )
             VpnStateBus.updateDetail("DNS check failed — disconnecting…")
             disconnectNow()
+            if (!shouldContinue()) return@withContext false
+            suspend fun abortIfUserChangedDns(): Boolean {
+                if (!shouldContinue()) return true
+                if (preferencesStore.settings.value.dnsConfig == currentCfg) return false
+                // A policy edit during probing wins. Resume using that policy rather
+                // than leaving the tunnel down or replacing the user's choice.
+                reconnectNow()
+                return true
+            }
+            if (abortIfUserChangedDns()) return@withContext false
 
             // Test every available DNS preset row by row until one responds!
             val currentKey = "${currentCfg.mode.key}:${currentCfg.presetId}"
@@ -78,6 +90,7 @@ object DnsFailoverManager {
             var winnerMs = 0L
 
             for (preset in DnsConfigHelper.PRESETS) {
+                if (abortIfUserChangedDns()) return@withContext false
                 val candidateKey = "${preset.mode.key}:${preset.id}"
                 if (candidateKey == currentKey) continue
                 VpnStateBus.updateDetail("Testing DNS: ${preset.labelEn}…")
@@ -87,6 +100,7 @@ object DnsFailoverManager {
                     primary = preset.primary,
                     secondary = preset.secondary,
                 )
+                if (abortIfUserChangedDns()) return@withContext false
                 if (res.ok) {
                     winner = DnsConfig(
                         mode = preset.mode,
@@ -113,7 +127,7 @@ object DnsFailoverManager {
                 VpnStateBus.updateDetail("Reconnecting $activeMethodId…")
             }
 
-            reconnectNow()
+            if (shouldContinue()) reconnectNow()
             winner != null
         } finally {
             running.set(false)

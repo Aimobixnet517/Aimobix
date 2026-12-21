@@ -37,6 +37,19 @@ class ConnectionSafetyContractTests(unittest.TestCase):
         self.assertNotIn('autoOptimize', callback)
         self.assertNotIn('restartVPN', callback)
 
+    def test_dns_failover_rechecks_connection_generation_and_policy(self):
+        service = (ROOT / 'app/src/main/java/io/aimobix/vpn/service/AimobixVpnService.kt').read_text()
+        manager = (ROOT / 'app/src/main/java/io/aimobix/vpn/engine/core/DnsFailoverManager.kt').read_text()
+        self.assertIn('shouldContinue = {', service)
+        self.assertIn('startRequestGeneration == generationAtTrigger', service)
+        self.assertGreaterEqual(manager.count('abortIfUserChangedDns()'), 3)
+
+    def test_mozilla_does_not_claim_core_resolver_filters_tunnel(self):
+        source = (ROOT / 'app/src/mozillaCore/java/io/aimobix/vpn/mozilla/MozillaEngine.kt').read_text()
+        self.assertNotIn('AdBlock DNS enabled', source)
+        self.assertIn('removeLegacyBlockingDns(context)', source)
+        self.assertIn('servers.length() == 1 && servers.optString(0) == BLOCKING_DOH', source)
+
     def test_each_push_creates_distinct_draft_without_deleting_release(self):
         workflow = (ROOT / '.github/workflows/ci-build.yml').read_text()
         self.assertIn('TAG="v1.0.0-draft-${Vc}"', workflow)
