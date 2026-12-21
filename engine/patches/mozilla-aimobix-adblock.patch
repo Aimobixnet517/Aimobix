@@ -1,0 +1,219 @@
+diff --git a/core/internal/proxy/aimobix_adblock.go b/core/internal/proxy/aimobix_adblock.go
+new file mode 100644
+index 0000000..6599085
+--- /dev/null
++++ b/core/internal/proxy/aimobix_adblock.go
+@@ -0,0 +1,79 @@
++package proxy
++
++import (
++    "bufio"
++    "context"
++    "errors"
++    "os"
++    "strings"
++    "sync/atomic"
++
++    "golang.org/x/net/dns/dnsmessage"
++)
++
++type aimobixBlockSet struct { domains map[string]struct{} }
++var aimobixBlocks atomic.Pointer[aimobixBlockSet]
++
++// SetAimobixAdBlock replaces the active set atomically. On a failed reload the
++// previous policy stays in effect. The caller supplies an app-private file.
++func SetAimobixAdBlock(path string, enabled bool) error {
++    if !enabled { aimobixBlocks.Store(nil); return nil }
++    f, err := os.Open(path)
++    if err != nil { return err }
++    defer f.Close()
++    domains := make(map[string]struct{})
++    s := bufio.NewScanner(f)
++    s.Buffer(make([]byte, 4096), 4096)
++    for s.Scan() {
++        d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s.Text()), "."))
++        if len(d) == 0 || len(d) > 253 || strings.ContainsAny(d, " \t\r\n") { return errors.New("invalid blocklist entry") }
++        domains[d] = struct{}{}
++        if len(domains) > 140000 { return errors.New("blocklist too large") }
++    }
++    if err := s.Err(); err != nil { return err }
++    if len(domains) == 0 { return errors.New("empty blocklist") }
++    aimobixBlocks.Store(&aimobixBlockSet{domains: domains})
++    return nil
++}
++
++func aimobixBlocked(set *aimobixBlockSet, name string) bool {
++    for candidate := strings.ToLower(strings.TrimSuffix(name, ".")); candidate != ""; {
++        if _, ok := set.domains[candidate]; ok { return true }
++        dot := strings.IndexByte(candidate, '.')
++        if dot < 0 { break }
++        candidate = candidate[dot+1:]
++    }
++    return false
++}
++
++// aimobixHostBlocked also covers mapped DNS: hev returns fake IPs locally,
++// then translates them back to SOCKS hostnames without forwarding a DNS packet.
++func aimobixHostBlocked(host string) bool {
++    set := aimobixBlocks.Load()
++    return set != nil && aimobixBlocked(set, host)
++}
++
++// aimobixExchange blocks matching ordinary DNS questions (including subdomains)
++// without sending them to an upstream resolver. DoH, DoT and hard-coded IPs are
++// outside this DNS-only mechanism.
++func aimobixExchange(next ExchangeFunc) ExchangeFunc {
++    return func(ctx context.Context, wire []byte) ([]byte, error) {
++        set := aimobixBlocks.Load()
++        if set == nil { return next(ctx, wire) }
++        var parser dnsmessage.Parser
++        h, err := parser.Start(wire)
++        if err != nil || h.Response { return nil, errors.New("invalid DNS query") }
++        questions, err := parser.AllQuestions()
++        if err != nil || len(questions) == 0 { return nil, errors.New("invalid DNS questions") }
++        for _, q := range questions {
++            if aimobixBlocked(set, q.Name.String()) {
++                return (&dnsmessage.Message{Header: dnsmessage.Header{
++                    ID: h.ID, Response: true, OpCode: h.OpCode,
++                    RecursionDesired: h.RecursionDesired, RecursionAvailable: true,
++                    RCode: dnsmessage.RCodeNameError,
++                }, Questions: questions}).Pack()
++            }
++        }
++        return next(ctx, wire)
++    }
++}
+diff --git a/core/internal/proxy/aimobix_adblock_test.go b/core/internal/proxy/aimobix_adblock_test.go
+new file mode 100644
+index 0000000..11743de
+--- /dev/null
++++ b/core/internal/proxy/aimobix_adblock_test.go
+@@ -0,0 +1,52 @@
++package proxy
++
++import (
++    "context"
++    "errors"
++    "os"
++    "path/filepath"
++    "testing"
++
++    "golang.org/x/net/dns/dnsmessage"
++)
++
++func TestAimobixDNSBlock(t *testing.T) {
++    defer SetAimobixAdBlock("", false)
++    path := filepath.Join(t.TempDir(), "domains")
++    if err := os.WriteFile(path, []byte("ads.example\n"), 0600); err != nil { t.Fatal(err) }
++    if err := SetAimobixAdBlock(path, true); err != nil { t.Fatal(err) }
++    called := false
++    exchange := aimobixExchange(func(context.Context, []byte) ([]byte, error) { called = true; return []byte("upstream"), nil })
++    query := dnsmessage.Message{Header: dnsmessage.Header{ID: 42, RecursionDesired: true}, Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("sub.ads.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
++    wire, err := query.Pack(); if err != nil { t.Fatal(err) }
++    reply, err := exchange(context.Background(), wire); if err != nil { t.Fatal(err) }
++    var msg dnsmessage.Message
++    if err := msg.Unpack(reply); err != nil { t.Fatal(err) }
++    if called || msg.Header.ID != 42 || msg.Header.RCode != dnsmessage.RCodeNameError { t.Fatalf("wrong DNS block reply: %+v called=%v", msg.Header, called) }
++    if err := SetAimobixAdBlock("missing", true); err == nil { t.Fatal("missing file was accepted") }
++    if _, err := exchange(context.Background(), wire); err != nil || called { t.Fatal("failed reload must retain blocklist") }
++    if err := SetAimobixAdBlock("", false); err != nil { t.Fatal(err) }
++    if _, err := exchange(context.Background(), wire); err != nil || !called { t.Fatal("disabled policy did not pass query upstream") }
++}
++
++// DNS is answered in hev's mapped-DNS listener; only the recovered SOCKS name
++// reaches this router. Filtering must happen before direct and other routes.
++func TestAimobixBlocksMappedDNSHostBeforeRouting(t *testing.T) {
++    defer SetAimobixAdBlock("", false)
++    path := filepath.Join(t.TempDir(), "domains")
++    if err := os.WriteFile(path, []byte("ads.example\n"), 0600); err != nil { t.Fatal(err) }
++    if err := SetAimobixAdBlock(path, true); err != nil { t.Fatal(err) }
++    upstream := &countingOpener{}
++    routed := NewRoutedOpener(upstream)
++    defer routed.Close()
++    for _, authority := range []string{"ads.example:443", "sub.ADS.example:443"} {
++        if _, err := routed.OpenTunnelForClient(authority, ""); !errors.Is(err, ErrBlockedByRule) { t.Fatalf("TCP %s: %v", authority, err) }
++        if _, err := routed.OpenUDP(authority, ""); !errors.Is(err, ErrBlockedByRule) { t.Fatalf("UDP %s: %v", authority, err) }
++    }
++    if upstream.opened.Load() != 0 { t.Fatal("blocked host reached upstream") }
++    if err := SetAimobixAdBlock("", false); err != nil { t.Fatal(err) }
++    conn, err := routed.OpenTunnelForClient("ads.example:443", "")
++    if err != nil { t.Fatal(err) }
++    conn.Close()
++    if upstream.opened.Load() != 1 { t.Fatal("disabled policy still blocked host") }
++}
+diff --git a/core/internal/proxy/route.go b/core/internal/proxy/route.go
+index b7713af..4f0ab00 100644
+--- a/core/internal/proxy/route.go
++++ b/core/internal/proxy/route.go
+@@ -178,7 +178,7 @@ func NewRoutedOpener(upstream tunnelOpener) *RoutedOpener {
+ 		result, err := names.Lookup(ctx, host)
+ 		return result.Addrs, err
+ 	}
+-	o.exchange = names.Exchange
++	o.exchange = aimobixExchange(names.Exchange)
+ 	return o
+ }
+ 
+@@ -302,6 +302,19 @@ func (o *RoutedOpener) openPush(authority, clientKey string) (conn net.Conn, ok
+ 
+ // OpenTunnelForClient keeps the client affinity of the upstream pool.
+ func (o *RoutedOpener) OpenTunnelForClient(authority, clientKey string) (net.Conn, error) {
++	// Mapped DNS produces a hostname SOCKS target rather than a DNS exchange.
++	// Filter before direct, WARP, or Mozilla routing can bypass the policy.
++	if host, _, err := net.SplitHostPort(authority); err == nil && aimobixHostBlocked(host) {
++		o.blocked.Add(1)
++		return nil, ErrBlockedByRule
++	}
++	// With filtering enabled, intercept normal DNS before direct-routing rules
++	// can send it around the app's DNS policy.
++	if _, port, err := net.SplitHostPort(authority); err == nil && port == DNSPort && o.exchange != nil && aimobixBlocks.Load() != nil {
++		client, server := net.Pipe()
++		go serveDNS(server, o.exchange)
++		return countRouted(client, &o.meter.up, &o.meter.down, RouteVPN), nil
++	}
+ 	// A rule of the Proxy list keeps a connection on Mozilla: Google's
+ 	// push server too, which otherwise goes directly first.
+ 	pinned := false
+diff --git a/core/internal/proxy/udp.go b/core/internal/proxy/udp.go
+index f8126af..b3114a5 100644
+--- a/core/internal/proxy/udp.go
++++ b/core/internal/proxy/udp.go
+@@ -360,6 +360,13 @@ func (o *RoutedOpener) OpenUDP(authority, clientKey string) (UDPTunnel, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if aimobixHostBlocked(host) {
++		o.blocked.Add(1)
++		return nil, ErrBlockedByRule
++	}
++	if port == DNSPort && o.exchange != nil && aimobixBlocks.Load() != nil {
++		return countedUDPTunnel{UDPTunnel: newDNSUDPTunnel(o.exchange), up: &o.meter.up, down: &o.meter.down, route: RouteVPN}, nil
++	}
+ 	decision := o.decide(host).Action
+ 	switch decision {
+ 	case routing.Direct:
+diff --git a/core/mobile/mobile.go b/core/mobile/mobile.go
+index 940319a..04edbd0 100644
+--- a/core/mobile/mobile.go
++++ b/core/mobile/mobile.go
+@@ -21,6 +21,7 @@ import (
+ 	"github.com/armanlife/arman-vpn-client/core/internal/config"
+ 	"github.com/armanlife/arman-vpn-client/core/internal/logx"
+ 	"github.com/armanlife/arman-vpn-client/core/internal/netstate"
++	"github.com/armanlife/arman-vpn-client/core/internal/proxy"
+ 	"github.com/armanlife/arman-vpn-client/core/internal/securefile"
+ 	"github.com/armanlife/arman-vpn-client/core/internal/service"
+ 	"github.com/armanlife/arman-vpn-client/core/internal/tun"
+@@ -67,6 +68,12 @@ const (
+ // many peers would otherwise fill them.
+ const tunMaxSessions = 3000
+ 
++// SetAimobixAdBlock applies an app-provided domain list to ordinary client DNS.
++// It does not cover encrypted DNS or connections made directly to an IP.
++func SetAimobixAdBlock(path string, enabled bool) error {
++	return proxy.SetAimobixAdBlock(path, enabled)
++}
++
+ // Start runs the daemon with its data in dataDir (created when missing),
+ // with the proxy on or off (SetOn). It returns once the daemon is started;
+ // Run continues in the background.

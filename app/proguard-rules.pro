@@ -48,3 +48,11 @@
 -keep class mz.** { *; }
 -keep interface mz.** { *; }
 -keepclasseswithmembernames class * { native <methods>; }
+
+# TorService native entry points and the separately shaded PT gomobile runtime.
+-keep class org.torproject.jni.** { *; }
+-keep class net.freehaven.tor.control.** { *; }
+-keep class IPtProxy.** { *; }
+-keep interface IPtProxy.** { *; }
+-keep class pt.** { *; }
+-keep interface pt.** { *; }

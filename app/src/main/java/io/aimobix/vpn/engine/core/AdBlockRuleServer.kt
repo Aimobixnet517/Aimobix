@@ -47,6 +47,7 @@ object AdBlockRuleServer {
 
     private val EMPTY_RULESET = """{"version":3,"rules":[{"domain_suffix":[]}]}""".toByteArray(Charsets.UTF_8)
 
+    @Synchronized
     fun start(provider: () -> ByteArray): Int {
         rulesetProvider = provider
         if (running.get() && boundPort > 0) return boundPort
@@ -63,11 +64,13 @@ object AdBlockRuleServer {
         AppLog.info(LogCategory.ADBLOCK, "Local sing-box rule server listening on 127.0.0.1:$boundPort$PATH")
 
         acceptPool.execute {
-            while (running.get()) {
+            // A stop followed immediately by start can set running=true before
+            // this old accept loop wakes up. Never spin on its closed socket.
+            while (running.get() && serverSocket === socket && !socket.isClosed) {
                 val client = try {
                     socket.accept()
                 } catch (_: Throwable) {
-                    if (!running.get()) break
+                    if (!running.get() || serverSocket !== socket || socket.isClosed) break
                     continue
                 }
                 Thread {
@@ -78,6 +81,7 @@ object AdBlockRuleServer {
         return boundPort
     }
 
+    @Synchronized
     fun stop() {
         running.set(false)
         runCatching { serverSocket?.close() }

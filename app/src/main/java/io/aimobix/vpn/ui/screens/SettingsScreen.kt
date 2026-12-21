@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -169,6 +171,9 @@ fun SettingsScreen(
 
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var loadingApps by remember { mutableStateOf(false) }
+    var appLoadFailed by remember { mutableStateOf(false) }
+    var appReloadVersion by remember { mutableStateOf(0) }
+    val appLoadEpoch = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     var splitSearch by remember { mutableStateOf("") }
 
     val dnsTestResults = remember { mutableStateMapOf<String, DnsTestResult>() }
@@ -182,10 +187,25 @@ fun SettingsScreen(
     var customV6Secondary by remember(settings.dnsConfig.customIpv6Secondary) { mutableStateOf(settings.dnsConfig.customIpv6Secondary) }
     var customError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(secSplit) {
-        if (secSplit && installedApps.isEmpty() && !loadingApps) {
+    LaunchedEffect(secSplit, appReloadVersion) {
+        val loadEpoch = appLoadEpoch.incrementAndGet()
+        if (secSplit) {
             loadingApps = true
-            installedApps = InstalledAppsRepository.loadApps(context)
+            appLoadFailed = false
+            try {
+                // Local PackageManager query runs on Dispatchers.IO; it does not
+                // depend on Internet and refreshes when the picker is reopened.
+                installedApps = InstalledAppsRepository.loadApps(context, forceReload = true)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                appLoadFailed = true
+            } finally {
+                // Closing the accordion cancels this effect. Without finally the
+                // next open can remain permanently stuck in the loading state.
+                if (appLoadEpoch.get() == loadEpoch) loadingApps = false
+            }
+        } else {
             loadingApps = false
         }
     }
@@ -469,6 +489,20 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 if (loadingApps) {
                     Text(copy.splitLoadingApps, fontSize = 11.sp, color = AimobixColors.TextSecondary)
+                } else if (appLoadFailed || installedApps.isEmpty()) {
+                    Text(
+                        text = if (settings.language == AppLanguage.FA)
+                            "فهرست برنامه‌ها در دسترس نیست؛ دوباره تلاش کنید. این فهرست به اینترنت نیاز ندارد."
+                        else "The app list is unavailable; retry. It does not require Internet.",
+                        fontSize = 11.sp,
+                        color = AimobixColors.TextSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SmallGlassChip(
+                        text = if (settings.language == AppLanguage.FA) "تلاش دوباره" else "Retry",
+                        accent = AimobixColors.AmberGold,
+                        onClick = { appReloadVersion++ },
+                    )
                 } else {
                     val filtered = remember(installedApps, splitSearch, settings.excludedPackages) {
                         val q = splitSearch.trim().lowercase()
@@ -481,14 +515,15 @@ fun SettingsScreen(
                                 .thenBy { it.label.lowercase() }
                         )
                     }
-                    Column(
+                    // Compose and load icons only for visible rows, rather than
+                    // launching a PackageManager/icon job for every installed app.
+                    LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 280.dp)
-                            .verticalScroll(rememberScrollState()),
+                            .heightIn(max = 280.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        filtered.forEach { app ->
+                        items(filtered, key = { it.packageName }) { app ->
                             val isEx = settings.excludedPackages.contains(app.packageName)
                             CompactAppToggleRow(
                                 app = app,
@@ -542,6 +577,17 @@ fun SettingsScreen(
                         color = AimobixColors.AmberGold,
                     )
                 }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            if (adBlockSupported && settings.selectedMethodId == "mozilla") {
+                Text(
+                    text = if (settings.language == AppLanguage.FA)
+                        "موزیلا: نام‌های دامنه و DNS معمولی فیلتر می‌شوند؛ DNS رمزگذاری‌شدهٔ برنامه‌ها و اتصال مستقیم به IP ممکن است فیلتر را دور بزنند."
+                    else "Mozilla: filters known domain names and ordinary DNS; apps' encrypted DNS and direct IP connections may bypass it.",
+                    fontSize = 10.sp,
+                    color = AimobixColors.TextSecondary,
+                )
                 Spacer(modifier = Modifier.height(10.dp))
             }
 

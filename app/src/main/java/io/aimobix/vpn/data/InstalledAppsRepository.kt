@@ -34,17 +34,18 @@ object InstalledAppsRepository {
             val pm = context.packageManager
             val selfPkg = context.packageName
             val queryIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.queryIntentActivities(
-                        queryIntent,
-                        PackageManager.ResolveInfoFlags.of(0L),
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.queryIntentActivities(queryIntent, 0)
-                }
-            }.getOrDefault(emptyList())
+            // PackageManager is local to Android; never use a network service to
+            // populate the exclusion picker. Let failures reach the UI so retry
+            // is possible instead of caching a fake empty list.
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(
+                    queryIntent,
+                    PackageManager.ResolveInfoFlags.of(0L),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(queryIntent, 0)
+            }
 
             val seen = HashSet<String>()
             val out = ArrayList<InstalledAppInfo>(resolved.size)

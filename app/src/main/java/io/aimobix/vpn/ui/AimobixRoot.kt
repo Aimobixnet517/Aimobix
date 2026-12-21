@@ -264,7 +264,10 @@ fun AimobixRoot(
                      else ipInfo.copy(isRefreshing = true, errorMessage = null)
             if (settleDelayMs > 0L) delay(settleDelayMs)
             try {
-                val fresh = if (mozillaConnected) {
+                val fresh = if (vpnState.phase == ConnectionPhase.CONNECTED && vpnState.activeMethodId == "tor") {
+                    // The Tor engine excludes our UID; never label the app's direct IP as the Tor exit.
+                    IpInfo(errorMessage = "Tor exit IP is not available yet")
+                } else if (mozillaConnected) {
                     val engine = MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine
                     var exit: IpInfo? = null
                     repeat(8) { attempt ->
@@ -801,6 +804,9 @@ fun AimobixRoot(
                 protonState = protonState,
                 isProtonConnected = isConnected && isProtonSelected,
                 mozillaSettings = settings.mozillaSettings,
+                onTorSettingsChanged = {
+                    if (isConnected && vpnState.activeMethodId == "tor") pendingSettingsRestart = true
+                },
                 onUpdateMozillaSettings = { updated ->
                     preferencesStore.setMozillaSettings(updated)
                     // Save locally; avoid restarting the native core under a live TUN.

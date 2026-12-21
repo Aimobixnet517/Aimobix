@@ -186,6 +186,64 @@ object DnsConfigHelper {
         return out.toByteArray()
     }
 
+    /** Reject replies for another transaction or opcode before returning them to a client. */
+    fun isMatchingResponse(query: ByteArray, response: ByteArray): Boolean {
+        if (query.size < 12 || response.size < 12) return false
+        val queryFlags = query[2].toInt() and 0xff
+        val responseFlags = response[2].toInt() and 0xff
+        if (query[0] != response[0] || query[1] != response[1] ||
+            (queryFlags and 0x80) != 0 || (responseFlags and 0x80) == 0 ||
+            (queryFlags and 0x78) != (responseFlags and 0x78)) return false
+        val queryQuestions = dnsQuestions(query) ?: return false
+        val responseQuestions = dnsQuestions(response) ?: return false
+        return queryQuestions == responseQuestions
+    }
+
+    // Compare the complete question (including type and class), not only the 16-bit ID.
+    // DNS names may use compression; limit pointer hops and total label bytes to reject loops.
+    private fun dnsQuestions(packet: ByteArray): List<Pair<List<Int>, Int>>? {
+        val count = ((packet[4].toInt() and 0xff) shl 8) or (packet[5].toInt() and 0xff)
+        if (count !in 1..16) return null
+        var cursor = 12
+        val questions = ArrayList<Pair<List<Int>, Int>>(count)
+        repeat(count) {
+            val labels = ArrayList<Int>()
+            var at = cursor
+            var next = -1
+            var hops = 0
+            while (true) {
+                if (at !in packet.indices || ++hops > 128) return null
+                val length = packet[at].toInt() and 0xff
+                if (length == 0) {
+                    if (next < 0) next = at + 1
+                    break
+                }
+                if ((length and 0xc0) == 0xc0) {
+                    if (at + 1 >= packet.size) return null
+                    val target = ((length and 0x3f) shl 8) or (packet[at + 1].toInt() and 0xff)
+                    if (target >= at) return null // compression pointers refer backwards
+                    if (next < 0) next = at + 2
+                    at = target
+                    continue
+                }
+                if ((length and 0xc0) != 0 || length > 63 || at + 1 + length > packet.size || labels.size + length + 1 > 255) return null
+                labels.add(length)
+                for (i in 1..length) {
+                    val value = packet[at + i].toInt() and 0xff
+                    labels.add(if (value in 65..90) value + 32 else value)
+                }
+                at += length + 1
+            }
+            if (next < 0 || next + 4 > packet.size) return null
+            val typeClass = ((packet[next].toInt() and 0xff) shl 24) or
+                ((packet[next + 1].toInt() and 0xff) shl 16) or
+                ((packet[next + 2].toInt() and 0xff) shl 8) or (packet[next + 3].toInt() and 0xff)
+            questions.add(labels to typeClass)
+            cursor = next + 4
+        }
+        return questions
+    }
+
     fun extractQueryDomain(packet: ByteArray): String? {
         if (packet.size < 13) return null
         val qdCount = ((packet[4].toInt() and 0xFF) shl 8) or (packet[5].toInt() and 0xFF)

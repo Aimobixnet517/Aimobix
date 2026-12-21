@@ -1,0 +1,90 @@
+package io.aimobix.vpn.ui.components
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.aimobix.vpn.engine.tor.TorBridgeCatalog
+import io.aimobix.vpn.engine.tor.TorSettingsStore
+import io.aimobix.vpn.model.AppLanguage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val initial = remember { TorSettingsStore.load(context) }
+    var mode by remember { mutableStateOf(initial.mode) }
+    var lines by remember { mutableStateOf(initial.bridgeLines) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var sources by remember { mutableStateOf("") }
+    val fa = language == AppLanguage.FA
+    LaunchedEffect(Unit) {
+        runCatching { TorBridgeCatalog.load(context) }.onSuccess { sources = it.source }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Text(if (fa) "حالت اتصال Tor" else "Tor connection mode", fontSize = 14.sp)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            TorSettingsStore.modes.forEach { item ->
+                FilterChip(selected = mode == item, onClick = { mode = item },
+                    label = { Text(item, fontSize = 11.sp) }, modifier = Modifier.padding(end = 5.dp))
+            }
+        }
+        if (mode == TorSettingsStore.CUSTOM) {
+            OutlinedTextField(value = lines, onValueChange = { if (it.length <= 100_000) lines = it },
+                modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
+                label = { Text(if (fa) "پل‌ها، هر خط یک پل" else "Bridges, one per line") })
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = {
+            try {
+                TorSettingsStore.save(context, TorSettingsStore.Settings(mode, lines))
+                message = if (fa) "ذخیره شد؛ تغییرات با اتصال بعدی اعمال می‌شوند." else "Saved; changes apply on the next connection."
+                onChanged()
+            } catch (e: Exception) { message = e.message ?: "Invalid bridges" }
+        }) { Text(if (fa) "ذخیره" else "Save") }
+        Text(if (fa) "حالت خودکار به‌ترتیب پل‌های obfs4، Snowflake، meek و dnstt را امتحان می‌کند؛ اتصال مستقیم فقط با انتخاب شماست."
+             else "Auto tries obfs4, Snowflake, meek and dnstt; direct Tor is used only when selected.", fontSize = 11.sp)
+        Text(if (fa) "به‌روزرسانی زیر از مسیر فعلی برنامه استفاده می‌کند و ممکن است مستقیماً به منابع وصل شود."
+             else "Bridge refresh uses the app's current network route and may contact sources directly.", fontSize = 11.sp)
+        Button(enabled = !busy, onClick = {
+            busy = true
+            scope.launch {
+                try {
+                    val result = TorBridgeCatalog.refresh(context)
+                    sources = result.catalog.source
+                    message = if (result.updatedSources > 0) {
+                        onChanged(); if (fa) "پل‌ها به‌روزرسانی شدند." else "Bridge defaults updated."
+                    } else if (fa) "به‌روزرسانی ناموفق بود؛ پل‌های قبلی حفظ شدند." else "Refresh failed; previous bridges kept."
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { message = e.message ?: "Bridge refresh failed" }
+                finally { busy = false }
+            }
+        }) { Text(if (busy) "…" else if (fa) "به‌روزرسانی پل‌ها" else "Refresh bridges") }
+        Text(if (fa) "منبع: $sources" else "Source: $sources", fontSize = 11.sp)
+        Text(if (fa) "ترافیک خود Aimobix خارج از تونل است؛ UDP غیر DNS در Tor پشتیبانی نمی‌شود. اتصال و سرعت بسته به شبکه و پل متفاوت‌اند."
+             else "Aimobix itself bypasses the tunnel; Tor does not carry non-DNS UDP. Reachability and speed vary by bridge and network.", fontSize = 11.sp)
+        if (message.isNotBlank()) Text(message, fontSize = 11.sp)
+    }
+}

@@ -469,6 +469,10 @@ internal object AimobixLocalResolver : LocalDNSTransport {
         }
 
         val network = DefaultNetworkMonitor.physicalNetwork()
+        if (network == null) {
+            runCatching { ctx.errorCode(RCODE_SERVFAIL) }
+            return
+        }
         // Use user's chosen global DNS (DoT/DoH/IPv4/IPv6/Custom) when non-Auto.
         val customReply = runCatching { GlobalDnsResolver.exchangeIfCustom(message, network) }.getOrNull()
         if (customReply != null) {
@@ -479,7 +483,9 @@ internal object AimobixLocalResolver : LocalDNSTransport {
             return
         }
 
-        if (network == null) {
+        // An explicitly selected resolver must never silently fall back to the
+        // physical system DNS when it fails or its configuration is invalid.
+        if (GlobalDnsResolver.currentConfig().mode != DnsMode.AUTO) {
             runCatching { ctx.errorCode(RCODE_SERVFAIL) }
             return
         }
@@ -544,6 +550,10 @@ internal object AimobixLocalResolver : LocalDNSTransport {
         }
 
         val activeNetwork = DefaultNetworkMonitor.physicalNetwork()
+        if (activeNetwork == null) {
+            runCatching { ctx.errorCode(RCODE_SERVFAIL) }
+            return
+        }
         val qtype = if (network.endsWith("6")) DnsConfigHelper.QTYPE_AAAA else DnsConfigHelper.QTYPE_A
         val query = DnsConfigHelper.buildQueryPacket(domain, qtype)
         val customReply = runCatching { GlobalDnsResolver.exchangeIfCustom(query, activeNetwork) }.getOrNull()
@@ -559,7 +569,7 @@ internal object AimobixLocalResolver : LocalDNSTransport {
             return
         }
 
-        if (activeNetwork == null) {
+        if (GlobalDnsResolver.currentConfig().mode != DnsMode.AUTO) {
             runCatching { ctx.errorCode(RCODE_SERVFAIL) }
             return
         }

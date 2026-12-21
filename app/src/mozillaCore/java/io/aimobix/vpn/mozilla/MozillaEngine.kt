@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import io.aimobix.vpn.BuildConfig
+import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.SpeedConfigProfile
 import io.aimobix.vpn.engine.core.VpnMethodEngine
@@ -59,7 +60,7 @@ class MozillaEngine : VpnMethodEngine {
     )
 
     override val capabilities: MethodCapabilities = MethodCapabilities(
-        supportsCustomAdBlockList = false, // core DNS settings do not filter device traffic
+        supportsCustomAdBlockList = true, // ordinary DNS only; encrypted DNS and hard-coded IPs bypass it
         supportsEncryptedDns = false,      // DoH/MTU/relay knobs ride inside the core config (method settings next slice)
         supportsIpv6Dns = false,
         supportsSplitTunnel = true,        // per-app routing enforced on our TUN builder
@@ -481,6 +482,8 @@ class MozillaEngine : VpnMethodEngine {
         withContext(Dispatchers.IO) {
             val ctx = appContext() ?: return@withContext
             removeLegacyBlockingDns(ctx)
+            val path = if (policy.blockAds) AdBlockRepository.exportEffectiveDomainList(ctx) else ""
+            mobile.Mobile.setAimobixAdBlock(path, policy.blockAds)
         }
     }
 
@@ -543,6 +546,8 @@ class MozillaEngine : VpnMethodEngine {
 
         val selected = selectedTag(context)
         removeLegacyBlockingDns(context)
+        val blocklistPath = if (policy.blockAds) AdBlockRepository.exportEffectiveDomainList(context) else ""
+        mobile.Mobile.setAimobixAdBlock(blocklistPath, policy.blockAds)
         applyNetworkSettings(context, policy.mozillaSettings)
         applyLocation(context, selected)
         mobile.Mobile.setOn(true)
@@ -636,6 +641,7 @@ class MozillaEngine : VpnMethodEngine {
                 mobile.Mobile.setOn(false)
             }
         }
+        runCatching { mobile.Mobile.setAimobixAdBlock("", false) }
         tunUp = false
         lastExit = ""
         started.set(false)

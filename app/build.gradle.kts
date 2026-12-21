@@ -13,6 +13,10 @@ val hasLanternAar = lanternAarFile.exists()
 // Mozilla method: the bundled Go core (gomobile bind) built by CI into libs/core.aar.
 val mozillaCoreAarFile = file("libs/core.aar")
 val hasMozillaCoreAar = mozillaCoreAarFile.exists()
+val torGenerated = file("build/generated/aimobix-tor")
+val torPtAar = file("libs/iptproxy-shaded.aar")
+val hasTorCore = torPtAar.isFile && file("${torGenerated}/compat/java/org/torproject/jni/TorService.java").isFile &&
+    file("${torGenerated}/jni/arm64-v8a/libtor.so").isFile && file("${torGenerated}/jni/armeabi-v7a/libtor.so").isFile
 
 val lanternManifestText = rootProject.file("engine/lantern-manifest.json")
     .takeIf { it.exists() }
@@ -77,6 +81,7 @@ android {
         buildConfigField("boolean", "IS_DRAFT", "false")
         buildConfigField("boolean", "LANTERN_CORE_BUNDLED", hasLanternAar.toString())
         buildConfigField("boolean", "MOZILLA_CORE_BUNDLED", hasMozillaCoreAar.toString())
+        buildConfigField("boolean", "TOR_CORE_BUNDLED", hasTorCore.toString())
         buildConfigField("String", "LANTERN_CORE_VERSION", "\"$lanternCoreVersion\"")
         buildConfigField("String", "ENGINE_CHANNEL", "\"stable\"")
         buildConfigField(
@@ -112,6 +117,11 @@ android {
         getByName("main") {
             java.srcDir(if (hasLanternAar) "src/lanternFull/java" else "src/lanternPreview/java")
         java.srcDir(if (hasMozillaCoreAar) "src/mozillaCore/java" else "src/mozillaPreview/java")
+            java.srcDir(if (hasTorCore) "src/torFull/java" else "src/torPreview/java")
+            if (hasTorCore) {
+                java.srcDir("${torGenerated}/compat/java")
+                jniLibs.srcDir("${torGenerated}/jni")
+            }
         }
     }
 
@@ -205,6 +215,8 @@ dependencies {
     if (hasMozillaCoreAar) {
         implementation(files(mozillaCoreAarFile))
     }
+    if (hasTorCore) implementation(files(torPtAar))
+    implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.1.0")
     implementation(project(":hev-socks5-tunnel"))
 
     implementation(libs.androidx.core.ktx)

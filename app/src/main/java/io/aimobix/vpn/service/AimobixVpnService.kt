@@ -332,10 +332,10 @@ class AimobixVpnService : VpnService() {
             session.publishIfCurrent { VpnStateBus.setConnecting(methodId, "Starting engine…") }
             try {
                 session.executeWithDeadline(
-                    timeoutMs = SpeedConfigProfile.CONNECT_TIMEOUT_MS,
+                    timeoutMs = if (methodId == "tor") 240_000L else SpeedConfigProfile.CONNECT_TIMEOUT_MS,
                     onDeadline = {
                         val last = ConnectTrace.lastStep.value.ifBlank { "startup" }
-                        val msg = "Timed out after ${SpeedConfigProfile.CONNECT_TIMEOUT_MS / 1000}s at: $last"
+                        val msg = "Connection timed out at: $last"
                         ConnectTrace.record("TIMEOUT: $msg")
                         ConnectTrace.refreshErrorDiagnostics()
                         VpnStateBus.setError(msg)
@@ -360,7 +360,7 @@ class AimobixVpnService : VpnService() {
                             onUnderlyingNetworkChanged(methodId, online, reason)
                         }
                     }
-                    LiveTelemetryTracker.start(probeAppRoute = methodId != MozillaEngine.ID) {
+                    LiveTelemetryTracker.start(probeAppRoute = methodId != MozillaEngine.ID && methodId != "tor") {
                         if (methodId == LanternEngine.ID) {
                             requestDnsFailover(this@AimobixVpnService)
                         } else {
@@ -420,9 +420,9 @@ class AimobixVpnService : VpnService() {
             return
         }
         VpnStateBus.requestIpRefresh()
-        if (methodId == MozillaEngine.ID) {
-            // The app UID bypasses Mozilla's TUN; app-route canaries are not VPN tests.
-            AppLog.info(LogCategory.NET, "Mozilla handles network recovery in its core")
+        if (methodId == MozillaEngine.ID || methodId == "tor") {
+            // These engines exclude this UID; app-route canaries are not VPN tests.
+            AppLog.info(LogCategory.NET, "$methodId excludes the app UID; skipping direct-route recovery probe")
             return
         }
         networkRecoveryJob = serviceScope.launch {

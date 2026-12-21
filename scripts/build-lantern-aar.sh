@@ -55,6 +55,22 @@ GOMOBILE_VER="${GOMOBILE_VER:-v0.0.0-20260908204917-8b95e45f8d3e}"
 echo "==> Toolchain: ${GO_VER}, gomobile ${GOMOBILE_VER}"
 export GOTOOLCHAIN="${GO_VER}"
 
+# Keep our app-owned rule-set in the live Radiance configuration. Editing only
+# config.json on disk is insufficient once Radiance has loaded it into memory.
+RADIANCE_SHA="26fd68e1b6ba456ec7e4e7714f168d02faf48483"
+if ! grep -Eq 'github.com/getlantern/radiance v[^[:space:]]*-26fd68e1b6ba([[:space:]]|$)' "${WORK_DIR}/go.mod"; then
+  echo "ERROR: Lantern's Radiance version changed; review the Aimobix patch first." >&2
+  exit 1
+fi
+RADIANCE_DIR="${WORK_DIR}/.aimobix-radiance"
+git init -q "${RADIANCE_DIR}"
+git -C "${RADIANCE_DIR}" remote add origin https://github.com/getlantern/radiance.git
+git -C "${RADIANCE_DIR}" fetch --depth 1 origin "${RADIANCE_SHA}"
+git -C "${RADIANCE_DIR}" checkout -q FETCH_HEAD
+git -C "${RADIANCE_DIR}" apply --check "${ROOT_DIR}/engine/patches/radiance-aimobix-adblock.patch"
+git -C "${RADIANCE_DIR}" apply "${ROOT_DIR}/engine/patches/radiance-aimobix-adblock.patch"
+(cd "${WORK_DIR}" && go mod edit -replace="github.com/getlantern/radiance=${RADIANCE_DIR}")
+
 go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VER}"
 gomobile init
 go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VER}"

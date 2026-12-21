@@ -21,7 +21,6 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLParameters
@@ -39,17 +38,12 @@ import javax.net.ssl.SSLSocketFactory
  */
 object GlobalDnsResolver {
 
-    private const val CACHE_TTL_MS = 60_000L
-    private const val MAX_CACHE_ENTRIES = 512
     private const val TEST_DOMAIN = "cloudflare.com"
     private val DNS_MEDIA_TYPE = "application/dns-message".toMediaType()
-
-    private data class CacheEntry(val packet: ByteArray, val expiresAtMs: Long)
 
     @Volatile
     private var activeConfig: DnsConfig = DnsConfig()
 
-    private val cache = ConcurrentHashMap<String, CacheEntry>()
     private val loggedQueries = AtomicInteger(0)
     private val blockedLogCount = AtomicInteger(0)
 
@@ -66,8 +60,8 @@ object GlobalDnsResolver {
     fun currentConfig(): DnsConfig = activeConfig
 
     fun clearCache() {
-        cache.clear()
-        AppLog.info(LogCategory.DNS, "DNS cache cleared")
+        // Answers are not cached: TTL, EDNS flags and network changes must not
+        // make one client's DNS reply appear as the answer to another query.
     }
 
     /** Returns true if [domain] should be blocked by global AdBlock (and logs safely). */
@@ -92,23 +86,6 @@ object GlobalDnsResolver {
         if (mode == DnsMode.AUTO || endpoints.isEmpty()) return null
 
         val domain = DnsConfigHelper.extractQueryDomain(message).orEmpty()
-        val cacheKey = if (domain.isNotEmpty() && message.size >= 16) {
-            val qtype = ((message[message.size - 4].toInt() and 0xFF) shl 8) or (message[message.size - 3].toInt() and 0xFF)
-            "$mode|${endpoints.joinToString(",")}|$domain|$qtype"
-        } else {
-            ""
-        }
-        if (cacheKey.isNotEmpty()) {
-            cache[cacheKey]?.let { hit ->
-                if (SystemClock.elapsedRealtime() < hit.expiresAtMs && hit.packet.size >= 2) {
-                    val patched = hit.packet.copyOf()
-                    patched[0] = message[0]
-                    patched[1] = message[1]
-                    return patched
-                }
-            }
-        }
-
         val timeoutMs = SpeedConfigProfile.DNS_QUERY_TIMEOUT_MS.toInt()
         val t0 = SystemClock.elapsedRealtime()
         var lastError: String? = null
@@ -121,11 +98,7 @@ object GlobalDnsResolver {
                     DnsMode.IPV4, DnsMode.IPV6 -> queryUdpWithTcpFallback(endpoint, message, network, timeoutMs)
                     DnsMode.AUTO -> null
                 }
-                if (reply != null && reply.size >= 12) {
-                    if (cacheKey.isNotEmpty()) {
-                        if (cache.size > MAX_CACHE_ENTRIES) cache.clear()
-                        cache[cacheKey] = CacheEntry(reply, SystemClock.elapsedRealtime() + CACHE_TTL_MS)
-                    }
+                if (reply != null && DnsConfigHelper.isMatchingResponse(message, reply)) {
                     val n = loggedQueries.incrementAndGet()
                     if (n <= 12 || n % 20 == 0) {
                         val ms = SystemClock.elapsedRealtime() - t0
@@ -143,7 +116,7 @@ object GlobalDnsResolver {
             }
         }
         if (lastError != null) {
-            AppLog.error(LogCategory.DNS, "All ${mode.name} endpoints failed for $domain; falling back to default")
+            AppLog.error(LogCategory.DNS, "All ${mode.name} endpoints failed for $domain")
         }
         return null
     }
@@ -288,12 +261,15 @@ object GlobalDnsResolver {
         val udpReply = DatagramSocket().use { socket ->
             socket.soTimeout = timeoutMs
             network?.bindSocket(socket)
-            socket.send(DatagramPacket(query, query.size, addr, 53))
-            val buf = ByteArray(2048)
+            socket.connect(addr, 53)
+            socket.send(DatagramPacket(query, query.size))
+            // Keep full EDNS UDP answers instead of silently truncating them.
+            val buf = ByteArray(65535)
             val resp = DatagramPacket(buf, buf.size)
             socket.receive(resp)
             resp.data.copyOf(resp.length)
         }
+        if (!DnsConfigHelper.isMatchingResponse(query, udpReply)) error("Mismatched DNS response")
         if (!DnsConfigHelper.isTruncated(udpReply)) return udpReply
 
         // Retry over TCP:53 if truncated
@@ -309,6 +285,7 @@ object GlobalDnsResolver {
             val len = input.readUnsignedShort()
             val buf = ByteArray(len)
             input.readFully(buf)
+            if (!DnsConfigHelper.isMatchingResponse(query, buf)) error("Mismatched DNS response")
             buf
         }
     }
@@ -325,25 +302,31 @@ object GlobalDnsResolver {
             InetAddress.getByName(hostname)
         }
         val rawSocket = network?.socketFactory?.createSocket() ?: java.net.Socket()
-        rawSocket.soTimeout = timeoutMs
-        rawSocket.connect(InetSocketAddress(resolvedAddr, 853), timeoutMs)
-        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-        val sslSocket = (factory.createSocket(rawSocket, hostname, 853, true) as SSLSocket)
-        return sslSocket.use { tls ->
-            tls.soTimeout = timeoutMs
-            val params: SSLParameters = tls.sslParameters
-            params.endpointIdentificationAlgorithm = "HTTPS"
-            tls.sslParameters = params
-            tls.startHandshake()
-            val out = DataOutputStream(tls.getOutputStream())
-            val input = DataInputStream(tls.getInputStream())
-            out.writeShort(query.size)
-            out.write(query)
-            out.flush()
-            val len = input.readUnsignedShort()
-            val buf = ByteArray(len)
-            input.readFully(buf)
-            buf
+        try {
+            rawSocket.soTimeout = timeoutMs
+            rawSocket.connect(InetSocketAddress(resolvedAddr, 853), timeoutMs)
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val sslSocket = factory.createSocket(rawSocket, hostname, 853, true) as SSLSocket
+            return sslSocket.use { tls ->
+                tls.soTimeout = timeoutMs
+                val params: SSLParameters = tls.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                tls.sslParameters = params
+                tls.startHandshake()
+                val out = DataOutputStream(tls.getOutputStream())
+                val input = DataInputStream(tls.getInputStream())
+                out.writeShort(query.size)
+                out.write(query)
+                out.flush()
+                val len = input.readUnsignedShort()
+                val buf = ByteArray(len)
+                input.readFully(buf)
+                if (!DnsConfigHelper.isMatchingResponse(query, buf)) error("Mismatched DNS response")
+                buf
+            }
+        } finally {
+            // Also close if connect() or TLS wrapping failed before use{} was entered.
+            runCatching { rawSocket.close() }
         }
     }
 
@@ -358,6 +341,9 @@ object GlobalDnsResolver {
             .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .writeTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
+            // A redirect must not send private DNS questions to another host.
+            .followRedirects(false)
+            .followSslRedirects(false)
         if (network != null) {
             builder.socketFactory(network.socketFactory)
             builder.dns(object : Dns {
@@ -374,7 +360,21 @@ object GlobalDnsResolver {
             .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            return resp.body?.bytes() ?: error("Empty DoH body")
+            val body = resp.body ?: error("Empty DoH body")
+            if (body.contentLength() > 65535) error("DoH response too large")
+            val bytes = body.byteStream().use { input ->
+                val output = java.io.ByteArrayOutputStream()
+                val chunk = ByteArray(4096)
+                while (true) {
+                    val count = input.read(chunk)
+                    if (count < 0) break
+                    if (output.size() + count > 65535) error("DoH response too large")
+                    output.write(chunk, 0, count)
+                }
+                output.toByteArray()
+            }
+            if (!DnsConfigHelper.isMatchingResponse(query, bytes)) error("Mismatched DNS response")
+            return bytes
         }
     }
 }

@@ -60,6 +60,12 @@ internal object UnderlyingNetworkMonitor {
             }
     }
 
+    /** Resolve a physical uplink even before monitoring starts or while a VPN is active. */
+    fun bestPhysicalNetwork(context: Context): Network? {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return null
+        return findBestPhysicalNetwork(cm)
+    }
+
     /** The current physical (non-VPN) network, for VpnService.setUnderlyingNetworks. */
     fun currentPhysicalNetwork(): android.net.Network? = currentIdentity.network
 

@@ -1,0 +1,157 @@
+package io.aimobix.vpn.engine.tor
+
+import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** Offline-first bridge catalog. It never fetches without an explicit refresh. */
+internal object TorBridgeCatalog {
+    private const val ASSET = "tor/builtin-bridges.json"
+    private const val CACHE = "tor-bridge-catalog.json"
+    private const val MAX_BYTES = 512 * 1024
+    private val updateMutex = Mutex()
+    // These endpoints publish public defaults, not private/requested bridges.
+    private val sources = listOf(
+        "https://bridges.torproject.org/moat/circumvention/builtin",
+        "https://tns1.bypasscensorship.org/moat/circumvention/builtin",
+        "https://raw.githubusercontent.com/guardianproject/orbot/master/app/src/main/assets/builtin-bridges.json",
+    )
+    private val client = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    data class Catalog(val byTransport: Map<String, List<TorBridgeLines.Bridge>>, val source: String)
+    data class RefreshResult(val catalog: Catalog, val updatedSources: Int)
+
+    suspend fun load(context: Context): Catalog = withContext(Dispatchers.IO) {
+        loadLocal(context.applicationContext)
+    }
+
+    /**
+     * Keep last good data if all downloads fail. Requests use the app's current network route;
+     * they are not Moat transport tunnels. A caller must explicitly disclose this before refresh.
+     */
+    suspend fun refresh(context: Context): RefreshResult = withContext(Dispatchers.IO) {
+        updateMutex.withLock {
+            val app = context.applicationContext
+            val current = loadLocal(app)
+            val fresh = linkedMapOf<String, MutableList<TorBridgeLines.Bridge>>()
+            var success = 0
+            for (source in sources) {
+                coroutineContext.ensureActive()
+                val parsed = try {
+                    parse(download(source))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyMap()
+                }
+                coroutineContext.ensureActive()
+                if (parsed.isNotEmpty()) {
+                    success++
+                    for ((key, bridges) in parsed) fresh.getOrPut(key) { mutableListOf() }.addAll(bridges)
+                }
+            }
+            if (success == 0) return@withLock RefreshResult(current, 0)
+            val merged = current.byTransport.toMutableMap()
+            for ((key, bridges) in fresh) merged[key] = bridges.distinctBy { it.torrc }.take(100)
+            val json = JSONObject()
+            for ((key, bridges) in merged) {
+                val list = org.json.JSONArray()
+                bridges.forEach { list.put(it.torrc.removePrefix("Bridge ")) }
+                json.put(key, list)
+            }
+            val target = File(app.filesDir, CACHE)
+            val tmp = File(app.filesDir, "$CACHE.tmp")
+            tmp.writeText(json.toString(), Charsets.UTF_8)
+            check(tmp.renameTo(target)) { "Could not save bridge catalog" }
+            RefreshResult(Catalog(merged, "updated"), success)
+        }
+    }
+
+    private fun loadLocal(context: Context): Catalog {
+        val bundled = context.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val base = parse(bundled)
+        val cached = File(context.filesDir, CACHE)
+        val update = runCatching {
+            if (!cached.isFile || cached.length() > MAX_BYTES) emptyMap()
+            else parse(cached.readText(Charsets.UTF_8))
+        }.getOrDefault(emptyMap())
+        return Catalog(base + update, if (update.isEmpty()) "bundled" else "updated")
+    }
+
+    private suspend fun download(url: String): String = suspendCancellableCoroutine { continuation ->
+        val request = Request.Builder().url(url).header("Accept", "application/json").build()
+        val call = client.newCall(request)
+        // Cancellation must abort the socket rather than waiting for all source timeouts.
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val text = response.use {
+                        check(it.isSuccessful) { "Bridge source HTTP ${it.code}" }
+                        val body = it.body ?: error("Empty bridge source")
+                        check(body.contentLength() <= MAX_BYTES) { "Bridge source too large" }
+                        val out = ByteArrayOutputStream()
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                check(out.size() + read <= MAX_BYTES) { "Bridge source too large" }
+                                out.write(buffer, 0, read)
+                            }
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }
+                    if (continuation.isActive) continuation.resume(text)
+                } catch (e: Exception) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+            }
+        })
+    }
+
+    private fun parse(data: String): Map<String, List<TorBridgeLines.Bridge>> {
+        require(data.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
+        val json = JSONObject(data)
+        val result = linkedMapOf<String, List<TorBridgeLines.Bridge>>()
+        for ((key, transport) in mapOf("obfs4" to "obfs4", "snowflake" to "snowflake", "meek" to "meek_lite", "webtunnel" to "webtunnel", "dnstt" to "dnstt")) {
+            val entries = json.optJSONArray(key) ?: continue
+            val valid = mutableListOf<TorBridgeLines.Bridge>()
+            for (i in 0 until minOf(entries.length(), 100)) {
+                val line = entries.optString(i).orEmpty()
+                val parsed = runCatching { TorBridgeLines.parse(line) }.getOrDefault(emptyList())
+                if (parsed.size == 1 && parsed[0].transport == transport) valid.add(parsed[0])
+            }
+            if (valid.isNotEmpty()) result[key] = valid.distinctBy { it.torrc }
+        }
+        return result
+    }
+}

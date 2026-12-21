@@ -612,7 +612,7 @@ private class RealLanternBridge : LanternBridge {
                 val dataDirForRules = resolveDataDir(vpnService)
                 ensureAdBlockRuleServer(dataDirForRules, policy.blockAds)
                 runCatching { Mobile.setSmartRoutingEnabled(false) }
-                runCatching { Mobile.setBlockAdsEnabled(policy.blockAds) }
+                Mobile.setBlockAdsEnabled(policy.blockAds)
                 applyIranBypassRules(policy.smartRouting)
 
                 onStatus("Establishing tunnel…")
@@ -722,12 +722,21 @@ private class RealLanternBridge : LanternBridge {
         }
     }
 
+    @Synchronized
     private fun ensureAdBlockRuleServer(dataDir: File, blockAdsEnabled: Boolean) {
+        val locator = File(dataDir, "aimobix-adblock-url")
         if (blockAdsEnabled) {
             AdBlockRuleServer.start { AdBlockRepository.readRuleSetBytes() }
+            val url = "${AdBlockRuleServer.rulesetUrl()}?v=${AdBlockRepository.ruleSetVersion()}"
+            val tmp = File(dataDir, "aimobix-adblock-url.tmp")
+            tmp.writeText(url, Charsets.UTF_8)
+            check(tmp.renameTo(locator)) { "Could not install local ad-block rule locator" }
+        } else if (locator.exists()) {
+            check(locator.delete()) { "Could not remove local ad-block rule locator" }
         }
-        val cfgFile = File(dataDir, "config.json")
-        AdBlockRuleServer.injectIntoLanternConfig(cfgFile, blockAdsEnabled)
+        // Remove the old disk-only injection. Radiance may already have loaded
+        // the config into memory; the pinned patch reads the locator at restart.
+        AdBlockRuleServer.injectIntoLanternConfig(File(dataDir, "config.json"), false)
     }
 
     override suspend fun applyPolicy(policy: GlobalVpnPolicy, restartIfNeeded: Boolean) {
@@ -738,21 +747,22 @@ private class RealLanternBridge : LanternBridge {
 
             val svc = activeVpnService
             if (svc != null) {
-                runCatching { ensureAdBlockRuleServer(resolveDataDir(svc), policy.blockAds) }
+                ensureAdBlockRuleServer(resolveDataDir(svc), policy.blockAds)
             }
 
             if (nativeReady && runCatching { Mobile.isRadianceConnected() }.getOrDefault(false)) {
                 runCatching {
                     runCatching { Mobile.setSmartRoutingEnabled(false) }
                     if (prev.blockAds != policy.blockAds) {
-                        runCatching { Mobile.setBlockAdsEnabled(policy.blockAds) }
+                        Mobile.setBlockAdsEnabled(policy.blockAds)
                         AppLog.info(LogCategory.ADBLOCK, "Lantern core BlockAds + sing-box ruleset -> ${policy.blockAds}")
                     } else if (policy.blockAds && !restartIfNeeded) {
-                        // Live AdBlock list update while connected: push fresh ruleset to core immediately!
-                        runCatching { Mobile.setBlockAdsEnabled(false) }
-                        runCatching { Mobile.setBlockAdsEnabled(true) }
-                        runCatching { Mobile.sendConfigRequest() }
-                        AppLog.info(LogCategory.ADBLOCK, "Live AdBlock ruleset reloaded in active Lantern tunnel")
+                        // Reload the versioned ruleset with one controlled restart.
+                        // Two sequential toggle operations would restart twice.
+                        if (runCatching { Mobile.isVPNConnected() }.getOrDefault(false)) {
+                            Mobile.restartVPN()
+                            AppLog.info(LogCategory.ADBLOCK, "Lantern restarted to reload the updated rule set")
+                        }
                     }
                     if (prev.smartRouting != policy.smartRouting) {
                         applyIranBypassRules(policy.smartRouting)

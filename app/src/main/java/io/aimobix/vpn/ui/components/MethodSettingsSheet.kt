@@ -102,6 +102,7 @@ fun MethodSettingsSheet(
     isProtonConnected: Boolean = false,
     mozillaSettings: MozillaSettings,
     onUpdateMozillaSettings: (MozillaSettings) -> Unit,
+    onTorSettingsChanged: () -> Unit = {},
     copy: AimobixCopy,
     onToggleSmartRouting: (Boolean) -> Unit,
     onUpdateProtonSettings: (ProtonSettings) -> Unit,
@@ -261,7 +262,9 @@ fun MethodSettingsSheet(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (activeMethod.id == LanternEngine.ID) {
+                    if (activeMethod.id == "tor") {
+                        TorSettingsPanel(language = language, onChanged = onTorSettingsChanged)
+                    } else if (activeMethod.id == LanternEngine.ID) {
                         // Lantern-specific method settings (Split Tunnel lives in global Settings!)
                         MethodToggleCard(
                             title = copy.smartRouting,

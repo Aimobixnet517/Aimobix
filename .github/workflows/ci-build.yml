@@ -37,7 +37,7 @@ permissions:
 jobs:
   android-build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - name: Checkout Aimobix
         uses: actions/checkout@v4
@@ -76,7 +76,7 @@ jobs:
       - name: Set up Android SDK & NDK
         uses: android-actions/setup-android@v3
         with:
-          packages: "platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1"
+          packages: "platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 ndk;30.0.16248370 cmake;3.22.1"
 
       - name: Restore cached OpenVPN3 dependencies
         id: ovpn-deps-cache
@@ -102,7 +102,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: app/libs/liblantern.aar
-          key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'scripts/build-lantern-aar.sh') }}
+          key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'engine/patches/radiance-aimobix-adblock.patch', 'scripts/build-lantern-aar.sh') }}
 
       - name: Set up Go
         if: ${{ steps.lantern-cache.outputs.cache-hit != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_lantern_aar) }}
@@ -123,14 +123,14 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: app/libs/liblantern.aar
-          key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'scripts/build-lantern-aar.sh') }}
+          key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'engine/patches/radiance-aimobix-adblock.patch', 'scripts/build-lantern-aar.sh') }}
 
       - name: Restore cached Mozilla core AAR (arman-vpn gomobile bind)
         id: mozilla-core-cache
         uses: actions/cache/restore@v4
         with:
           path: app/libs/core.aar
-          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}-${{ hashFiles('.github/workflows/ci-build.yml') }}
+          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}-${{ hashFiles('.github/workflows/ci-build.yml', 'engine/patches/mozilla-aimobix-adblock.patch') }}
 
       - name: Set up Go (Mozilla core)
         if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
@@ -154,6 +154,8 @@ jobs:
             PHASE=clone
             git clone https://github.com/armanlife/arman-vpn-client /tmp/arman-vpn
             git -C /tmp/arman-vpn checkout --detach "${ARMAN_VPN_SHA}"
+            git -C /tmp/arman-vpn apply --check "${GITHUB_WORKSPACE}/engine/patches/mozilla-aimobix-adblock.patch"
+            git -C /tmp/arman-vpn apply "${GITHUB_WORKSPACE}/engine/patches/mozilla-aimobix-adblock.patch"
             export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
             if [[ -z "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_HOME}/ndk/28.2.13676358" ]]; then
               export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/28.2.13676358"
@@ -368,7 +370,7 @@ jobs:
                   wb = (h // (word * 8)) % bloom_size
                   w, = struct.unpack_from('<Q' if is64 else '<I', data, bloom_off + wb * word)
                   mask = (1 << (h % (word * 8))) | (1 << ((h >> bloom_shift) % (word * 8)))
-                  if w & mask:
+                  if w & mask == mask:
                       i, = struct.unpack_from('<I', data, buckets_off + (h % nbuckets) * 4)
                       while i != 0 and i >= symoffset:
                           hc, = struct.unpack_from('<I', data, chains_off + (i - symoffset) * 4)
@@ -401,7 +403,7 @@ jobs:
               names = elf_names(bytearray(data), is64, v2o, tags, nsyms)
               miss = []
               for i in range(nsyms):
-                  shndx, = struct.unpack_from('<H', data, symtab + i * syment + 6)
+                  shndx, = struct.unpack_from('<H', data, symtab + i * syment + (6 if is64 else 14))
                   if shndx == 0 or not names[i]:
                       continue  # undefined import: not this object's to resolve
                   if not elf_dlsym(path, names[i]):
@@ -423,6 +425,16 @@ jobs:
               tmp = "core_shaded"
               with zipfile.ZipFile(aar) as z:
                   z.extractall(tmp)
+
+              # Consumer rules usually live at the AAR root, not in classes.jar.
+              # Keep the relocated runtime when R8 processes a release build.
+              for rules_name in ("proguard.txt", "consumer-rules.pro"):
+                  rules = os.path.join(tmp, rules_name)
+                  if os.path.isfile(rules):
+                      with open(rules, "rb") as f:
+                          data = f.read()
+                      with open(rules, "wb") as f:
+                          f.write(data.replace(b" go.**", b" mz.**"))
 
               # 1) Native libs: gomobile writes them under jni/<abi>/ (AGP normalizes
               #    to lib/ at merge time, which is why both aars collided there).
@@ -460,7 +472,7 @@ jobs:
                       if b"go/" in data:
                           problems.append("class %s still references go/ after shade" % name)
                   elif name == "proguard.txt":
-                      data = data.replace(b"class go.**", b"class mz.**")
+                      data = data.replace(b" go.**", b" mz.**")
                       if b"class mz." not in data:
                           problems.append("proguard.txt has no mz keep rule after shade")
                   out_entries.append((name, data))
@@ -541,7 +553,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: app/libs/core.aar
-          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}-${{ hashFiles('.github/workflows/ci-build.yml') }}
+          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}-${{ hashFiles('.github/workflows/ci-build.yml', 'engine/patches/mozilla-aimobix-adblock.patch') }}
 
       - name: Inspect liblantern.aar native dependencies, 16KB alignment & hardening (pure ELF)
         run: |
@@ -663,6 +675,37 @@ jobs:
             echo "AIMOBIX_KEY_ALIAS=${KEY_ALIAS}"
             echo "AIMOBIX_KEY_PASSWORD=${KEY_PASSWORD}"
           } >> "${GITHUB_ENV}"
+
+      - name: Restore cached pinned Tor and pluggable transports
+        id: tor-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            app/build/generated/aimobix-tor
+            app/libs/iptproxy-shaded.aar
+          key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/shade-iptproxy-aar.py') }}
+
+      - name: Set up Go for Tor transports
+        if: steps.tor-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Build pinned Tor and pluggable transports
+        if: steps.tor-cache.outputs.cache-hit != 'true'
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/30.0.16248370
+        run: bash scripts/prepare-tor-engine.sh
+
+      - name: Save pinned Tor and pluggable transports
+        if: steps.tor-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            app/build/generated/aimobix-tor
+            app/libs/iptproxy-shaded.aar
+          key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/shade-iptproxy-aar.py') }}
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -833,7 +876,7 @@ jobs:
           cat dist-apks/SHA256SUMS.txt
 
       - name: Publish arm64-v8a, armeabi-v7a & universal APKs on Draft Release v1.0.0-draft
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ false }} # Experimental validation only; restore draft publishing after verification.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

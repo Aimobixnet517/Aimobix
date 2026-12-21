@@ -14,6 +14,7 @@ import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
+import io.aimobix.vpn.service.UnderlyingNetworkMonitor
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.ProtonTunnelService
@@ -1230,7 +1231,8 @@ class ProtonEngine : VpnMethodEngine {
             return pSettings.mtuOverride
         }
         val cm = context.getSystemService(ConnectivityManager::class.java)
-        val activeNet = cm?.activeNetwork
+        // activeNetwork may be the VPN itself during a reconnect or policy update.
+        val activeNet = UnderlyingNetworkMonitor.bestPhysicalNetwork(context)
         val caps = activeNet?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
         val lp = activeNet?.let { runCatching { cm.getLinkProperties(it) }.getOrNull() }
         val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&

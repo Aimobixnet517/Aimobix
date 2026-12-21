@@ -141,7 +141,7 @@ object AdBlockRepository {
     private var enabledFlag = false
 
     @Volatile
-    private var domainSet: Set<String> = BASELINE_DOMAINS
+    private var domainSet: Set<String> = BASELINE_DOMAINS.filterTo(HashSet()) { isValidBlockDomain(it) }
 
     @Volatile
     private var ruleSetFile: File? = null
@@ -171,7 +171,7 @@ object AdBlockRepository {
                     file.useLines(Charsets.UTF_8) { seq ->
                         for (line in seq) {
                             val d = line.trim()
-                            if (d.isNotEmpty() && !isAllowlisted(d)) {
+                            if (isValidBlockDomain(d)) {
                                 set.add(d)
                                 if (set.size >= MAX_DOMAINS) break
                             }
@@ -182,14 +182,16 @@ object AdBlockRepository {
             } else {
                 emptySet()
             }
-                if (loaded.size >= BASELINE_DOMAINS.size) {
+            if (loaded.size >= BASELINE_DOMAINS.size) {
                 domainSet = loaded
             } else {
-                domainSet = BASELINE_DOMAINS
+                domainSet = BASELINE_DOMAINS.filterTo(HashSet()) { isValidBlockDomain(it) }
             }
             // Ensure sing-box v3 ruleset file always exists immediately on startup (not only after sync!)
             val rs = ruleSetFile
-            if (rs != null && (!rs.exists() || rs.length() < 32L)) {
+            if (rs != null) {
+                // Regenerate on startup to remove stale/invalid entries and keep the
+                // exported rule set consistent with the authoritative cached list.
                 writeSingBoxRuleSet(rs, domainSet)
             }
             _status.value = AdBlockStatus(
@@ -222,6 +224,29 @@ object AdBlockRepository {
     /** Absolute path to a sing-box v3 rule-set JSON for future VPN methods (Xray/sing-box). */
     fun ruleSetPath(): String? = ruleSetFile?.takeIf { it.exists() }?.absolutePath
 
+    /** Export exactly the validated active set for engines that filter ordinary DNS. */
+    @Synchronized
+    fun exportEffectiveDomainList(context: Context): String {
+        val dir = File(context.applicationContext.filesDir, CACHE_DIR).apply { mkdirs() }
+        val target = File(dir, "effective-domains.txt")
+        val tmp = File(dir, "effective-domains.txt.tmp")
+        val snapshot = domainSet
+        check(snapshot.isNotEmpty()) { "Ad-block domain list is empty" }
+        tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+            for (domain in snapshot) {
+                if (isValidBlockDomain(domain)) {
+                    writer.write(domain)
+                    writer.newLine()
+                }
+            }
+        }
+        check(tmp.renameTo(target)) { "Could not install ad-block domain list" }
+        return target.absolutePath
+    }
+
+    /** Changes when a new rule-set is installed, for invalidating the tunnel's remote cache. */
+    fun ruleSetVersion(): Long = ruleSetFile?.lastModified()?.coerceAtLeast(0L) ?: 0L
+
     /** Reads the compact sing-box v3 AdBlock rule-set JSON bytes served by [io.aimobix.vpn.engine.core.AdBlockRuleServer]. */
     fun readRuleSetBytes(): ByteArray {
         val rs = ruleSetFile
@@ -245,7 +270,8 @@ object AdBlockRepository {
         var first = true
         var count = 0
         for (d in domains) {
-            if (count >= 65_000) break
+            if (count >= MAX_DOMAINS) break
+            if (!isValidBlockDomain(d)) continue
             if (!first) sb.append(',')
             first = false
             sb.append('"').append(d).append('"')
@@ -336,7 +362,7 @@ object AdBlockRepository {
             }
 
             val merged = HashSet<String>(minOf(MAX_DOMAINS, 85_000))
-            merged.addAll(BASELINE_DOMAINS)
+            merged.addAll(BASELINE_DOMAINS.filter { isValidBlockDomain(it) })
             var okSources = 0
             val errors = mutableListOf<String>()
 
@@ -352,6 +378,16 @@ object AdBlockRepository {
                     val msg = "${src.name}: ${err ?: "empty"}"
                     errors.add(msg)
                     AppLog.warn(LogCategory.ADBLOCK, "Source failed: $msg")
+                }
+            }
+
+            // A partial refresh must not discard previously cached protection
+            // simply because one source is temporarily unreachable. A fully
+            // successful refresh is allowed to remove domains no longer listed.
+            if (okSources > 0 && errors.isNotEmpty()) {
+                for (d in domainSet) {
+                    if (merged.size >= MAX_DOMAINS) break
+                    if (isValidBlockDomain(d)) merged.add(d)
                 }
             }
 
@@ -372,7 +408,7 @@ object AdBlockRepository {
                     target.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
                     tmp.delete()
                 }
-                // Also export compact sing-box rule-set v3 for future VPN methods (capped for speed).
+                // Export the same validated domain set that the repository uses.
                 writeSingBoxRuleSet(File(dir, RULESET_FILE), merged)
 
                 domainSet = merged
@@ -380,7 +416,7 @@ object AdBlockRepository {
                     .putInt(KEY_ACTIVE_SOURCES, okSources)
                     .putLong(KEY_LAST_UPDATED_MS, now)
                     .putBoolean(KEY_IS_BASELINE, false)
-                    .putString(KEY_LAST_ERROR, if (errors.isNotEmpty() && okSources == 0) errors.joinToString("; ") else null)
+                    .putString(KEY_LAST_ERROR, if (errors.isNotEmpty()) errors.joinToString("; ").take(180) else null)
                     .apply()
 
                 val updated = AdBlockStatus(
@@ -391,7 +427,7 @@ object AdBlockRepository {
                     totalSources = SOURCES.size,
                     blockedHits = hitCounter.get(),
                     lastUpdatedEpochMs = now,
-                    lastError = if (errors.size == SOURCES.size) errors.joinToString("; ") else null,
+                    lastError = if (errors.isNotEmpty()) errors.joinToString("; ").take(180) else null,
                     isBaselineOnly = false,
                 )
                 _status.value = updated
@@ -453,21 +489,7 @@ object AdBlockRepository {
     private fun writeSingBoxRuleSet(target: File, domains: Set<String>) {
         runCatching {
             val tmp = File(target.parentFile, "${target.name}.tmp")
-            tmp.bufferedWriter(Charsets.UTF_8).use { w ->
-                w.write("""{"version":3,"rules":[{"domain_suffix":[""")
-                var first = true
-                var count = 0
-                for (d in domains) {
-                    if (count >= 65_000) break
-                    if (!first) w.write(",")
-                    first = false
-                    w.write("\"")
-                    w.write(d)
-                    w.write("\"")
-                    count++
-                }
-                w.write("]}]}")
-            }
+            tmp.writeBytes(buildSingBoxRuleSetBytes(domains))
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
