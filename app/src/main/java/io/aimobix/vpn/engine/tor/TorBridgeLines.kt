@@ -21,6 +21,7 @@ internal object TorBridgeLines {
         // Bridge files commonly use Windows CRLF. Bare CR remains invalid so it
         // cannot act as an injected torrc line separator on another platform.
         val normalized = text.replace("\r\n", "\n")
+        require('\r' !in normalized) { "Bare carriage return in bridge input" }
         for ((index, raw) in normalized.lineSequence().withIndex()) {
             require(raw.length <= MAX_LINE_LENGTH && raw.all { it.code in 32..126 || it == '\t' }) {
                 "Invalid bridge on line ${index + 1}"
