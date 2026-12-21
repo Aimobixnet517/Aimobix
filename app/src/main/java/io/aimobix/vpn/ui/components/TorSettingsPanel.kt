@@ -83,8 +83,8 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
             }
         }) { Text(if (busy) "…" else if (fa) "به‌روزرسانی پل‌ها" else "Refresh bridges") }
         Text(if (fa) "منبع: $sources" else "Source: $sources", fontSize = 11.sp)
-        Text(if (fa) "ترافیک خود Aimobix خارج از تونل است؛ UDP غیر DNS در Tor پشتیبانی نمی‌شود. اتصال و سرعت بسته به شبکه و پل متفاوت‌اند."
-             else "Aimobix itself bypasses the tunnel; Tor does not carry non-DNS UDP. Reachability and speed vary by bridge and network.", fontSize = 11.sp)
+        Text(if (fa) "Tor آزمایشی است و هنوز روی دستگاه تأیید نشده است. ترافیک خود Aimobix خارج از تونل است؛ UDP غیر DNS پشتیبانی نمی‌شود. فیلتر تبلیغات و DNS سفارشی در Tor اعمال نمی‌شوند. اتصال و سرعت به شبکه و پل بستگی دارند."
+             else "Tor is experimental and has not yet been verified on a device. Aimobix itself bypasses the tunnel; non-DNS UDP is unsupported. Ad blocking and custom DNS are not applied to Tor. Reachability and speed vary by bridge and network.", fontSize = 11.sp)
         if (message.isNotBlank()) Text(message, fontSize = 11.sp)
     }
 }

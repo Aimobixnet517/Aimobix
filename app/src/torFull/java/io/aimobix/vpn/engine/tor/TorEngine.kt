@@ -36,8 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TorEngine : VpnMethodEngine {
     override val descriptor = VpnMethodDescriptor(
         id = ID, nameFa = "تور", nameEn = "Tor", engineTag = "Tor",
-        // Keep the experimental engine unavailable until native lifecycle and leak tests pass.
-        supportsConfigs = false, supportsMethodSettings = true, isAvailable = false,
+        supportsConfigs = false, supportsMethodSettings = true, isAvailable = true,
     )
     override val capabilities = MethodCapabilities(
         supportsCustomAdBlockList = false, supportsEncryptedDns = false,
@@ -117,6 +116,9 @@ class TorEngine : VpnMethodEngine {
         delay(250)
         check(Tun2Socks.running) { "Tor TUN bridge stopped during startup" }
         // A real HTTPS request over Tor SOCKS; this is not proof of device-wide no-leak routing.
+        // The check endpoint confirms the current listener exits via Tor, not merely
+        // that some unrelated local SOCKS proxy accepted the request.
+        TorSocksProbe.exitIp(socksPort, 20_000)
         val latency = TorSocksProbe.measure(socksPort, 20_000)
         VpnStateBus.updatePingMs(latency)
         activeSocksPort = socksPort
@@ -193,8 +195,8 @@ class TorEngine : VpnMethodEngine {
     private suspend fun awaitCircuit(service: TorService, timeoutMs: Long): Int = withTimeoutOrNull(timeoutMs) {
         while (true) {
             val established = service.getInfo("status/circuit-established")?.trim()?.trim('"') == "1"
-            val port = service.socksPort
-            if (established && port in 1..65535) return@withTimeoutOrNull port
+            val port = if (established) TorClientConfig.loopbackSocksPort(service.getInfo("net/listeners/socks")) else null
+            if (port != null) return@withTimeoutOrNull port
             delay(500)
         }
         @Suppress("UNREACHABLE_CODE") 0

@@ -21,6 +21,15 @@ internal object TorClientConfig {
         return listOf("UseBridges 1") + plugins + bridges.map { it.torrc }
     }
 
+    /** Only use a listener reported by this Tor control connection, never a cached port. */
+    fun loopbackSocksPort(info: String?): Int? = info.orEmpty().split(Regex("\\s+"))
+        .asSequence()
+        .map { it.trim('"') }
+        .mapNotNull { endpoint ->
+            if (!endpoint.startsWith("127.0.0.1:")) null
+            else endpoint.removePrefix("127.0.0.1:").toIntOrNull()?.takeIf { it in 1..65535 }
+        }.firstOrNull()
+
     /** A complete replacement section, not an incremental Tor control-port update. */
     fun directConfig(): List<String> = listOf("UseBridges 0")
 }

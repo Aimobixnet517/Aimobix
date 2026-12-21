@@ -332,7 +332,7 @@ class AimobixVpnService : VpnService() {
             session.publishIfCurrent { VpnStateBus.setConnecting(methodId, "Starting engine…") }
             try {
                 session.executeWithDeadline(
-                    timeoutMs = if (methodId == "tor") 240_000L else SpeedConfigProfile.CONNECT_TIMEOUT_MS,
+                    timeoutMs = if (methodId == "tor") 300_000L else SpeedConfigProfile.CONNECT_TIMEOUT_MS,
                     onDeadline = {
                         val last = ConnectTrace.lastStep.value.ifBlank { "startup" }
                         val msg = "Connection timed out at: $last"

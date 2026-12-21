@@ -22,6 +22,13 @@ class TorClientConfigTest {
         assertEquals(listOf("UseBridges 1", "ClientTransportPlugin meek_lite socks5 127.0.0.1:4001", "ClientTransportPlugin snowflake socks5 127.0.0.1:4000", "Bridge $snowflake", "Bridge $meek"), config)
     }
 
+    @Test fun acceptsOnlyCurrentLoopbackSocksListener() {
+        assertEquals(9050, TorClientConfig.loopbackSocksPort("\"127.0.0.1:9050\""))
+        assertEquals(null, TorClientConfig.loopbackSocksPort("\"192.0.2.1:9050\""))
+        assertEquals(null, TorClientConfig.loopbackSocksPort("\"127.0.0.1:65536\""))
+        assertEquals(null, TorClientConfig.loopbackSocksPort(null))
+    }
+
     @Test fun directModeIsExplicit() {
         assertEquals(listOf("UseBridges 0"), TorClientConfig.directConfig())
         assertThrows(IllegalArgumentException::class.java) { TorClientConfig.bridgeConfig("", emptyMap()) }
