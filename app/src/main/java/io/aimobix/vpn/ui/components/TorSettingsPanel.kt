@@ -1,5 +1,6 @@
 package io.aimobix.vpn.ui.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,7 +15,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,7 +28,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.engine.tor.TorBridgeCatalog
 import io.aimobix.vpn.engine.tor.TorSettingsStore
-import io.aimobix.vpn.engine.tor.TorProgress
 import io.aimobix.vpn.engine.tor.TorBridgeReachability
 import io.aimobix.vpn.ui.theme.AimobixColors
 import io.aimobix.vpn.model.AppLanguage
@@ -46,11 +45,14 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
     var message by remember { mutableStateOf("") }
     var sources by remember { mutableStateOf("") }
     val fa = language == AppLanguage.FA
-    val progress by TorProgress.entries.collectAsState()
     var counts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var tests by remember { mutableStateOf<Map<String, TorBridgeReachability.Counts>>(emptyMap()) }
+    var tests by remember { mutableStateOf<Map<String, TorBridgeReachability.Measurement>>(emptyMap()) }
+    var catalog by remember { mutableStateOf<TorBridgeCatalog.Catalog?>(null) }
+    var chosen by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
-        runCatching { TorBridgeCatalog.load(context) }.onSuccess { sources = it.source; counts = it.byTransport.mapValues { entry -> entry.value.size } }
+        runCatching { TorBridgeCatalog.load(context) }.onSuccess {
+            catalog = it; sources = it.source; counts = it.byTransport.mapValues { entry -> entry.value.size }
+        }
     }
     CompositionLocalProvider(LocalContentColor provides AimobixColors.TextPrimary) {
     Column(Modifier.fillMaxWidth()) {
@@ -58,13 +60,7 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             TorSettingsStore.modes.forEach { item ->
                 FilterChip(selected = mode == item, onClick = { mode = item },
-                    label = { Text(item + (progress[item]?.let { " ${it.percent}%" } ?: " —"), fontSize = 11.sp) }, modifier = Modifier.padding(end = 5.dp))
-            }
-        }
-        if (progress.isNotEmpty()) {
-            Text(if (fa) "درصد، پیشرفت اتصال Tor است؛ احتمال موفقیت نیست." else "Percent is Tor bootstrap progress, not a success probability.", fontSize = 12.sp)
-            progress.forEach { (protocol, entry) ->
-                Text("$protocol: ${entry.percent}% · ${entry.status}", fontSize = 12.sp)
+                    label = { Text(item, fontSize = 11.sp) }, modifier = Modifier.padding(end = 5.dp))
             }
         }
         if (mode == TorSettingsStore.CUSTOM) {
@@ -86,12 +82,15 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
              else "Bridge refresh uses the app's current network route and may contact sources directly.", fontSize = 11.sp)
         Button(enabled = !busy, onClick = {
             busy = true
+            message = if (fa) "در حال دریافت پل‌ها از منابع…" else "Fetching bridge sources…"
             scope.launch {
                 try {
                     val result = TorBridgeCatalog.refresh(context)
+                    catalog = result.catalog
                     sources = result.catalog.source
                     counts = result.catalog.byTransport.mapValues { it.value.size }
-                    if (result.updatedSources > 0) tests = TorBridgeReachability.check(result.catalog)
+                    message = if (fa) "در حال تست دسترسی پل‌ها…" else "Testing bridge reachability…"
+                    if (result.updatedSources > 0) tests = TorBridgeReachability.checkDetailed(result.catalog)
                     message = when {
                         result.updatedSources == 0 -> if (fa) "به‌روزرسانی ناموفق بود؛ پل‌های قبلی حفظ شدند." else "Refresh failed; previous bridges kept."
                         !result.changed -> if (fa) "${result.updatedSources} منبع بررسی شد؛ پل جدیدی وجود نداشت." else "${result.updatedSources} sources checked; no bridge changes."
@@ -105,7 +104,13 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
         Button(enabled = !busy, onClick = {
             busy = true
             scope.launch {
-                try { tests = TorBridgeReachability.check(TorBridgeCatalog.load(context)) }
+                try {
+                    val current = TorBridgeCatalog.load(context)
+                    catalog = current
+                    message = if (fa) "در حال تست دسترسی پل‌ها…" else "Testing bridge reachability…"
+                    tests = TorBridgeReachability.checkDetailed(current)
+                    message = if (fa) "تست دسترسی TCP پایان یافت." else "TCP reachability test finished."
+                }
                 catch (e: CancellationException) { throw e }
                 catch (e: Exception) { message = e.message ?: "Bridge test failed" }
                 finally { busy = false }
@@ -113,9 +118,37 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
         }) { Text(if (fa) "تست دسترسی پل‌ها" else "Test bridge reachability") }
         Text(if (fa) "تست فقط دسترسی TCP به پل‌های دارای IP واقعی را می‌سنجد، نه اتصال کامل Tor؛ سایر پل‌ها تست نشده‌اند. آزمون از مسیر فعلی شبکه انجام می‌شود."
              else "This checks TCP reachability only, not a complete Tor connection; other bridges are untested. Probes use the current network route.", fontSize = 12.sp)
-        tests.forEach { (protocol, result) ->
-            Text("$protocol: ${result.reachable}/${result.tested} TCP · ${result.skipped} " + if (fa) "تست‌نشده" else "untested", fontSize = 12.sp)
+        Button(enabled = !busy, onClick = {
+            TorSettingsStore.save(context, TorSettingsStore.Settings(TorSettingsStore.AUTO, lines))
+            mode = TorSettingsStore.AUTO
+            chosen = null
+            onChanged()
+            message = if (fa) "انتخاب خودکار ذخیره شد." else "Automatic selection saved."
+        }) { Text(if (fa) "انتخاب خودکار" else "Automatic selection") }
+        Text(if (fa) "پل‌ها — برای انتخاب، یک ردیف را بزنید و تأیید کنید" else "Bridges — select a row and confirm", fontSize = 13.sp)
+        catalog?.byTransport?.forEach { (protocol, bridges) ->
+            bridges.forEachIndexed { index, bridge ->
+                val result = tests[bridge.torrc]
+                val measured = when {
+                    result == null || !result.tested -> if (fa) "تست نشده" else "untested"
+                    result.latencyMs == null -> if (fa) "در دسترس نیست" else "unreachable"
+                    else -> "TCP ${result.latencyMs} ms"
+                }
+                val endpoint = bridge.torrc.split(' ').getOrNull(2).orEmpty()
+                val marker = if (chosen == bridge.torrc) "●" else "○"
+                Text("$marker ${index + 1} · $protocol · $endpoint · $measured",
+                    modifier = Modifier.fillMaxWidth().clickable { chosen = bridge.torrc }.padding(vertical = 6.dp),
+                    color = AimobixColors.TextPrimary, fontSize = 12.sp)
+            }
         }
+        Button(enabled = !busy && chosen != null, onClick = {
+            val selection = chosen ?: return@Button
+            TorSettingsStore.save(context, TorSettingsStore.Settings(TorSettingsStore.CUSTOM, selection))
+            lines = selection
+            mode = TorSettingsStore.CUSTOM
+            onChanged()
+            message = if (fa) "پل انتخاب شد؛ در اتصال بعدی اعمال می‌شود." else "Bridge selected for the next connection."
+        }) { Text(if (fa) "تأیید پل" else "Confirm bridge") }
         Text(if (fa) "منبع: $sources" else "Source: $sources", fontSize = 12.sp)
         Text(counts.entries.joinToString(" · ") { "${it.key}: ${it.value}" }, fontSize = 12.sp)
         Text(if (fa) "Tor آزمایشی است و هنوز روی دستگاه تأیید نشده است. ترافیک خود Aimobix خارج از تونل است؛ UDP غیر DNS پشتیبانی نمی‌شود. فیلتر تبلیغات و DNS سفارشی در Tor اعمال نمی‌شوند. اتصال و سرعت به شبکه و پل بستگی دارند."

@@ -65,7 +65,9 @@ class AimobixApp : Application() {
                 if (previous != null) {
                     AppLog.warn(LogCategory.APP,
                         "Previous process exit: reason=${previous.reason}, status=${previous.status}, " +
-                            "time=${previous.timestamp}, importance=${previous.importance}")
+                            "time=${previous.timestamp}, importance=${previous.importance}, " +
+                            "description=${SecureVault.redactSensitive(previous.description.orEmpty()).take(200)}, " +
+                            "pssKb=${previous.pss}, rssKb=${previous.rss}")
                 }
             }
         }

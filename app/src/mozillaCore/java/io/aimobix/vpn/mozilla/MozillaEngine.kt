@@ -28,6 +28,11 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -74,6 +79,8 @@ class MozillaEngine : VpnMethodEngine {
 
     private val testPool = Executors.newFixedThreadPool(6)!!
     private val started = AtomicBoolean(false)
+    private val pingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pingJob: Job? = null
 
     @Volatile private var lastExit: String = ""
     @Volatile private var tunUp: Boolean = false
@@ -599,6 +606,7 @@ class MozillaEngine : VpnMethodEngine {
             if (exit.length == 2) {
                 lastExit = exit
                 ConnectTrace.record("Mozilla connected (exit=$exit)")
+                startTunnelPing(configPath)
                 return@withContext
             }
             if (!mobile.Mobile.isOn() && !mobile.Mobile.connectPending()) {
@@ -628,7 +636,31 @@ class MozillaEngine : VpnMethodEngine {
         }
     }
 
+    /** Probe the core's authenticated loopback TUN listener, not the excluded app route. */
+    private fun startTunnelPing(configPath: String) {
+        pingJob?.cancel()
+        val config = runCatching { File(configPath).readText(Charsets.UTF_8) }.getOrNull() ?: return
+        val section = config.substringAfter("socks5:\n", "").substringBefore("\nmapdns:")
+        fun value(key: String): String? = section.lineSequence().map { it.trim() }
+            .firstOrNull { it.startsWith("$key:") }?.substringAfter(':')?.trim()?.removeSurrounding("'")
+        if (value("address") != "127.0.0.1") return
+        val port = value("port")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: return
+        val username = value("username")?.takeIf { it.isNotEmpty() } ?: return
+        val password = value("password")?.takeIf { it.isNotEmpty() } ?: return
+        pingJob = pingScope.launch {
+            while (isActive && started.get()) {
+                val ping = runCatching {
+                    io.aimobix.vpn.engine.tor.TorSocksProbe.measure(port, 12_000, username, password)
+                }.getOrDefault(-1L)
+                if (isActive && started.get()) VpnStateBus.updatePingMs(ping)
+                delay(30_000)
+            }
+        }
+    }
+
     override suspend fun stop() = withContext(Dispatchers.IO) {
+        pingJob?.cancel()
+        pingJob = null
         runCatching { Tun2Socks.stop() }
             .onSuccess { ConnectTrace.record("Mozilla TUN bridge stopped") }
             .onFailure { AppLog.warn(LogCategory.MOZILLA, "tun bridge stop: ${it.message}") }

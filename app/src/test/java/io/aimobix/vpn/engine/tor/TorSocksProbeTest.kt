@@ -54,4 +54,33 @@ class TorSocksProbeTest {
             server.join(3000)
         }
     }
+    @Test fun authenticatesToLoopbackListenerWithoutLocalDns() {
+        ServerSocket(0, 1, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))).use { listener ->
+            var gotUser = ""
+            var gotPass = ""
+            var gotHost = ""
+            val server = thread {
+                listener.accept().use { socket ->
+                    val input = DataInputStream(socket.getInputStream())
+                    val out = socket.getOutputStream()
+                    val greeting = ByteArray(3); input.readFully(greeting)
+                    out.write(byteArrayOf(5, 2)); out.flush()
+                    input.readUnsignedByte()
+                    gotUser = ByteArray(input.readUnsignedByte()).also { input.readFully(it) }.toString(Charsets.UTF_8)
+                    gotPass = ByteArray(input.readUnsignedByte()).also { input.readFully(it) }.toString(Charsets.UTF_8)
+                    out.write(byteArrayOf(1, 0)); out.flush()
+                    val header = ByteArray(5); input.readFully(header)
+                    gotHost = ByteArray(header[4].toInt() and 255).also { input.readFully(it) }.toString(Charsets.US_ASCII)
+                    input.readUnsignedShort()
+                    out.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 1)); out.flush()
+                }
+            }
+            TorSocksProbe.connect(listener.localPort, "example.invalid", 443, 2000, "user", "pass").close()
+            server.join(3000)
+            assertEquals("user", gotUser)
+            assertEquals("pass", gotPass)
+            assertEquals("example.invalid", gotHost)
+        }
+    }
+
 }

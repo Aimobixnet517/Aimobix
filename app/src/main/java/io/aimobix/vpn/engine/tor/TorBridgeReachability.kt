@@ -17,26 +17,34 @@ import kotlin.coroutines.coroutineContext
 internal object TorBridgeReachability {
     data class Counts(val reachable: Int, val tested: Int, val skipped: Int)
 
-    suspend fun check(catalog: TorBridgeCatalog.Catalog): Map<String, Counts> = withContext(Dispatchers.IO) {
+    data class Measurement(val tested: Boolean, val latencyMs: Long? = null)
+
+    suspend fun checkDetailed(catalog: TorBridgeCatalog.Catalog): Map<String, Measurement> = withContext(Dispatchers.IO) {
         val limit = Semaphore(12)
         coroutineScope {
-            catalog.byTransport.map { (type, bridges) ->
-                type to bridges.map { bridge ->
-                    async {
-                        limit.withPermit {
-                            coroutineContext.ensureActive()
-                            val endpoint = publicEndpoint(bridge) ?: return@withPermit null
-                            try {
-                                Socket().use { it.connect(endpoint, 2500) }
-                                true
-                            } catch (_: java.io.IOException) { false }
-                        }
+            catalog.byTransport.values.flatten().distinctBy { it.torrc }.map { bridge ->
+                async {
+                    limit.withPermit {
+                        coroutineContext.ensureActive()
+                        val endpoint = publicEndpoint(bridge)
+                            ?: return@withPermit bridge.torrc to Measurement(false)
+                        val started = System.nanoTime()
+                        val elapsed = try {
+                            Socket().use { it.connect(endpoint, 2500) }
+                            ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+                        } catch (_: java.io.IOException) { null }
+                        bridge.torrc to Measurement(true, elapsed)
                     }
                 }
-            }.associate { (type, tests) ->
-                val results = tests.awaitAll()
-                type to Counts(results.count { it == true }, results.count { it != null }, results.count { it == null })
-            }
+            }.awaitAll().toMap()
+        }
+    }
+
+    suspend fun check(catalog: TorBridgeCatalog.Catalog): Map<String, Counts> {
+        val results = checkDetailed(catalog)
+        return catalog.byTransport.mapValues { (_, bridges) ->
+            val measured = bridges.mapNotNull { results[it.torrc] }
+            Counts(measured.count { it.latencyMs != null }, measured.count { it.tested }, measured.count { !it.tested })
         }
     }
 

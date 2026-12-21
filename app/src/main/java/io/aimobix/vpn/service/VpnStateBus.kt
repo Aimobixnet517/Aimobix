@@ -66,6 +66,7 @@ object VpnStateBus {
                 phase = ConnectionPhase.CONNECTING,
                 activeMethodId = methodId,
                 activeConfigTag = "",
+                lastPingMs = if (wasConnecting) it.lastPingMs else 0L,
                 statusDetail = detail.ifBlank { it.statusDetail },
                 errorMessage = null,
             )

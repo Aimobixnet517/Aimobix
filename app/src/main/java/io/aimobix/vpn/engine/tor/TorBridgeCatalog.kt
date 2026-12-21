@@ -3,6 +3,9 @@ package io.aimobix.vpn.engine.tor
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -67,30 +70,22 @@ internal object TorBridgeCatalog {
             val current = loadLocal(app)
             val fresh = linkedMapOf<String, MutableList<TorBridgeLines.Bridge>>()
             var success = 0
-            for (source in sources) {
-                coroutineContext.ensureActive()
-                val parsed = try {
-                    parse(download(source))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    emptyMap()
-                }
-                coroutineContext.ensureActive()
-                if (parsed.isNotEmpty()) {
-                    success++
-                    for ((key, bridges) in parsed) fresh.getOrPut(key) { mutableListOf() }.addAll(bridges)
-                }
+            // A blocked source must not delay every other source by its full timeout.
+            val requests = sources.map { it to false } + settingsSources.map { it to true }
+            val responses = coroutineScope {
+                requests.map { (source, settings) ->
+                    async {
+                        try {
+                            val body = download(source, settingsRequest = settings)
+                            if (settings) parseSettings(body) else parse(body)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) { emptyMap() }
+                    }
+                }.awaitAll()
             }
-            for (source in settingsSources) {
+            for (parsed in responses) {
                 coroutineContext.ensureActive()
-                val parsed = try {
-                    parseSettings(download(source, settingsRequest = true))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    emptyMap()
-                }
                 if (parsed.isNotEmpty()) {
                     success++
                     for ((key, bridges) in parsed) fresh.getOrPut(key) { mutableListOf() }.addAll(bridges)

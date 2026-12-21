@@ -82,7 +82,7 @@ class TorEngine : VpnMethodEngine {
                 val section = if (mode == TorSettingsStore.DIRECT) TorClientConfig.directConfig()
                     else TorClientConfig.bridgeConfig(bridges.joinToString("\n") { it.torrc }, ports)
                 writeTorConfig(context, section)
-                VpnStateBus.updateDetail("Tor: $mode")
+                VpnStateBus.updateDetail("Tor · $mode · 0%")
                 val service = bindTor(context)
                 tor = service
                 socksPort = awaitCircuit(service, mode, if (settings.mode == TorSettingsStore.AUTO) 48_000L else 160_000L)
@@ -137,7 +137,7 @@ class TorEngine : VpnMethodEngine {
             while (isActive && running.get()) {
                 delay(30_000)
                 val measured = runCatching { TorSocksProbe.measure(socksPort, 20_000) }.getOrNull()
-                if (measured != null) VpnStateBus.updatePingMs(measured)
+                VpnStateBus.updatePingMs(measured ?: -1L)
             }
         }
     }
@@ -213,7 +213,11 @@ class TorEngine : VpnMethodEngine {
         while (true) {
             val phase = service.getInfo("status/bootstrap-phase").orEmpty()
             val percent = Regex("(?:^|\\s)PROGRESS=(\\d{1,3})(?:\\s|$)").find(phase)?.groupValues?.get(1)?.toIntOrNull()
-            if (percent != null) TorProgress.update(mode, percent.coerceIn(0, 100), "bootstrapping")
+            if (percent != null) {
+                val actual = percent.coerceIn(0, 100)
+                TorProgress.update(mode, actual, "bootstrapping")
+                VpnStateBus.updateDetail("Tor · $mode · $actual%")
+            }
             val established = service.getInfo("status/circuit-established")?.trim()?.trim('"') == "1"
             val port = if (established) TorClientConfig.loopbackSocksPort(service.getInfo("net/listeners/socks")) else null
             if (port != null) return@withTimeoutOrNull port

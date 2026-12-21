@@ -537,7 +537,9 @@ fun HomeScreen(
             // Real-time traffic & ping chart (live TrafficStats + real RTT — zero fake values!)
             Spacer(modifier = Modifier.height(14.dp))
             LiveTelemetryChart(
-                snapshot = telemetry,
+                // Tor's own SOCKS probe measures the VPN; the telemetry sampler
+                // must not substitute the app's excluded direct network route.
+                snapshot = if (vpnState.activeMethodId == "tor" || vpnState.activeMethodId == "mozilla") telemetry.copy(currentPingMs = vpnState.lastPingMs) else telemetry,
                 isConnected = isConnected,
                 copy = copy,
             )

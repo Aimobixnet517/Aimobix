@@ -20,9 +20,9 @@ internal object TorSocksProbe {
     private const val MAX_STATUS_BYTES = 1024
 
     /** HTTPS response latency in ms; never falls back to a direct socket or local DNS. */
-    fun measure(socksPort: Int, timeoutMs: Int = 15_000): Long {
+    fun measure(socksPort: Int, timeoutMs: Int = 15_000, username: String? = null, password: String? = null): Long {
         val started = System.nanoTime()
-        val plain = connect(socksPort, HOST, 443, timeoutMs)
+        val plain = connect(socksPort, HOST, 443, timeoutMs, username, password)
         try {
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
             val tls = factory.createSocket(plain, HOST, 443, true) as SSLSocket
@@ -93,7 +93,7 @@ internal object TorSocksProbe {
     }
 
     /** SOCKS5 domain-name request; destination DNS resolution happens at the proxy. */
-    internal fun connect(socksPort: Int, hostname: String, port: Int, timeoutMs: Int): Socket {
+    internal fun connect(socksPort: Int, hostname: String, port: Int, timeoutMs: Int, username: String? = null, password: String? = null): Socket {
         require(socksPort in 1..65535 && port in 1..65535 && timeoutMs in 1..120_000)
         require(hostname.none { it == '\r' || it == '\n' || it == '\u0000' })
         val name = IDN.toASCII(hostname, IDN.USE_STD3_ASCII_RULES).toByteArray(Charsets.US_ASCII)
@@ -105,9 +105,22 @@ internal object TorSocksProbe {
             socket.connect(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), socksPort), timeoutMs)
             val output = socket.getOutputStream()
             val input = DataInputStream(socket.getInputStream())
-            output.write(byteArrayOf(5, 1, 0))
+            require((username == null) == (password == null))
+            val method = if (username == null) 0 else 2
+            output.write(byteArrayOf(5, 1, method.toByte()))
             output.flush()
-            if (input.readUnsignedByte() != 5 || input.readUnsignedByte() != 0) throw IOException("SOCKS authentication rejected")
+            if (input.readUnsignedByte() != 5 || input.readUnsignedByte() != method) throw IOException("SOCKS authentication rejected")
+            if (username != null && password != null) {
+                val userBytes = username.toByteArray(Charsets.UTF_8)
+                val passBytes = password.toByteArray(Charsets.UTF_8)
+                require(userBytes.size in 1..255 && passBytes.size in 1..255)
+                output.write(byteArrayOf(1, userBytes.size.toByte()))
+                output.write(userBytes)
+                output.write(passBytes.size)
+                output.write(passBytes)
+                output.flush()
+                if (input.readUnsignedByte() != 1 || input.readUnsignedByte() != 0) throw IOException("SOCKS credentials rejected")
+            }
             output.write(byteArrayOf(5, 1, 0, 3, name.size.toByte()))
             output.write(name)
             output.write((port ushr 8) and 255)
