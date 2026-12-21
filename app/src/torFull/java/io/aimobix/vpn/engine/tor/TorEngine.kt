@@ -64,7 +64,7 @@ class TorEngine : VpnMethodEngine {
         check(!running.get() && vpn == null && !bound) { "Tor is already running or stopping" }
         val context = vpnService.applicationContext
         val settings = TorSettingsStore.load(context)
-        val modes = if (settings.mode == TorSettingsStore.AUTO) listOf("obfs4", "snowflake", "meek", "dnstt") else listOf(settings.mode)
+        val modes = if (settings.mode == TorSettingsStore.AUTO) listOf("obfs4", "snowflake", "webtunnel", "meek", "dnstt") else listOf(settings.mode)
         val catalog = TorBridgeCatalog.load(context)
         var lastError: Throwable? = null
         var socksPort = 0

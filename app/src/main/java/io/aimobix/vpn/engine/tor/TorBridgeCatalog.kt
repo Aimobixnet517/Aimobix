@@ -13,6 +13,8 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.Request
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -33,6 +35,12 @@ internal object TorBridgeCatalog {
         "https://bridges.torproject.org/moat/circumvention/builtin",
         "https://tns1.bypasscensorship.org/moat/circumvention/builtin",
         "https://raw.githubusercontent.com/guardianproject/orbot/master/app/src/main/assets/builtin-bridges.json",
+    )
+    // Moat settings can include individually distributed WebTunnel bridges.
+    // These are explicit user-triggered direct requests, not an anonymous Moat tunnel.
+    private val settingsSources = listOf(
+        "https://bridges.torproject.org/moat/circumvention/settings",
+        "https://tns1.bypasscensorship.org/moat/circumvention/settings",
     )
     private val client = OkHttpClient.Builder()
         .followRedirects(false)
@@ -74,6 +82,20 @@ internal object TorBridgeCatalog {
                     for ((key, bridges) in parsed) fresh.getOrPut(key) { mutableListOf() }.addAll(bridges)
                 }
             }
+            for (source in settingsSources) {
+                coroutineContext.ensureActive()
+                val parsed = try {
+                    parseSettings(download(source, settingsRequest = true))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyMap()
+                }
+                if (parsed.isNotEmpty()) {
+                    success++
+                    for ((key, bridges) in parsed) fresh.getOrPut(key) { mutableListOf() }.addAll(bridges)
+                }
+            }
             if (success == 0) return@withLock RefreshResult(current, 0)
             val merged = current.byTransport.toMutableMap()
             for ((key, bridges) in fresh) merged[key] = bridges.distinctBy { it.torrc }.take(100)
@@ -105,8 +127,13 @@ internal object TorBridgeCatalog {
         return Catalog(base + update, if (update.isEmpty()) "bundled" else "updated")
     }
 
-    private suspend fun download(url: String): String = suspendCancellableCoroutine { continuation ->
-        val request = Request.Builder().url(url).header("Accept", "application/json").build()
+    private suspend fun download(url: String, settingsRequest: Boolean = false): String = suspendCancellableCoroutine { continuation ->
+        val builder = Request.Builder().url(url).header("Accept", "application/json")
+        if (settingsRequest) {
+            val json = """{"transports":["obfs4","snowflake","webtunnel","dnstt"]}"""
+            builder.post(json.toRequestBody("application/vnd.api+json".toMediaType()))
+        }
+        val request = builder.build()
         val call = client.newCall(request)
         // Cancellation must abort the socket rather than waiting for all source timeouts.
         continuation.invokeOnCancellation { call.cancel() }
@@ -139,6 +166,26 @@ internal object TorBridgeCatalog {
                 }
             }
         })
+    }
+
+    private fun parseSettings(data: String): Map<String, List<TorBridgeLines.Bridge>> {
+        require(data.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
+        val settings = JSONObject(data).optJSONArray("settings") ?: return emptyMap()
+        val output = linkedMapOf<String, MutableList<TorBridgeLines.Bridge>>()
+        val types = mapOf("obfs4" to "obfs4", "snowflake" to "snowflake", "meek_lite" to "meek", "webtunnel" to "webtunnel", "dnstt" to "dnstt")
+        for (i in 0 until minOf(settings.length(), 100)) {
+            val item = settings.optJSONObject(i)?.optJSONObject("bridges") ?: continue
+            val transport = item.optString("type")
+            val key = types[transport] ?: continue
+            val lines = item.optJSONArray("bridge_strings") ?: continue
+            for (j in 0 until minOf(lines.length(), 100)) {
+                val parsed = runCatching { TorBridgeLines.parse(lines.optString(j).orEmpty()) }.getOrDefault(emptyList())
+                if (parsed.size == 1 && parsed[0].transport == transport) {
+                    output.getOrPut(key) { mutableListOf() }.add(parsed[0])
+                }
+            }
+        }
+        return output.mapValues { (_, lines) -> lines.distinctBy { it.torrc }.take(100) }
     }
 
     private fun parse(data: String): Map<String, List<TorBridgeLines.Bridge>> {

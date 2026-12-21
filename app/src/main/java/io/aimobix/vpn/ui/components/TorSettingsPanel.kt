@@ -58,7 +58,7 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             TorSettingsStore.modes.forEach { item ->
                 FilterChip(selected = mode == item, onClick = { mode = item },
-                    label = { Text(item + (progress[item]?.let { " ${it.percent}%" } ?: ""), fontSize = 11.sp) }, modifier = Modifier.padding(end = 5.dp))
+                    label = { Text(item + (progress[item]?.let { " ${it.percent}%" } ?: " —"), fontSize = 11.sp) }, modifier = Modifier.padding(end = 5.dp))
             }
         }
         if (progress.isNotEmpty()) {
@@ -80,8 +80,8 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
                 onChanged()
             } catch (e: Exception) { message = e.message ?: "Invalid bridges" }
         }) { Text(if (fa) "ذخیره" else "Save") }
-        Text(if (fa) "حالت خودکار به‌ترتیب پل‌های obfs4، Snowflake، meek و dnstt را امتحان می‌کند؛ اتصال مستقیم فقط با انتخاب شماست."
-             else "Auto tries obfs4, Snowflake, meek and dnstt; direct Tor is used only when selected.", fontSize = 11.sp)
+        Text(if (fa) "حالت خودکار به‌ترتیب پل‌های obfs4، Snowflake، WebTunnel، meek و dnstt را امتحان می‌کند؛ اتصال مستقیم فقط با انتخاب شماست."
+             else "Auto tries obfs4, Snowflake, WebTunnel, meek and dnstt; direct Tor is used only when selected.", fontSize = 11.sp)
         Text(if (fa) "به‌روزرسانی زیر از مسیر فعلی برنامه استفاده می‌کند و ممکن است مستقیماً به منابع وصل شود."
              else "Bridge refresh uses the app's current network route and may contact sources directly.", fontSize = 11.sp)
         Button(enabled = !busy, onClick = {
