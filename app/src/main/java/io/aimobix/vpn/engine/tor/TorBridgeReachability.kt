@@ -1,0 +1,61 @@
+package io.aimobix.vpn.engine.tor
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import kotlin.coroutines.coroutineContext
+
+/** A TCP reachability check only. It is NOT a Tor bootstrap or a transport test. */
+internal object TorBridgeReachability {
+    data class Counts(val reachable: Int, val tested: Int, val skipped: Int)
+
+    suspend fun check(catalog: TorBridgeCatalog.Catalog): Map<String, Counts> = withContext(Dispatchers.IO) {
+        val limit = Semaphore(12)
+        coroutineScope {
+            catalog.byTransport.map { (type, bridges) ->
+                type to bridges.map { bridge ->
+                    async {
+                        limit.withPermit {
+                            coroutineContext.ensureActive()
+                            val endpoint = publicEndpoint(bridge) ?: return@withPermit null
+                            try {
+                                Socket().use { it.connect(endpoint, 2500) }
+                                true
+                            } catch (_: java.io.IOException) { false }
+                        }
+                    }
+                }
+            }.associate { (type, tests) ->
+                val results = tests.awaitAll()
+                type to Counts(results.count { it == true }, results.count { it != null }, results.count { it == null })
+            }
+        }
+    }
+
+    internal fun publicEndpoint(bridge: TorBridgeLines.Bridge): InetSocketAddress? {
+        // These transports use protocol-specific rendezvous and their bridge IPs
+        // are deliberately documentation-range placeholders, not TCP servers.
+        if (bridge.transport !in setOf("obfs4", "webtunnel")) return null
+        val tokens = bridge.torrc.split(' ')
+        val endpoint = tokens.getOrNull(2) ?: return null
+        val host = if (endpoint.startsWith('[')) endpoint.substringAfter('[').substringBefore(']') else endpoint.substringBeforeLast(':')
+        val port = endpoint.substringAfterLast(':').toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        // BridgeLines already accepts only numeric IPs, so this does not resolve DNS.
+        val ip = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return null
+        if (ip.isAnyLocalAddress || ip.isLoopbackAddress || ip.isLinkLocalAddress || ip.isSiteLocalAddress || ip.isMulticastAddress) return null
+        val b = ip.address.map { it.toInt() and 255 }
+        if (b.size == 4 && (b[0] == 0 || b[0] >= 224 || b[0] == 100 && b[1] in 64..127 ||
+                    b[0] == 192 && b[1] == 0 && b[2] == 2 || b[0] == 198 && b[1] == 51 && b[2] == 100 ||
+                    b[0] == 203 && b[1] == 0 && b[2] == 113 || b[0] == 198 && b[1] in 18..19)) return null
+        if (b.size == 16 && (b[0] and 0xfe) == 0xfc) return null
+        return InetSocketAddress(ip, port)
+    }
+}

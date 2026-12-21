@@ -43,7 +43,7 @@ internal object TorBridgeCatalog {
         .build()
 
     data class Catalog(val byTransport: Map<String, List<TorBridgeLines.Bridge>>, val source: String)
-    data class RefreshResult(val catalog: Catalog, val updatedSources: Int)
+    data class RefreshResult(val catalog: Catalog, val updatedSources: Int, val changed: Boolean = false)
 
     suspend fun load(context: Context): Catalog = withContext(Dispatchers.IO) {
         loadLocal(context.applicationContext)
@@ -77,6 +77,9 @@ internal object TorBridgeCatalog {
             if (success == 0) return@withLock RefreshResult(current, 0)
             val merged = current.byTransport.toMutableMap()
             for ((key, bridges) in fresh) merged[key] = bridges.distinctBy { it.torrc }.take(100)
+            val changed = merged.keys.any { key ->
+                merged[key].orEmpty().map { it.torrc }.toSet() != current.byTransport[key].orEmpty().map { it.torrc }.toSet()
+            }
             val json = JSONObject()
             for ((key, bridges) in merged) {
                 val list = org.json.JSONArray()
@@ -87,7 +90,7 @@ internal object TorBridgeCatalog {
             val tmp = File(app.filesDir, "$CACHE.tmp")
             tmp.writeText(json.toString(), Charsets.UTF_8)
             check(tmp.renameTo(target)) { "Could not save bridge catalog" }
-            RefreshResult(Catalog(merged, "updated"), success)
+            RefreshResult(Catalog(merged, "updated"), success, changed)
         }
     }
 

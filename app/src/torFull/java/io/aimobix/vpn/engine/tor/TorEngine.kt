@@ -68,8 +68,11 @@ class TorEngine : VpnMethodEngine {
         val catalog = TorBridgeCatalog.load(context)
         var lastError: Throwable? = null
         var socksPort = 0
+        TorProgress.reset()
         for (mode in modes) {
             try {
+                TorProgress.update(mode, 0, "starting")
+                io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET, "Tor trying transport: $mode")
                 val bridges = when (mode) {
                     TorSettingsStore.DIRECT -> emptyList()
                     TorSettingsStore.CUSTOM -> TorBridgeLines.parse(settings.bridgeLines)
@@ -82,13 +85,15 @@ class TorEngine : VpnMethodEngine {
                 VpnStateBus.updateDetail("Tor: $mode")
                 val service = bindTor(context)
                 tor = service
-                socksPort = awaitCircuit(service, if (settings.mode == TorSettingsStore.AUTO) 48_000L else 160_000L)
+                socksPort = awaitCircuit(service, mode, if (settings.mode == TorSettingsStore.AUTO) 48_000L else 160_000L)
                 selectedMode = mode
                 break
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 lastError = error
+                TorProgress.fail(mode, error.message.orEmpty())
+                io.aimobix.vpn.service.AppLog.warn(io.aimobix.vpn.model.LogCategory.NET, "Tor $mode failed: ${error.message}")
                 stopTorAndTransports(context)
                 check(!shutdownUnconfirmed) { "Tor native shutdown could not be confirmed; restart the app" }
             }
@@ -123,6 +128,7 @@ class TorEngine : VpnMethodEngine {
         VpnStateBus.updatePingMs(latency)
         activeSocksPort = socksPort
         running.set(true)
+        TorProgress.update(selectedMode, 100, "connected")
         pingJob = scope.launch {
             while (isActive && running.get()) {
                 delay(30_000)
@@ -141,8 +147,15 @@ class TorEngine : VpnMethodEngine {
             override fun stopped(name: String?, error: Exception?) = Unit
         }
         val state = File(context.noBackupFilesDir, "tor-pt").apply { mkdirs() }
-        val pt = Controller(state.absolutePath, false, false, "ERROR", events)
-        controller = pt
+        // IPtProxy initializes process-global transport registrations. Recreating the
+        // controller between auto attempts can return a nil Go pointer (refnum 41).
+        // Keep one controller for the lifetime of this process; stop its listeners
+        // between attempts, but do not re-run its process-global initialization.
+        val pt = controller ?: try {
+            Controller(state.absolutePath, false, false, "ERROR", events).also { controller = it }
+        } catch (error: RuntimeException) {
+            throw IllegalStateException("Could not initialize Tor transports; restart Aimobix", error)
+        }
         val snowflake = bridges.firstOrNull { it.transport == "snowflake" }
         if (snowflake != null) {
             val args = snowflake.torrc.split(' ').mapNotNull { token ->
@@ -192,8 +205,11 @@ class TorEngine : VpnMethodEngine {
         return withTimeoutOrNull(15_000) { pending.await() } ?: error("Tor service binding timed out")
     }
 
-    private suspend fun awaitCircuit(service: TorService, timeoutMs: Long): Int = withTimeoutOrNull(timeoutMs) {
+    private suspend fun awaitCircuit(service: TorService, mode: String, timeoutMs: Long): Int = withTimeoutOrNull(timeoutMs) {
         while (true) {
+            val phase = service.getInfo("status/bootstrap-phase").orEmpty()
+            val percent = Regex("(?:^|\\s)PROGRESS=(\\d{1,3})(?:\\s|$)").find(phase)?.groupValues?.get(1)?.toIntOrNull()
+            if (percent != null) TorProgress.update(mode, percent.coerceIn(0, 100), "bootstrapping")
             val established = service.getInfo("status/circuit-established")?.trim()?.trim('"') == "1"
             val port = if (established) TorClientConfig.loopbackSocksPort(service.getInfo("net/listeners/socks")) else null
             if (port != null) return@withTimeoutOrNull port
@@ -226,7 +242,7 @@ class TorEngine : VpnMethodEngine {
         if (service != null) service.awaitNativeExit() else if (wasBound) shutdownUnconfirmed = true
         tor = null
         for (name in activeTransports.asReversed()) runCatching { controller?.stop(name) }
-        activeTransports.clear(); controller = null
+        activeTransports.clear()
     }
 
     suspend fun readExitIp(): Result<io.aimobix.vpn.model.IpInfo> = withContext(Dispatchers.IO) {
