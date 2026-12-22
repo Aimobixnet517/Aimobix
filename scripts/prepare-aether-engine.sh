@@ -29,14 +29,37 @@ trap 'rm -rf "$WORK"' EXIT
 [[ ! -e "$OUT" ]] || { echo "Aether output already exists at $OUT" >&2; exit 1; }
 
 # --------------------------------------------------------------------------- NDK
-NDK="${ANDROID_NDK_HOME:-}"
-if [[ -z "${NDK}" || ! -d "${NDK}" ]]; then
-  NDK=""
-  for d in "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"/ndk/*; do
-    [[ -d "${d}" ]] && NDK="${d}"
+# boring-sys (BoringSSL's bindgen) CANNOT build against NDK r30: r30's clang
+# rejects the unversioned target triple bindgen passes
+# ("sys/cdefs.h: Unversioned target triples are not supported"). Build with an
+# older NDK instead — 28.2 first, the same one Gradle uses for the rest of the app.
+pick_ndk() {
+  local root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}" d
+  for d in "${root}/ndk/28.2.13676358"; do
+    [[ -d "${d}" ]] && { echo "${d}"; return 0; }
   done
+  for ver in 28 29 27; do
+    for d in "${root}/ndk/${ver}".*; do
+      [[ -d "${d}" ]] && { echo "${d}"; return 0; }
+    done
+  done
+  for d in "${root}/ndk/"*; do
+    [[ -d "${d}" && "${d}" != *"/30."* && "${d}" != *"/31."* ]] && { echo "${d}"; return 0; }
+  done
+  return 1
+}
+NDK="${AETHER_NDK_HOME:-}"
+if [[ -z "${NDK}" || ! -d "${NDK}" ]]; then
+  NDK="$(pick_ndk || true)"
 fi
-[[ -n "${NDK}" && -d "${NDK}" ]] || { echo "ERROR: Android NDK not found (set ANDROID_NDK_HOME)" >&2; exit 1; }
+if [[ -z "${NDK}" || ! -d "${NDK}" ]]; then
+  if command -v sdkmanager >/dev/null 2>&1; then
+    echo "==> no suitable NDK present; installing 28.2.13676358"
+    yes | sdkmanager "ndk;28.2.13676358" >/dev/null
+    NDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/ndk/28.2.13676358"
+  fi
+fi
+[[ -n "${NDK}" && -d "${NDK}" ]] || { echo "ERROR: no NDK suitable for boring-sys found (need < r30)" >&2; exit 1; }
 HOST_TAG="linux-x86_64"
 [[ -d "${NDK}/toolchains/llvm/prebuilt/${HOST_TAG}/bin" ]] || { echo "ERROR: NDK LLVM toolchain missing under ${NDK}" >&2; exit 1; }
 echo "==> NDK: ${NDK}"

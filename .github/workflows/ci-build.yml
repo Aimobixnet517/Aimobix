@@ -722,8 +722,6 @@ jobs:
 
       - name: Build Aether engine (Rust, cargo-ndk)
         if: steps.aether-cache.outputs.cache-hit != 'true'
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/30.0.16248370
         run: |
           set -o pipefail
           echo "rustc: $(rustc --version 2>/dev/null || echo none) | cargo: $(cargo --version 2>/dev/null || echo none)"
