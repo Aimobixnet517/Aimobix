@@ -10,8 +10,7 @@ on:
       - "settings.gradle.kts"
       - "engine/**"
       - "hev-socks5-tunnel/**"
-      - "scripts/build-lantern-aar.sh"
-      - "scripts/fetch-openvpn-deps.sh"
+      - "scripts/**"
       - ".github/workflows/ci-build.yml"
   pull_request:
     branches: [main]
