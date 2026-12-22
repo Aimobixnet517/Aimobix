@@ -52,8 +52,9 @@ object AetherArgs {
     fun build(settings: AetherSettings, protocol: List<String>, dns: List<String> = emptyList(), scanOverride: String? = null): List<String> {
         val args = mutableListOf("--bind", "$SOCKS_HOST:$SOCKS_PORT")
         args += protocol
-        args += when (scanOverride ?: settings.scanMode) {
-            "turbo", "thorough", "verified", "ironclad" -> "--${settings.scanMode}"
+        val scan = scanOverride ?: settings.scanMode
+        args += when (scan) {
+            "turbo", "thorough", "verified", "ironclad" -> "--$scan"
             else -> "--balanced"
         }
         args += when (settings.ipVersion) {
