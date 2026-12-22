@@ -135,8 +135,12 @@ for pair in "arm64-v8a:arm64:" "armeabi-v7a:arm:7"; do
     # PT_LOAD alignment, which 16 KB-page devices (every Android 16 phone) require
     # at INSTALL time — a linux-targeted Go binary ships 4 KB and gets rejected
     # with "App not installed as package appears to be invalid".
+    # -checklinkname=0: github.com/wlynxg/anet (the android network probe) pulls
+    # net.zoneCache via //go:linkname; Go >= 1.23 rejects such pulls at link time
+    # unless the check is off — the linux build never compiled that file, which is
+    # why only the android link trips it (CI: "invalid reference to net.zoneCache").
     (cd "${WORK}/psiphon" && env "${build_env[@]}" \
-        go build -trimpath -ldflags "-s -w" \
+        go build -trimpath -ldflags "-s -w -checklinkname=0" \
         -o "${OUT}/jni/${abi}/libpsiphon-tunnel-core.so" ./ConsoleClient)
 done
 
