@@ -908,6 +908,9 @@ jobs:
 
           (cd dist-apks && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
           cat dist-apks/SHA256SUMS.txt
+          while read -r SUM NAME; do
+            echo "::notice title=APK SHA256::${NAME} ${SUM}"
+          done < dist-apks/SHA256SUMS.txt
 
       - name: Publish arm64-v8a, armeabi-v7a & universal APKs on Draft Release v1.0.0-draft
         if: ${{ github.event_name == 'push' }}
@@ -920,13 +923,31 @@ jobs:
           ARM64="Aimobix-arm64-v8a.apk"
           V7A="Aimobix-armeabi-v7a.apk"
           UNIVERSAL="Aimobix-universal.apk"
-          NOTES="Aimobix 1.0.0 — Draft Vc${Vc} (arm64-v8a / armeabi-v7a / universal)"
+          # The checksums ride in the release body: a sideloader can verify the bytes
+          # before installing when a proxy or a flaky link mangles the download.
+          NOTES="Aimobix 1.0.0 — Draft Vc${Vc} (arm64-v8a / armeabi-v7a / universal)
+
+          SHA256 (verify before install):
+          $(cat dist-apks/SHA256SUMS.txt)"
           # Each build has its own draft; never remove an existing release.
           gh release create "${TAG}" \
             "dist-apks/${ARM64}" "dist-apks/${V7A}" "dist-apks/${UNIVERSAL}" \
             dist-apks/SHA256SUMS.txt \
             --draft --prerelease --target "${GITHUB_SHA}" \
             --title "Draft Vc${Vc}" --notes "${NOTES}"
+          # The bytes GitHub stores must be the bytes CI signed: compare its digest
+          # against the local checksum, so a bad upload can never ship silently.
+          for FILE in "${ARM64}" "${V7A}" "${UNIVERSAL}"; do
+            WANT="$(sha256sum "dist-apks/${FILE}" | awk '{print $1}')"
+            GOT="$(gh api "repos/${GITHUB_REPOSITORY}/releases" \
+              --jq ".[] | select(.tag_name==\"${TAG}\") | .assets[] | select(.name==\"${FILE}\") | (.digest // empty)" \
+              | sed 's/^sha256://')"
+            if [ -z "${GOT}" ] || [ "${WANT}" != "${GOT}" ]; then
+              echo "::error title=Upload integrity::${FILE} digest mismatch: local=${WANT} uploaded=${GOT:-none}"
+              exit 1
+            fi
+            echo "::notice title=Upload integrity::${FILE} sha256=${WANT} verified"
+          done
           echo "::notice title=Draft Release::Published ${ARM64}, ${V7A}, ${UNIVERSAL}"
 
       - name: Publish requested public release
