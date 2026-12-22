@@ -5,6 +5,8 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import io.aimobix.vpn.engine.core.DnsConfigHelper
+import io.aimobix.vpn.model.DnsMode
 import io.aimobix.vpn.BuildConfig
 import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.engine.core.MethodCapabilities
@@ -66,7 +68,7 @@ class MozillaEngine : VpnMethodEngine {
 
     override val capabilities: MethodCapabilities = MethodCapabilities(
         supportsCustomAdBlockList = true, // ordinary DNS only; encrypted DNS and hard-coded IPs bypass it
-        supportsEncryptedDns = false,      // DoH/MTU/relay knobs ride inside the core config (method settings next slice)
+        supportsEncryptedDns = true,       // DoH/DoT resolved through the tunnel by the patched core
         supportsIpv6Dns = false,
         supportsSplitTunnel = true,        // per-app routing enforced on our TUN builder
         supportsAutoMtu = true,            // MTU comes from the core (Mobile.tunMTU)
@@ -491,7 +493,36 @@ class MozillaEngine : VpnMethodEngine {
             removeLegacyBlockingDns(ctx)
             val path = if (policy.blockAds) AdBlockRepository.exportEffectiveDomainList(ctx) else ""
             mobile.Mobile.setAimobixAdBlock(path, policy.blockAds)
+            applyCustomDns(policy)
         }
+    }
+
+    /** Selects the user's DoH/DoT resolver in the core. True when one is active. */
+    private fun applyCustomDns(policy: GlobalVpnPolicy): Boolean {
+        val (mode, endpoints) = DnsConfigHelper.activeEndpoints(policy.dnsConfig)
+        val endpoint = when (mode) {
+            DnsMode.DOH -> endpoints.firstOrNull().orEmpty()
+            DnsMode.DOT -> endpoints.firstOrNull()?.let { "tls://$it" }.orEmpty()
+            // Mozilla's proxy refuses port 53, so plain IP resolvers stay unavailable.
+            else -> ""
+        }
+        mobile.Mobile.setAimobixDNS(endpoint)
+        return endpoint.isNotEmpty()
+    }
+
+    /**
+     * Mapped DNS answers with placeholder addresses and lets Mozilla resolve names at the exit,
+     * which would bypass the chosen resolver. Drop that section so real queries reach the core.
+     */
+    private fun withoutMappedDns(context: Context, configPath: String): String {
+        var skipping = false
+        val lines = File(configPath).readLines(Charsets.UTF_8).filter { line ->
+            if (!line.startsWith(" ")) skipping = line.trim() == "mapdns:"
+            !skipping
+        }
+        val target = File(context.noBackupFilesDir, "aimobix-mozilla-dns-hev.yml")
+        target.writeText(lines.joinToString("\n", postfix = "\n"), Charsets.UTF_8)
+        return target.absolutePath
     }
 
     // ---------------------------------------------------------------- engine contract
@@ -555,6 +586,7 @@ class MozillaEngine : VpnMethodEngine {
         removeLegacyBlockingDns(context)
         val blocklistPath = if (policy.blockAds) AdBlockRepository.exportEffectiveDomainList(context) else ""
         mobile.Mobile.setAimobixAdBlock(blocklistPath, policy.blockAds)
+        val customDns = applyCustomDns(policy)
         applyNetworkSettings(context, policy.mozillaSettings)
         applyLocation(context, selected)
         mobile.Mobile.setOn(true)
@@ -563,15 +595,18 @@ class MozillaEngine : VpnMethodEngine {
         ConnectTrace.record("Mozilla connect requested (location=$selected)")
 
         val mtu = mobile.Mobile.tunMTU().takeIf { it > 0 } ?: 1400
-        val configPath = mobile.Mobile.tunConfig(mtu)
+        val coreConfigPath = mobile.Mobile.tunConfig(mtu)
             ?: throw IllegalStateException("Mozilla core did not produce a TUN config")
+        val configPath = if (customDns) withoutMappedDns(context, coreConfigPath) else coreConfigPath
 
         val builder = createBuilder()
             .setSession("Aimobix")
             .setMtu(mtu)
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
-            .addDnsServer("172.19.0.2")
+            // Without mapped DNS the address only needs to route into the TUN; the core
+            // answers port 53 itself, whatever the destination.
+            .addDnsServer(if (customDns) "1.1.1.1" else "172.19.0.2")
             .addAddress("fdfe:dcba:9876::1", 126)
             .addRoute("::", 0)
         applyApps(builder, policy, context)

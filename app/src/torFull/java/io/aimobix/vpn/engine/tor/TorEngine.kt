@@ -20,6 +20,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -32,7 +37,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Embedded Tor + PTs + hev TUN. UDP other than the mapped DNS service cannot be carried by Tor. */
-class TorEngine : VpnMethodEngine {
+class TorEngine : VpnMethodEngine, TorCountryControl {
     override val descriptor = VpnMethodDescriptor(
         id = ID, nameFa = "تور", nameEn = "Tor", engineTag = "Tor",
         supportsConfigs = false, supportsMethodSettings = true, isAvailable = true,
@@ -45,6 +50,7 @@ class TorEngine : VpnMethodEngine {
     override val isCoreBundled = true
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pingJob: Job? = null
+    private var maintenanceJob: Job? = null
     private var vpn: ParcelFileDescriptor? = null
     private var tunConfig: File? = null
     private var tor: TorService? = null
@@ -65,7 +71,13 @@ class TorEngine : VpnMethodEngine {
         check(!running.get() && vpn == null && !bound) { "Tor is already running or stopping" }
         val context = vpnService.applicationContext
         val settings = TorSettingsStore.load(context)
-        val modes = if (settings.mode == TorSettingsStore.AUTO) listOf("obfs4", "snowflake", "webtunnel", "meek", "dnstt") else listOf(settings.mode)
+        val automatic = settings.mode == TorSettingsStore.AUTO
+        val prefs = context.getSharedPreferences(TorSettingsStore.PREFS, Context.MODE_PRIVATE)
+        val modes = if (!automatic) listOf(settings.mode) else {
+            // The transport that worked last time goes first: usually connects in one attempt.
+            val winner = prefs.getString(KEY_WINNER, null)
+            AUTO_ORDER.sortedBy { if (it == winner) 0 else 1 }
+        }
         val catalog = TorBridgeCatalog.load(context)
         var lastError: Throwable? = null
         var socksPort = 0
@@ -77,20 +89,22 @@ class TorEngine : VpnMethodEngine {
                 val bridges = when (mode) {
                     TorSettingsStore.DIRECT -> emptyList()
                     TorSettingsStore.CUSTOM -> TorBridgeLines.parse(settings.bridgeLines)
-                    else -> TorBridgeRanking.order(context, catalog.byTransport[mode].orEmpty()).take(60).also { require(it.isNotEmpty()) { "No $mode bridges available" } }
+                    else -> pickBridges(context, catalog.byTransport[mode].orEmpty())
+                        .also { require(it.isNotEmpty()) { "No $mode bridges available" } }
                 }
                 val ports = startTransports(context, bridges)
                 val section = if (mode == TorSettingsStore.DIRECT) TorClientConfig.directConfig()
                     else TorClientConfig.bridgeConfig(bridges.joinToString("\n") { it.torrc }, ports)
-                writeTorConfig(context, section, settings.exitCountry)
+                writeTorConfig(context, section)
                 VpnStateBus.updateDetail("Tor · $mode · 0%")
                 val service = bindTor(context)
                 tor = service
-                socksPort = awaitCircuit(service, mode, if (settings.mode == TorSettingsStore.AUTO) 48_000L else 160_000L)
+                socksPort = awaitCircuit(service, mode, if (automatic) 90_000L else 160_000L, if (automatic) 30_000L else 90_000L)
                 // Bootstrap alone does not prove the candidate can pass HTTPS.
                 // A failed probe must advance auto mode to the next transport.
                 TorSocksProbe.exitIp(socksPort, 20_000)
                 selectedMode = mode
+                if (automatic) prefs.edit().putString(KEY_WINNER, mode).apply()
                 break
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -104,13 +118,21 @@ class TorEngine : VpnMethodEngine {
             }
         }
         check(socksPort in 1..65535) { "Tor could not establish a circuit: ${lastError?.message.orEmpty()}" }
+        // The entry transport is chosen independently of the exit country, so the country is
+        // applied to the working Tor instead of repeating the whole transport search.
+        if (settings.exitCountry.isNotEmpty()) {
+            VpnStateBus.updateDetail("Tor · exit ${settings.exitCountry}…")
+            setExitNodes(settings.exitCountry)
+            val ok = (1..2).any { runCatching { TorSocksProbe.exitIp(socksPort, 25_000) }.isSuccess }
+            check(ok) { "No working Tor exit in ${settings.exitCountry}; choose another country" }
+        }
         // App UID is excluded so Tor and pluggable transport sockets cannot loop into their own TUN.
         // That also means this app's own traffic is outside the Tor VPN.
         val config = File(context.noBackupFilesDir, "aimobix-tor-hev.yml")
         config.writeText(tunnelConfig(socksPort), Charsets.UTF_8)
         tunConfig = config
         val builder = createBuilder().setSession("Aimobix")
-            .setMtu(1400).addAddress("172.19.0.1", 30).addRoute("0.0.0.0", 0)
+            .setMtu(8500).addAddress("172.19.0.1", 30).addRoute("0.0.0.0", 0)
             .addDnsServer("172.19.0.2").addAddress("fdfe:dcba:9876::1", 126).addRoute("::", 0)
         builder.addDisallowedApplication(context.packageName)
         for (pkg in policy.effectiveExcludedPackages(context.packageName)) runCatching { builder.addDisallowedApplication(pkg) }
@@ -125,21 +147,114 @@ class TorEngine : VpnMethodEngine {
         check(started) { "Tor TUN bridge did not start" }
         delay(250)
         check(Tun2Socks.running) { "Tor TUN bridge stopped during startup" }
-        // A real HTTPS request over Tor SOCKS; this is not proof of device-wide no-leak routing.
-        // The check endpoint confirms the current listener exits via Tor, not merely
-        // that some unrelated local SOCKS proxy accepted the request.
-        TorSocksProbe.exitIp(socksPort, 20_000)
         val latency = TorSocksProbe.measure(socksPort, 20_000)
         VpnStateBus.updatePingMs(latency)
         activeSocksPort = socksPort
         running.set(true)
         TorProgress.update(selectedMode, 100, "connected")
+        maintenanceJob = scope.launch {
+            // Through Tor itself, so the bridge sources never see the user's address.
+            runCatching { TorBridgeCatalog.refresh(context, socksPort) }
+                .onFailure { io.aimobix.vpn.service.AppLog.warn(io.aimobix.vpn.model.LogCategory.NET, "Bridge refresh failed: ${it.message}") }
+            runCatching { exitRelays(context) }
+        }
         pingJob = scope.launch {
             while (isActive && running.get()) {
                 delay(30_000)
                 val measured = runCatching { TorSocksProbe.measure(socksPort, 20_000) }.getOrNull()
                 VpnStateBus.updatePingMs(measured ?: -1L)
             }
+        }
+    }
+
+    /** Quick parallel TCP check so Tor is not handed a list that is mostly dead bridges. */
+    private suspend fun pickBridges(context: Context, all: List<TorBridgeLines.Bridge>): List<TorBridgeLines.Bridge> {
+        val sample = TorBridgeRanking.order(context, all).take(36)
+        if (sample.none { TorBridgeReachability.publicEndpoint(it) != null }) return sample
+        VpnStateBus.updateDetail("Tor · checking bridges…")
+        val results = TorBridgeReachability.checkDetailed(TorBridgeCatalog.Catalog(mapOf("sample" to sample), ""))
+        val reachable = sample.filter { results[it.torrc]?.latencyMs != null }.sortedBy { results[it.torrc]?.latencyMs }
+        return reachable.take(16).ifEmpty { sample }
+    }
+
+    override val isTorConnected: Boolean get() = running.get()
+
+    private fun control() = checkNotNull(tor?.torControlConnection) { "Tor is not connected" }
+
+    private fun setExitNodes(code: String) {
+        require(code.isEmpty() || code in java.util.Locale.getISOCountries()) { "Invalid Tor exit country" }
+        if (code.isEmpty()) control().resetConf(listOf("ExitNodes"))
+        else control().setConf("ExitNodes", "{${code.lowercase(java.util.Locale.ROOT)}}")
+        control().signal("NEWNYM")
+    }
+
+    override suspend fun applyExitCountry(code: String) = withContext(Dispatchers.IO) {
+        check(running.get()) { "Tor is not connected" }
+        setExitNodes(code)
+        VpnStateBus.requestIpRefresh()
+    }
+
+    /** Exit relays of the current consensus grouped by country; also refreshes the country list. */
+    private fun exitRelays(context: Context): Map<String, List<TorRelayDirectory.Relay>> {
+        val connection = control()
+        val relays = TorRelayDirectory.parseStatus(connection.getInfo("ns/all"))
+        val byCountry = relays.filter { it.isExit }.groupBy {
+            connection.getInfo("ip-to-country/${it.ip}").trim().uppercase(java.util.Locale.ROOT)
+        }.filterKeys { it.length == 2 && it != "??" }
+        TorCountries.save(context, byCountry.mapValues { it.value.size })
+        return byCountry
+    }
+
+    override suspend fun pingCountries(codes: List<String>, onResult: (String, Long?) -> Unit) = withContext(Dispatchers.IO) {
+        check(running.get()) { "Tor is not connected" }
+        val context = checkNotNull(io.aimobix.vpn.AimobixApp.appContextOrNull)
+        val connection = control()
+        val exits = exitRelays(context)
+        val middles = TorRelayDirectory.parseStatus(connection.getInfo("ns/all")).filter { it.isMiddle }
+        val guard = checkNotNull(TorRelayDirectory.guardOf(connection.getInfo("circuit-status"))) {
+            "Tor has no established circuit yet; try again in a few seconds"
+        }
+        val limit = Semaphore(4)
+        coroutineScope {
+            codes.map { code ->
+                async {
+                    limit.withPermit {
+                        var best: Long? = null
+                        // Two of the fastest relays: one unreachable relay must not fail a country.
+                        for (exit in exits[code].orEmpty().sortedByDescending { it.bandwidth }.take(2)) {
+                            val middle = middles.filter { it.fingerprint != guard && it.ip != exit.ip }.randomOrNull() ?: break
+                            val time = buildCircuit(listOf(guard, middle.fingerprint, exit.fingerprint))
+                            if (time != null) best = minOf(best ?: time, time)
+                        }
+                        onResult(code, best)
+                    }
+                }
+            }.awaitAll()
+        }
+        Unit
+    }
+
+    /** `purpose=controller` circuits never carry the user's streams and are closed right away. */
+    private suspend fun buildCircuit(path: List<String>): Long? {
+        val connection = control()
+        val started = SystemClock.elapsedRealtime()
+        val id = runCatching {
+            connection.extendCircuit("0", path.joinToString(",") { "\$$it" } + " purpose=controller")
+        }.getOrNull()?.trim() ?: return null
+        try {
+            return withTimeoutOrNull(12_000L) {
+                var result: Long? = null
+                while (result == null) {
+                    when (TorRelayDirectory.circuitState(connection.getInfo("circuit-status"), id)) {
+                        "BUILT" -> result = SystemClock.elapsedRealtime() - started
+                        null, "FAILED", "CLOSED" -> break
+                        else -> delay(100)
+                    }
+                }
+                result
+            }
+        } finally {
+            runCatching { connection.closeCircuit(id, false) }
         }
     }
 
@@ -207,9 +322,9 @@ class TorEngine : VpnMethodEngine {
         transportPending = null
     }
 
-    private fun writeTorConfig(context: Context, section: List<String>, exitCountry: String) {
-        val exitSettings = if (exitCountry.isEmpty()) emptyList() else {
-            require(exitCountry in java.util.Locale.getISOCountries()) { "Invalid Tor exit country" }
+    private fun writeTorConfig(context: Context, section: List<String>) {
+        // Always loaded: live country switching and the country list need GeoIP.
+        val geoIp = run {
             val dir = File(context.noBackupFilesDir, "tor-geoip").apply { mkdirs() }
             for (name in listOf("geoip", "geoip6")) {
                 val destination = File(dir, name)
@@ -225,11 +340,11 @@ class TorEngine : VpnMethodEngine {
                 }
             }
             listOf("GeoIPFile ${File(dir, "geoip").absolutePath}",
-                "GeoIPv6File ${File(dir, "geoip6").absolutePath}", "ExitNodes {${exitCountry.lowercase(java.util.Locale.ROOT)}}")
+                "GeoIPv6File ${File(dir, "geoip6").absolutePath}")
         }
         val target = TorService.getTorrc(context)
         val tmp = File(target.parentFile, "torrc.aimobix.tmp")
-        tmp.writeText((listOf("ClientOnly 1", "AvoidDiskWrites 1") + exitSettings + section).joinToString("\n", postfix = "\n"), Charsets.UTF_8)
+        tmp.writeText((listOf("ClientOnly 1", "AvoidDiskWrites 1") + geoIp + section).joinToString("\n", postfix = "\n"), Charsets.UTF_8)
         check(tmp.renameTo(target)) { "Could not install Tor configuration" }
     }
 
@@ -254,26 +369,38 @@ class TorEngine : VpnMethodEngine {
         return withTimeoutOrNull(15_000) { pending.await() } ?: error("Tor service binding timed out")
     }
 
-    private suspend fun awaitCircuit(service: TorService, mode: String, timeoutMs: Long): Int = withTimeoutOrNull(timeoutMs) {
-        while (true) {
+    /** Gives up early on a transport whose bootstrap percentage stops moving. */
+    private suspend fun awaitCircuit(service: TorService, mode: String, timeoutMs: Long, stallMs: Long): Int = withTimeoutOrNull(timeoutMs) {
+        var best = -1
+        var changedAt = SystemClock.elapsedRealtime()
+        var socks = 0
+        while (socks == 0) {
             val phase = service.getInfo("status/bootstrap-phase").orEmpty()
             val percent = Regex("(?:^|\\s)PROGRESS=(\\d{1,3})(?:\\s|$)").find(phase)?.groupValues?.get(1)?.toIntOrNull()
             if (percent != null) {
                 val actual = percent.coerceIn(0, 100)
+                if (actual > best) {
+                    best = actual
+                    changedAt = SystemClock.elapsedRealtime()
+                }
                 TorProgress.update(mode, actual, "bootstrapping")
                 VpnStateBus.updateDetail("Tor · $mode · $actual%")
             }
             val established = service.getInfo("status/circuit-established")?.trim()?.trim('"') == "1"
-            val port = if (established) TorClientConfig.loopbackSocksPort(service.getInfo("net/listeners/socks")) else null
-            if (port != null) return@withTimeoutOrNull port
-            delay(500)
+            socks = (if (established) TorClientConfig.loopbackSocksPort(service.getInfo("net/listeners/socks")) else null) ?: 0
+            if (socks == 0) {
+                check(SystemClock.elapsedRealtime() - changedAt < stallMs) { "Tor bootstrap stalled at ${best.coerceAtLeast(0)}%" }
+                delay(300)
+            }
         }
-        @Suppress("UNREACHABLE_CODE") 0
+        socks
     } ?: error("Tor circuit bootstrap timed out")
 
     override suspend fun stop() = withContext(NonCancellable + Dispatchers.IO) {
         running.set(false)
         activeSocksPort = 0
+        maintenanceJob?.cancel()
+        maintenanceJob = null
         pingJob?.cancelAndJoin()
         pingJob = null
         if (vpn != null && !shutdownUnconfirmed) {
@@ -311,9 +438,11 @@ class TorEngine : VpnMethodEngine {
 
     companion object {
         const val ID = "tor"
+        private const val KEY_WINNER = "winning_transport"
+        private val AUTO_ORDER = listOf("obfs4", "snowflake", "webtunnel", "meek", "dnstt")
         private fun tunnelConfig(port: Int) = """
             tunnel:
-              mtu: 1400
+              mtu: 8500
             socks5:
               address: '127.0.0.1'
               port: $port
@@ -325,7 +454,7 @@ class TorEngine : VpnMethodEngine {
               netmask: 255.254.0.0
               cache-size: 10000
             misc:
-              connect-timeout: 15000
+              connect-timeout: 30000
               tcp-read-write-timeout: 300000
               udp-read-write-timeout: 30000
               max-session-count: 3000

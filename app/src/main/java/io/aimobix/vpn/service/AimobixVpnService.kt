@@ -448,7 +448,17 @@ class AimobixVpnService : VpnService() {
                 AppLog.info(LogCategory.NET, "Recovery deferred ($reason): no validated physical uplink")
                 return@withLock
             }
-            if (phase == ConnectionPhase.CONNECTED && LiveTelemetryTracker.probeTunnelDataPath()) {
+            // One failed request on a weak link is not a dead tunnel: tearing it down drops every
+            // open stream, so require several consecutive failures before reconnecting.
+            var alive = false
+            if (phase == ConnectionPhase.CONNECTED) {
+                for (attempt in 1..RECOVERY_PROBE_ATTEMPTS) {
+                    alive = LiveTelemetryTracker.probeTunnelDataPath()
+                    if (alive || attempt == RECOVERY_PROBE_ATTEMPTS) break
+                    delay(RECOVERY_PROBE_RETRY_MS)
+                }
+            }
+            if (alive) {
                 AppLog.info(LogCategory.NET, "Tunnel data probe recovered after $reason; keeping the existing session")
                 return@withLock
             }
@@ -689,6 +699,8 @@ class AimobixVpnService : VpnService() {
         const val CHANNEL_ID = "aimobix_vpn_status"
         private const val NOTIFICATION_ID = 1001
         private const val NETWORK_HANDOVER_SETTLE_MS = 6_000L
+        private const val RECOVERY_PROBE_ATTEMPTS = 3
+        private const val RECOVERY_PROBE_RETRY_MS = 4_000L
         private const val TUNNEL_RECOVERY_COOLDOWN_MS = 45_000L
 
         private val startGate = EngineStartGate()

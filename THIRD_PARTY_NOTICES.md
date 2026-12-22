@@ -16,7 +16,8 @@ licenses apply:
 - **URL:** https://github.com/mlmvpn/mlmvpn_android
 - **Author:** mlmvpn
 - **License:** GNU General Public License v3.0 (GPLv3) with additional attribution term
-- **Usage in Aimobix:** Referenced to study Lantern 10+ Android connection lifecycle patterns
+- **Usage in Aimobix:** Referenced to study Tor transport fallback and exit-country selection (independently
+  implemented in Aimobix) and Lantern 10+ Android connection lifecycle patterns
   (cached config behavior, network monitoring, and smart routing concepts). The public
   `openvpn-server-ca.crt` and Germany profile at commit
   [`87961aa31fc6e34c0e7a1ab6d88d350856e9b946`](https://github.com/mlmvpn/mlmvpn_android/tree/87961aa31fc6e34c0e7a1ab6d88d350856e9b946/app/src/main/assets/openvpn)

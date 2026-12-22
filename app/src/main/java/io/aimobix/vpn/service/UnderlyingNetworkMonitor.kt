@@ -107,7 +107,8 @@ internal object UnderlyingNetworkMonitor {
             ?: return LinkIdentity(null, "", validated = false)
         val properties = runCatching { cm.getLinkProperties(network) }.getOrNull()
         val addresses = properties?.linkAddresses
-            ?.mapNotNull { it.address?.hostAddress }
+            ?.mapNotNull { link -> link.address?.let(::stableAddressKey) }
+            ?.distinct()
             ?.sorted()
             ?.joinToString(",")
             .orEmpty()
@@ -117,6 +118,16 @@ internal object UnderlyingNetworkMonitor {
             fingerprint = fingerprint,
             validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
         )
+    }
+
+    /**
+     * Mobile networks rotate temporary IPv6 addresses inside the same /64. That is not a
+     * network change and must not restart a working tunnel.
+     */
+    private fun stableAddressKey(address: java.net.InetAddress): String? = when {
+        address.isLinkLocalAddress -> null
+        address is java.net.Inet6Address -> address.address.take(8).joinToString("") { "%02x".format(it) }
+        else -> address.hostAddress
     }
 
     private fun describe(identity: LinkIdentity): String = when {

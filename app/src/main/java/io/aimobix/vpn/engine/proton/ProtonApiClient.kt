@@ -85,7 +85,7 @@ object ProtonApiClient {
         val error: String? = null,
     )
 
-    private data class HttpResult(val code: Int, val body: String)
+    private data class HttpResult(val code: Int, val body: String, val setCookies: List<String> = emptyList())
 
     /** Cancels every active Proton API call immediately (called on Disconnect / method switch). */
     fun cancelInFlightCalls() {
@@ -207,7 +207,7 @@ object ProtonApiClient {
                     try {
                         response.use { r ->
                             val text = r.body?.string().orEmpty()
-                            if (cont.isActive) cont.resume(HttpResult(r.code, text))
+                            if (cont.isActive) cont.resume(HttpResult(r.code, text, r.headers("Set-Cookie")))
                         }
                     } catch (t: Throwable) {
                         if (cont.isActive) cont.resumeWithException(t)
@@ -456,8 +456,71 @@ object ProtonApiClient {
             0
         }
 
-    /** Attempts to register the session's Ed25519 public key across Iran-friendly Proton API hosts. */
+    private val refreshMutex = Mutex()
+
+    /**
+     * Renews an expired Proton web access token. The browser sign-in keeps a longer-lived
+     * `REFRESH-<uid>` cookie scoped to `/api/auth/refresh`; Proton answers with a new `AUTH-<uid>`
+     * cookie and rotates the refresh cookie, so both are written back to [CookieManager].
+     * Returns null when the sign-in can no longer be renewed.
+     */
+    private suspend fun renewSession(session: ProtonSession): ProtonSession? = refreshMutex.withLock {
+        val cookies = runCatching { CookieManager.getInstance() }.getOrNull() ?: return@withLock null
+        for (base in API_BASE_URLS) {
+            val scope = "$base/api/auth/refresh"
+            val header = cookies.getCookie(scope).orEmpty()
+            if (!header.contains("REFRESH-${session.uid}=")) continue
+            val request = Request.Builder()
+                .url(scope)
+                .header("Accept", "application/vnd.protonmail.v1+json")
+                .header("x-pm-appversion", session.appVersion.ifBlank { ProtonSession.DEFAULT_WEB_APP_VERSION })
+                .header("x-pm-uid", session.uid)
+                .header("Cookie", header)
+                .post(ByteArray(0).toRequestBody(null))
+                .build()
+            val response = try {
+                executeCancellable(request)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                AppLog.warn(LogCategory.PROTON, "Proton session renewal unreachable: ${t.javaClass.simpleName}")
+                continue
+            }
+            if (response.code !in 200..299) {
+                AppLog.warn(LogCategory.PROTON, "Proton session renewal HTTP ${response.code}")
+                continue
+            }
+            response.setCookies.forEach { cookies.setCookie(scope, it) }
+            cookies.flush()
+            val prefix = "AUTH-${session.uid}="
+            val token = response.setCookies.firstOrNull { it.startsWith(prefix) }
+                ?.removePrefix(prefix)?.substringBefore(';')?.trim()
+            if (!token.isNullOrBlank()) {
+                AppLog.info(LogCategory.PROTON, "Proton session renewed")
+                return@withLock session.copy(authToken = token)
+            }
+        }
+        null
+    }
+
+    /**
+     * Registers the certificate and, when Proton reports an expired access token (HTTP 401),
+     * renews the session once and retries instead of asking the user to sign in again.
+     */
     suspend fun registerCertificate(
+        session: ProtonSession,
+        protonSettings: ProtonSettings? = null,
+    ): Pair<ProtonSession, String?> {
+        val first = registerCertificateOnce(session, protonSettings)
+        val error = first.second ?: return first
+        if (!error.contains("HTTP 401") && !error.contains("needs re-login")) return first
+        val renewed = withContext(Dispatchers.IO) { renewSession(first.first) } ?: return first
+        ProtonStore.saveSession(renewed)
+        return registerCertificateOnce(renewed, protonSettings)
+    }
+
+    /** Attempts to register the session's Ed25519 public key across Iran-friendly Proton API hosts. */
+    private suspend fun registerCertificateOnce(
         session: ProtonSession,
         protonSettings: ProtonSettings? = null,
     ): Pair<ProtonSession, String?> =

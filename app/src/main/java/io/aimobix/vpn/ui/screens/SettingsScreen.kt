@@ -720,7 +720,9 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = if (settings.language == AppLanguage.FA)
-                        "DNS سفارشی برای ترافیک دستگاه در متود $activeMethodLabel فعلاً پشتیبانی نمی‌شود."
+                        (if (caps.supportsEncryptedDns) "متود $activeMethodLabel درگاه ۵۳ را عبور نمی‌دهد؛ DoH یا DoT را انتخاب کنید (از اتصال بعدی اعمال می‌شود)."
+                        else "DNS سفارشی برای ترافیک دستگاه در متود $activeMethodLabel فعلاً پشتیبانی نمی‌شود.")
+                    else if (caps.supportsEncryptedDns) "$activeMethodLabel does not carry port 53; choose DoH or DoT (applies on the next connection)."
                     else "Custom DNS for device traffic is not currently supported by $activeMethodLabel.",
                     fontSize = 10.sp,
                     color = AimobixColors.TextSecondary,

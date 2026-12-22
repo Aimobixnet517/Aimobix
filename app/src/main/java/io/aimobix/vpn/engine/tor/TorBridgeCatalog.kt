@@ -22,12 +22,14 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** Offline-first bridge catalog. It never fetches without an explicit refresh. */
+/** Offline-first bridge catalog, refreshed in the background once Tor is connected. */
 internal object TorBridgeCatalog {
     private const val ASSET = "tor/builtin-bridges.json"
     private const val CACHE = "tor-bridge-catalog.json"
@@ -69,10 +71,10 @@ internal object TorBridgeCatalog {
     }
 
     /**
-     * Keep last good data if all downloads fail. Requests use the app's current network route;
-     * they are not Moat transport tunnels. A caller must explicitly disclose this before refresh.
+     * Keep last good data if all downloads fail. Requests go through the running Tor's SOCKS
+     * listener (hostnames are resolved by Tor), never over the direct network.
      */
-    suspend fun refresh(context: Context): RefreshResult = withContext(Dispatchers.IO) {
+    suspend fun refresh(context: Context, torSocksPort: Int): RefreshResult = withContext(Dispatchers.IO) {
         updateMutex.withLock {
             val app = context.applicationContext
             val current = loadLocal(app)
@@ -80,11 +82,15 @@ internal object TorBridgeCatalog {
             var success = 0
             // A blocked source must not delay every other source by its full timeout.
             val requests = sources.map { it to "builtin" } + settingsSources.map { it to "settings" } + communitySources.map { it to "community" }
+            val viaTor = client.newBuilder()
+                .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", torSocksPort)))
+                .callTimeout(45, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).connectTimeout(30, TimeUnit.SECONDS)
+                .build()
             val responses = coroutineScope {
                 requests.map { (source, kind) ->
                     async {
                         try {
-                            val body = download(source, settingsRequest = kind == "settings")
+                            val body = download(viaTor, source, settingsRequest = kind == "settings")
                             when (kind) { "settings" -> parseSettings(body); "community" -> parseCommunity(body); else -> parse(body) }
                         } catch (e: CancellationException) {
                             throw e
@@ -135,14 +141,14 @@ internal object TorBridgeCatalog {
         return Catalog(base + update, if (update.isEmpty()) "Tor Project (bundled)" else "Tor Project / community (cached)")
     }
 
-    private suspend fun download(url: String, settingsRequest: Boolean = false): String = suspendCancellableCoroutine { continuation ->
+    private suspend fun download(http: OkHttpClient, url: String, settingsRequest: Boolean = false): String = suspendCancellableCoroutine { continuation ->
         val builder = Request.Builder().url(url).header("Accept", "application/json")
         if (settingsRequest) {
             val json = """{"transports":["obfs4","snowflake","webtunnel","dnstt"]}"""
             builder.post(json.toRequestBody("application/vnd.api+json".toMediaType()))
         }
         val request = builder.build()
-        val call = client.newCall(request)
+        val call = http.newCall(request)
         // Cancellation must abort the socket rather than waiting for all source timeouts.
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
