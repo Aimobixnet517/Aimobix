@@ -1,0 +1,136 @@
+package io.aimobix.vpn.engine.sni
+
+import android.content.Context
+import io.aimobix.vpn.engine.tor.TorBridgeCatalog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import java.io.DataInputStream
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.Socket
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+/**
+ * Tests what the SNI setting changes for each method: a TLS handshake with that method's servers,
+ * once without it and once with it. It is not a full VPN connection. The app is outside its own
+ * VPN, so this measures the bare network.
+ */
+object SniProbe {
+    private const val TIMEOUT_MS = 7_000
+
+    /** Milliseconds, or null when it failed. */
+    data class Result(val method: String, val without: Long?, val with: Long?)
+    data class Report(val results: List<Result>, val strategy: SniShield.Strategy?)
+
+    private class Target(val method: String, val urls: List<String>)
+
+    private suspend fun targets(context: Context): List<Target> {
+        val webtunnel = runCatching {
+            TorBridgeCatalog.load(context).byTransport["webtunnel"].orEmpty().shuffled()
+                .mapNotNull { bridge -> bridge.torrc.split(' ').firstOrNull { it.startsWith("url=https://") }?.substringAfter('=') }
+                .take(3)
+        }.getOrDefault(emptyList())
+        return listOf(
+            Target("mozilla", listOf("https://vpn.mozilla.org/", "https://api.accounts.firefox.com/")),
+            Target("tor", webtunnel + "https://www.phpmyadmin.net/"),
+        )
+    }
+
+    /** A TLS handshake with [url]'s host, certificate checked, through the SOCKS5 port if given. */
+    private fun handshake(url: String, socksPort: Int?): Long? = runCatching {
+        val parsed = URL(url)
+        val port = if (parsed.port > 0) parsed.port else 443
+        val started = System.nanoTime()
+        val raw = if (socksPort == null) {
+            Socket().apply { connect(InetSocketAddress(parsed.host, port), TIMEOUT_MS) }
+        } else {
+            Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))).apply {
+                connect(InetSocketAddress.createUnresolved(parsed.host, port), TIMEOUT_MS)
+            }
+        }
+        raw.use {
+            raw.soTimeout = TIMEOUT_MS
+            (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, parsed.host, port, true).use { socket ->
+                val tls = socket as SSLSocket
+                tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                tls.startHandshake()
+                // Some filters let the handshake pass and cut the first data.
+                tls.outputStream.write("HEAD / HTTP/1.1\r\nHost: ${parsed.host}\r\nConnection: close\r\n\r\n".toByteArray())
+                check(DataInputStream(tls.inputStream).read() >= 0)
+            }
+        }
+        ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+    }.getOrNull()
+
+    private suspend fun best(urls: List<String>, socksPort: Int?): Long? = coroutineScope {
+        urls.map { async { handshake(it, socksPort) } }.awaitAll().filterNotNull().minOrNull()
+    }
+
+    /** Proton's stealth transport sends any name, so it is tested by sending the chosen one itself. */
+    private fun namedHandshake(address: String, sni: String): Long? = runCatching {
+        val trustAll = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) = Unit
+                override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) = Unit
+                override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+            }), null)
+        }
+        val started = System.nanoTime()
+        Socket().use { raw ->
+            raw.connect(InetSocketAddress(address, 443), TIMEOUT_MS)
+            raw.soTimeout = TIMEOUT_MS
+            (trustAll.socketFactory.createSocket(raw, sni, 443, true) as SSLSocket).use { tls ->
+                tls.sslParameters = tls.sslParameters.apply { serverNames = listOf(SNIHostName(sni)) }
+                tls.startHandshake()
+            }
+        }
+        ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+    }.getOrNull()
+
+    /**
+     * Tries every strategy and keeps the one that reaches the most methods, then the fastest.
+     * [protonServers] are entry addresses from the saved Proton list; empty when there is none.
+     */
+    suspend fun run(context: Context, sni: String, protonServers: List<String>): Report = withContext(Dispatchers.IO) {
+        val targets = targets(context)
+        val plain = coroutineScope { targets.map { async { best(it.urls, null) } }.awaitAll() }
+        var chosen: SniShield.Strategy? = null
+        var chosenTimes: List<Long?> = targets.map { null }
+        for (strategy in SniShield.Strategy.entries) {
+            val (child, port) = SniShield.launch(context, sni, strategy)
+            val times = try {
+                coroutineScope { targets.map { async { best(it.urls, port) } }.awaitAll() }
+            } finally {
+                child.destroy()
+            }
+            val better = times.count { it != null } > chosenTimes.count { it != null } ||
+                (times.count { it != null } == chosenTimes.count { it != null } && times.count { it != null } > 0 &&
+                    times.filterNotNull().sum() < chosenTimes.filterNotNull().sum())
+            if (better) {
+                chosen = strategy
+                chosenTimes = times
+            }
+        }
+        val results = targets.mapIndexed { index, target -> Result(target.method, plain[index], chosenTimes[index]) }
+            .toMutableList()
+        if (protonServers.isNotEmpty()) {
+            val addresses = protonServers.shuffled().take(4)
+            suspend fun reach(name: () -> String) = coroutineScope {
+                addresses.map { async { namedHandshake(it, name()) } }.awaitAll().filterNotNull().minOrNull()
+            }
+            val random = { (1..9).map { ('a'..'z').random() }.joinToString("") + ".com" }
+            results.add(Result("proton", reach(random), reach { sni }))
+        }
+        Report(results, chosen)
+    }
+}

@@ -23,7 +23,7 @@ class TorTransportService : Service() {
             val output = requireNotNull(reply)
             return try {
                 synchronized(this@TorTransportService) {
-                    val ports = startTransports(data.readString().orEmpty())
+                    val ports = startTransports(data.readString().orEmpty(), data.readString().orEmpty())
                     output.writeNoException()
                     output.writeInt(ports.size)
                     ports.forEach { (name, port) -> output.writeString(name); output.writeInt(port) }
@@ -36,7 +36,7 @@ class TorTransportService : Service() {
         }
     }
 
-    private fun startTransports(lines: String): Map<String, Int> {
+    private fun startTransports(lines: String, proxy: String): Map<String, Int> {
         check(active.isEmpty()) { "Tor transports are already running" }
         val bridges = TorBridgeLines.parse(lines)
         val names = bridges.mapNotNull { it.transport }.distinct()
@@ -55,7 +55,7 @@ class TorTransportService : Service() {
         }
         return names.associateWith { name ->
             active.add(name)
-            pt.start(name, "")
+            pt.start(name, if (name in PROXIED) proxy else "")
             pt.port(name).toInt().also { require(it in 1..65535) { "$name transport failed to listen" } }
         }
     }
@@ -79,6 +79,7 @@ class TorTransportService : Service() {
         private fun controller(stateDir: String): Controller =
             shared ?: Controller(stateDir, false, false, "ERROR", events).also { shared = it }
 
+        private val PROXIED = setOf("webtunnel", "meek_lite", "snowflake")
         const val DESCRIPTOR = "io.aimobix.vpn.engine.tor.Transport"
         const val START = IBinder.FIRST_CALL_TRANSACTION
     }

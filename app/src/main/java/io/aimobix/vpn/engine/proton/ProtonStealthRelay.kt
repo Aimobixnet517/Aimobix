@@ -1,5 +1,6 @@
 package io.aimobix.vpn.engine.proton
 
+import io.aimobix.vpn.engine.sni.SniShield
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -462,7 +463,9 @@ class ProtonStealthRelay(
                 val connectMs = if (lane.isIpv6) CONNECT_V6_MS else CONNECT_V4_MS
                 sock.connect(InetSocketAddress(host, lane.tlsPort), connectMs)
                 sock.soTimeout = TLS_HANDSHAKE_MS
-                val sni = randomServerName()
+                // The user's name first (SNI setting), a random one if that does not get through.
+                val chosen = SniShield.load(appCtx).takeIf { it.enabled && attempt == 0 }?.sni
+                val sni = chosen ?: randomServerName()
                 val ssl: SSLSocket = if (lane.fragmentTls) {
                     val (fragSsl, closable) = wrapWithFragmentedTls(
                         remote = sock,

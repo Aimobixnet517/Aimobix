@@ -68,7 +68,7 @@ internal object TorBridgeTester {
     fun test(bridge: TorBridgeLines.Bridge): Long? {
         if (bridge.transport == "dnstt") {
             val domain = TorDnstt.argument(bridge, "domain") ?: return null
-            return TorDnstt.resolverOf(bridge)?.let { TorDnstt.probe(it, domain) }
+            return TorDnstt.resolverOf(bridge)?.let { TorDnstt.probe(it, domain)?.takeIf { probe -> probe.tunnel }?.millis }
         }
         val target = target(bridge) ?: return null
         val started = System.nanoTime()

@@ -5,6 +5,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import io.aimobix.vpn.engine.sni.SniShield
 import io.aimobix.vpn.engine.core.DnsConfigHelper
 import io.aimobix.vpn.model.DnsMode
 import io.aimobix.vpn.BuildConfig
@@ -121,11 +122,22 @@ class MozillaEngine : VpnMethodEngine {
             mobile.Mobile.setTimeZone(tz.id, tz.getOffset(System.currentTimeMillis()) / 1000)
             mobile.Mobile.start(dataDir(context).absolutePath, on)
             ConnectTrace.record("Mozilla core started")
+            clearSniProxy(context) // its local port did not survive the last run
             true
         } catch (t: Throwable) {
             AppLog.warn(LogCategory.MOZILLA, "core start failed: ${t.javaClass.simpleName}: ${t.message}")
             false
         }
+    }
+
+    private fun clearSniProxy(context: Context) {
+        if (!prefs(context).getBoolean(KEY_SNI_PROXY, false)) return
+        runCatching {
+            updateCoreConfig(context) { config ->
+                config.optJSONObject("network")?.put("upstream_proxy_enabled", false)?.put("upstream_proxy", "")
+            }
+            prefs(context).edit().putBoolean(KEY_SNI_PROXY, false).apply()
+        }.onFailure { AppLog.warn(LogCategory.MOZILLA, "could not clear the SNI proxy: ${it.message}") }
     }
 
     /** Applies the saved location through the core's dashboard API (fastest = empty country). */
@@ -221,6 +233,20 @@ class MozillaEngine : VpnMethodEngine {
             net.put("api_relay_enabled", s.relayEnabled && url.isNotEmpty())
             net.put("api_relay_ech", s.relayECH.ifBlank { "on" })
             net.put("hello_split", s.helloSplit.ifBlank { "auto" })
+
+            // The SNI setting reaches Mozilla through the local SOCKS5 desync proxy. Only a
+            // proxy this app set is cleared again.
+            val sniPort = SniShield.port(context)
+            if (sniPort != null) {
+                net.put("upstream_proxy_enabled", true)
+                net.put("upstream_proxy_type", "socks5")
+                net.put("upstream_proxy", "127.0.0.1:$sniPort")
+                prefs(context).edit().putBoolean(KEY_SNI_PROXY, true).apply()
+            } else if (prefs(context).getBoolean(KEY_SNI_PROXY, false)) {
+                net.put("upstream_proxy_enabled", false)
+                net.put("upstream_proxy", "")
+                prefs(context).edit().putBoolean(KEY_SNI_PROXY, false).apply()
+            }
 
             // Transport (h1/h2/h3 — h3 is QUIC) and IP strategy for Mozilla connections.
             val proxy = config.optJSONObject("proxy") ?: JSONObject().also { config.put("proxy", it) }
@@ -853,6 +879,7 @@ class MozillaEngine : VpnMethodEngine {
     companion object {
         const val ID = "mozilla"
         private const val KEY_SELECTED = "selected_location"
+        private const val KEY_SNI_PROXY = "sni_upstream"
         private const val KEY_PUSHED_BLOCKING_DNS = "pushed_blocking_dns"
 
         /** Filtering DoH resolver: ads, trackers and malware, no content filters. */

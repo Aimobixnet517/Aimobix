@@ -1,5 +1,6 @@
 package io.aimobix.vpn.engine.tor
 
+import io.aimobix.vpn.engine.sni.SniShield
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -121,20 +122,26 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                         } }
                 }
                 usedBridges = bridges.mapNotNull { bridge -> fingerprintOf(bridge)?.let { it to bridge } }.toMap()
-                val ports = startTransports(context, bridges)
-                val section = if (mode == TorSettingsStore.DIRECT) TorClientConfig.directConfig()
+                // Only these speak TLS to a name a filter can read; the others do not use the SNI setting.
+                val sniPort = if (mode == TorSettingsStore.DIRECT || bridges.any { it.transport in SNI_TRANSPORTS })
+                    SniShield.port(context) else null
+                val ports = startTransports(context, bridges, sniPort)
+                val section = if (mode == TorSettingsStore.DIRECT)
+                        TorClientConfig.directConfig() + listOfNotNull(sniPort?.let { "Socks5Proxy 127.0.0.1:$it" })
                     else TorClientConfig.bridgeConfig(bridges.joinToString("\n") { it.torrc }, ports)
-                writeTorConfig(context, section)
+                // A DNS tunnel has one slow path: longer circuit timeouts, and no second (conflux) leg.
+                writeTorConfig(context, if (mode != "dnstt") section else section + listOf(
+                    "LearnCircuitBuildTimeout 0", "CircuitBuildTimeout 120", "SocksTimeout 120", "ConfluxEnabled 0"))
                 VpnStateBus.updateDetail("Tor · $mode · 0%")
                 bindTor(context)
                 // DNS tunnels move a few kilobytes a second, so their bootstrap is given far longer.
                 val slow = mode == "dnstt"
                 socksPort = awaitCircuit(mode,
-                    if (slow) (if (automatic) 150_000L else 300_000L) else if (automatic) 90_000L else 160_000L,
-                    if (slow) (if (automatic) 90_000L else 180_000L) else if (automatic) 30_000L else 90_000L)
+                    if (slow) (if (automatic) 240_000L else 600_000L) else if (automatic) 90_000L else 160_000L,
+                    if (slow) (if (automatic) 120_000L else 240_000L) else if (automatic) 30_000L else 90_000L)
                 // Bootstrap alone does not prove the candidate can pass HTTPS.
                 // A failed probe must advance auto mode to the next transport.
-                TorSocksProbe.exitIp(socksPort, if (mode == "dnstt") 60_000 else 20_000)
+                TorSocksProbe.exitIp(socksPort, if (mode == "dnstt") 120_000 else 20_000)
                 selectedMode = mode
                 if (automatic) prefs.edit().putString(KEY_WINNER, mode).apply()
                 break
@@ -436,7 +443,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         }
     }
 
-    private suspend fun startTransports(context: Context, bridges: List<TorBridgeLines.Bridge>): Map<String, Int> {
+    private suspend fun startTransports(context: Context, bridges: List<TorBridgeLines.Bridge>, sniPort: Int?): Map<String, Int> {
         if (bridges.none { it.transport != null }) return emptyMap()
         val pending = CompletableDeferred<IBinder>()
         val connection = object : ServiceConnection {
@@ -460,6 +467,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         try {
             request.writeInterfaceToken(TorTransportService.DESCRIPTOR)
             request.writeString(bridges.joinToString("\n") { it.torrc })
+            request.writeString(sniPort?.let { "socks5://127.0.0.1:$it" }.orEmpty())
             check(binder.transact(TorTransportService.START, request, response, 0)) { "Tor transport process refused request" }
             response.readException()
             val count = response.readInt()
@@ -515,6 +523,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         var best = -1
         var changedAt = SystemClock.elapsedRealtime()
         var socks = 0
+        var logged = -1
         while (socks == 0) {
             val phase = control().getInfo("status/bootstrap-phase").orEmpty()
             val percent = Regex("(?:^|\\s)PROGRESS=(\\d{1,3})(?:\\s|$)").find(phase)?.groupValues?.get(1)?.toIntOrNull()
@@ -525,6 +534,11 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                     changedAt = SystemClock.elapsedRealtime()
                 }
                 TorProgress.update(mode, actual, "bootstrapping")
+                if (actual != logged) {
+                    logged = actual
+                    val step = Regex("SUMMARY=\"([^\"]*)\"").find(phase)?.groupValues?.get(1).orEmpty()
+                    io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET, "Tor $mode bootstrap $actual% $step")
+                }
                 VpnStateBus.updateDetail("Tor · $mode · $actual%")
             }
             val established = control().getInfo("status/circuit-established")?.trim()?.trim('"') == "1"
@@ -593,6 +607,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
     companion object {
         const val ID = "tor"
         private const val KEY_WINNER = "winning_transport"
+        private val SNI_TRANSPORTS = setOf("webtunnel", "meek_lite", "snowflake")
         private val AUTO_ORDER = listOf("obfs4", "snowflake", "webtunnel", "meek", "dnstt")
         private fun tunnelConfig(port: Int) = """
             tunnel:

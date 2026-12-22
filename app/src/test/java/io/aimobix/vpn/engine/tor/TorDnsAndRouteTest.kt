@@ -18,10 +18,20 @@ class TorDnsAndRouteTest {
     @Test fun acceptsOnlyAnswersToItsOwnQuestion() {
         val query = TorDnstt.query(0x1234, "abc.t.example.net")
         assertFalse("a question is not an answer", TorDnstt.isAnswer(0x1234, query))
-        val reply = query.copyOf().also { it[2] = 0x81.toByte(); it[3] = 0x83.toByte() }
+        val reply = query.copyOf().also { it[2] = 0x81.toByte(); it[3] = 0x80.toByte(); it[7] = 1 }
         assertTrue(TorDnstt.isAnswer(0x1234, reply))
         assertFalse(TorDnstt.isAnswer(0x1235, reply))
-        assertFalse("refused", TorDnstt.isAnswer(0x1234, reply.also { it[3] = 0x85.toByte() }))
+        val missing = reply.copyOf().also { it[3] = 0x83.toByte(); it[7] = 0 }
+        assertFalse("a resolver's NXDOMAIN is not the tunnel", TorDnstt.isAnswer(0x1234, missing))
+        assertTrue(TorDnstt.isAlive(0x1234, missing))
+        assertFalse("refused", TorDnstt.isAlive(0x1234, reply.also { it[3] = 0x85.toByte() }))
+    }
+
+    @Test fun asksWhatAnIdleDnsttClientAsks() {
+        val label = TorDnstt.pollName("t.example.net").substringBefore('.')
+        // 8-byte client ID, one padding marker and 8 padding bytes: 17 bytes in base32.
+        assertEquals(28, label.length)
+        assertTrue(label.all { it in "abcdefghijklmnopqrstuvwxyz234567" })
     }
 
     @Test fun findsCountriesInOnePass() {

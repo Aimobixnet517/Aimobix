@@ -3,6 +3,8 @@ package io.aimobix.vpn.engine.tor
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.service.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -28,7 +30,7 @@ import kotlin.random.Random
  * one that answers.
  */
 internal object TorDnstt {
-    private const val TIMEOUT_MS = 4_000
+    private const val TIMEOUT_MS = 5_000
 
     /** [type] is the dnstt argument: `udp`, `dot` or `doh`. */
     data class Resolver(val type: String, val address: String) {
@@ -39,6 +41,10 @@ internal object TorDnstt {
         // Resolvers inside Iran often stay reachable when foreign ones are blocked.
         Resolver("udp", "178.22.122.100:53"), Resolver("udp", "10.202.10.202:53"),
         Resolver("udp", "78.157.42.100:53"), Resolver("udp", "217.218.127.127:53"),
+        Resolver("udp", "185.51.200.2:53"), Resolver("udp", "10.202.10.10:53"),
+        Resolver("udp", "85.15.1.14:53"), Resolver("udp", "5.200.200.200:53"),
+        Resolver("udp", "4.2.2.4:53"), Resolver("udp", "208.67.222.222:53"),
+        Resolver("udp", "94.140.14.14:53"), Resolver("udp", "77.88.8.8:53"),
         Resolver("udp", "1.1.1.1:53"), Resolver("udp", "8.8.8.8:53"), Resolver("udp", "9.9.9.9:53"),
         Resolver("doh", "https://cloudflare-dns.com/dns-query"), Resolver("doh", "https://dns.google/dns-query"),
         Resolver("doh", "https://dns.quad9.net/dns-query"),
@@ -72,22 +78,60 @@ internal object TorDnstt {
         return TorBridgeLines.parse((tokens + resolver.argument).joinToString(" ")).single()
     }
 
-    /** A TXT question for [name], with [id] as its transaction number. */
+    private const val TXT = 16
+
+    /** A TXT question for [name], with [id] as its transaction number and EDNS(0) as dnstt sends it. */
     fun query(id: Int, name: String): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         DataOutputStream(out).apply {
-            writeShort(id); writeShort(0x0100); writeShort(1); writeShort(0); writeShort(0); writeShort(0)
+            writeShort(id); writeShort(0x0100); writeShort(1); writeShort(0); writeShort(0); writeShort(1)
             name.trimEnd('.').split('.').forEach { label ->
                 require(label.length in 1..63)
                 writeByte(label.length); writeBytes(label)
             }
-            writeByte(0); writeShort(16); writeShort(1)
+            writeByte(0); writeShort(TXT); writeShort(1)
+            // OPT record: the server refuses clients that cannot take 1232-byte replies.
+            writeByte(0); writeShort(41); writeShort(4096); writeInt(0); writeShort(0)
         }
         return out.toByteArray()
     }
 
-    /** NOERROR or NXDOMAIN to our own question; refusals and server failures do not count. */
+    private fun base32(data: ByteArray): String {
+        val result = StringBuilder()
+        var buffer = 0
+        var bits = 0
+        for (byte in data) {
+            buffer = (buffer shl 8) or (byte.toInt() and 255)
+            bits += 8
+            while (bits >= 5) {
+                bits -= 5
+                result.append("abcdefghijklmnopqrstuvwxyz234567"[(buffer shr bits) and 31])
+            }
+        }
+        if (bits > 0) result.append("abcdefghijklmnopqrstuvwxyz234567"[(buffer shl (5 - bits)) and 31])
+        return result.toString()
+    }
+
+    /**
+     * What an idle dnstt client sends: an 8-byte client ID and 8 bytes of padding. The real tunnel
+     * server answers it with a TXT record; a resolver that fakes or blocks the domain cannot.
+     */
+    fun pollName(domain: String): String {
+        val payload = Random.nextBytes(8) + byteArrayOf((224 + 8).toByte()) + Random.nextBytes(8)
+        return "${base32(payload)}.$domain"
+    }
+
+    /** A successful reply to our own question that carries an answer record. */
     fun isAnswer(id: Int, reply: ByteArray, length: Int = reply.size): Boolean {
+        if (length < 12) return false
+        val replyId = ((reply[0].toInt() and 255) shl 8) or (reply[1].toInt() and 255)
+        val code = reply[3].toInt() and 15
+        val answers = ((reply[6].toInt() and 255) shl 8) or (reply[7].toInt() and 255)
+        return replyId == id && reply[2].toInt() and 0x80 != 0 && code == 0 && answers > 0
+    }
+
+    /** NOERROR or NXDOMAIN: the resolver is alive, whether or not the tunnel answered. */
+    fun isAlive(id: Int, reply: ByteArray, length: Int = reply.size): Boolean {
         if (length < 12) return false
         val replyId = ((reply[0].toInt() and 255) shl 8) or (reply[1].toInt() and 255)
         val code = reply[3].toInt() and 15
@@ -97,11 +141,13 @@ internal object TorDnstt {
     private fun endpoint(address: String, defaultPort: Int): Pair<String, Int> =
         address.substringBeforeLast(':', address) to (address.substringAfterLast(':', "").toIntOrNull() ?: defaultPort)
 
-    /** Milliseconds until the resolver answers for the tunnel domain, or null. */
-    fun probe(resolver: Resolver, domain: String): Long? = runCatching {
+    /** [tunnel] is true when the tunnel server itself answered, not just the resolver. */
+    data class Probe(val millis: Long, val tunnel: Boolean)
+
+    fun probe(resolver: Resolver, domain: String): Probe? = runCatching {
         val id = Random.nextInt(1, 0xFFFF)
-        val label = (1..12).map { "abcdefghijklmnopqrstuvwxyz234567".random() }.joinToString("")
-        val question = query(id, "$label.$domain")
+        val question = query(id, pollName(domain))
+        var tunnel = false
         val started = System.nanoTime()
         val answered = when (resolver.type) {
             "udp" -> DatagramSocket().use { socket ->
@@ -110,7 +156,8 @@ internal object TorDnstt {
                 socket.send(DatagramPacket(question, question.size, InetAddress.getByName(host), port))
                 val reply = DatagramPacket(ByteArray(4096), 4096)
                 socket.receive(reply)
-                isAnswer(id, reply.data, reply.length)
+                tunnel = isAnswer(id, reply.data, reply.length)
+                isAlive(id, reply.data, reply.length)
             }
             "dot" -> Socket().use { raw ->
                 val (host, port) = endpoint(resolver.address, 853)
@@ -122,7 +169,8 @@ internal object TorDnstt {
                 val input = DataInputStream(tls.inputStream)
                 val reply = ByteArray(input.readUnsignedShort())
                 input.readFully(reply)
-                isAnswer(id, reply)
+                tunnel = isAnswer(id, reply)
+                isAlive(id, reply)
             }
             else -> (URL(resolver.address).openConnection() as HttpsURLConnection).let { connection ->
                 try {
@@ -142,18 +190,21 @@ internal object TorDnstt {
                         }
                         buffer.copyOf(size)
                     }
-                    isAnswer(id, reply)
+                    tunnel = isAnswer(id, reply)
+                    isAlive(id, reply)
                 } finally {
                     connection.disconnect()
                 }
             }
         }
-        if (answered) ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L) else null
+        if (answered) Probe(((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L), tunnel) else null
     }.getOrNull()
 
     /**
      * Working (bridge, resolver) lines, fastest resolver first. Each bridge is paired with a
-     * different resolver where possible; with [everyPair] all combinations are returned.
+     * different resolver where possible; with [everyPair] all combinations are returned. Only
+     * resolvers that reach the tunnel server count; if none does, the merely reachable ones are
+     * still tried, because a single lost datagram can hide a working one.
      */
     suspend fun usable(
         context: Context,
@@ -166,9 +217,18 @@ internal object TorDnstt {
             servers.map { bridge ->
                 async {
                     val domain = argument(bridge, "domain") ?: return@async emptyList()
-                    val working = candidates.map { resolver -> async { probe(resolver, domain)?.let { resolver to it } } }
-                        .awaitAll().filterNotNull().sortedBy { it.second }
-                    working.map { withResolver(bridge, it.first) to it.second }
+                    val answered = candidates.map { resolver ->
+                        async {
+                            val first = probe(resolver, domain)
+                            val result = if (first?.tunnel == true) first else probe(resolver, domain) ?: first
+                            result?.let { resolver to it }
+                        }
+                    }.awaitAll().filterNotNull()
+                    val verified = answered.filter { it.second.tunnel }
+                    AppLog.info(LogCategory.NET, "dnstt $domain: ${verified.size} resolver(s) reach the tunnel, " +
+                        "${answered.size} answer at all, ${candidates.size} tried")
+                    verified.ifEmpty { answered }.sortedBy { it.second.millis }
+                        .map { withResolver(bridge, it.first) to it.second.millis }
                 }
             }.awaitAll()
         }
