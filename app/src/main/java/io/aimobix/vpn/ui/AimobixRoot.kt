@@ -270,6 +270,17 @@ fun AimobixRoot(
                     // The app UID bypasses the VPN: query only through the Tor SOCKS listener.
                     val engine = MethodRegistry.engineFor("tor") as? io.aimobix.vpn.engine.tor.TorEngine
                     engine?.readExitIp()?.getOrNull() ?: IpInfo(errorMessage = "Tor exit IP is not available yet")
+                } else if (vpnState.phase == ConnectionPhase.CONNECTED && vpnState.activeMethodId == AetherEngine.ID) {
+                    // Aether excludes the app from its own TUN as well: only its SOCKS sees the exit.
+                    val engine = MethodRegistry.engineFor(AetherEngine.ID) as? AetherEngine
+                    var exit: IpInfo? = null
+                    repeat(8) { attempt ->
+                        if (exit == null) {
+                            exit = engine?.readExitIp()?.getOrNull()
+                            if (exit == null && attempt < 7) delay(2_000)
+                        }
+                    }
+                    exit ?: IpInfo(errorMessage = "Aether exit IP is not available yet")
                 } else if (mozillaConnected) {
                     val engine = MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine
                     var exit: IpInfo? = null
@@ -280,7 +291,21 @@ fun AimobixRoot(
                         }
                     }
                     exit ?: IpInfo(errorMessage = "Mozilla exit IP is not available yet")
-                } else publicIpService.fetchCurrentIp(requireVpn = vpnState.phase == ConnectionPhase.CONNECTED)
+                } else {
+                    // One blank answer must not leave the row empty until the user reconnects.
+                    var last: IpInfo? = null
+                    for (attempt in 0 until 3) {
+                        val got = runCatching {
+                            publicIpService.fetchCurrentIp(requireVpn = vpnState.phase == ConnectionPhase.CONNECTED)
+                        }.getOrNull()
+                        if (got != null) last = got
+                        val hasAddress = got != null &&
+                            (got.ip.isNotBlank() || got.ipV4.isNotBlank() || got.ipV6.isNotBlank())
+                        if (hasAddress || attempt == 2) break
+                        delay(1_500)
+                    }
+                    last ?: IpInfo(errorMessage = "Public IP is not available yet")
+                }
                 ipInfo = if (fresh.ip.isNotBlank() || fresh.ipV4.isNotBlank() || fresh.ipV6.isNotBlank()) {
                     val primary = fresh.ip.ifBlank { fresh.ipV4.ifBlank { fresh.ipV6 } }
                     preferencesStore.saveLastIp(primary, fresh.countryCode, fresh.countryName, fresh.city)
@@ -515,6 +540,11 @@ fun AimobixRoot(
                                 MethodRegistry.descriptorFor(vpnState.activeMethodId).localizedName(settings.language)
                             else null,
                             activeMethod = activeMethod,
+                            aetherExitCountry = settings.aetherSettings.exitLoc,
+                            onSelectAetherExit = { code ->
+                                preferencesStore.setAetherSettings(settings.aetherSettings.copy(exitLoc = code))
+                                if (isConnected && vpnState.activeMethodId == AetherEngine.ID) pendingSettingsRestart = true
+                            },
                             configCount = serverConfigs.size,
                             isTestingConfigs = isTestingConfigs,
                             protonState = protonState,

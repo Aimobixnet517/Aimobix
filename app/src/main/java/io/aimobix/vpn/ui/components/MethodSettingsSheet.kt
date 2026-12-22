@@ -914,7 +914,6 @@ fun MethodSettingsSheet(
                         var ech by remember { mutableStateOf(aetherSettings.ech) }
                         var quick by remember { mutableStateOf(aetherSettings.quickReconnect) }
                         var sniDraft by remember { mutableStateOf(aetherSettings.masqueSni) }
-                        var exitDraft by remember { mutableStateOf(aetherSettings.exitLoc) }
 
                         fun saveAether(showToast: Boolean = false) {
                             onUpdateAetherSettings(
@@ -927,7 +926,6 @@ fun MethodSettingsSheet(
                                     ech = ech,
                                     quickReconnect = quick,
                                     masqueSni = sniDraft.trim(),
-                                    exitLoc = exitDraft.trim(),
                                 ),
                             )
                             if (showToast) {
@@ -1104,33 +1102,6 @@ fun MethodSettingsSheet(
                                 )
                                 Text(
                                     text = if (isFa) "با ویرگول؛ خالی = فهرست پیش‌فرض موتور" else "Comma-separated; blank = the engine's own list",
-                                    fontSize = 10.sp,
-                                    color = AimobixColors.TextSecondary,
-                                )
-                                Text(
-                                    text = if (isFa) "کشور خروج" else "Exit country",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AimobixColors.AmberGold,
-                                )
-                                BasicTextField(
-                                    value = exitDraft,
-                                    onValueChange = {
-                                        exitDraft = it
-                                        saveAether()
-                                    },
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
-                                    cursorBrush = SolidColor(AimobixColors.AmberGold),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White.copy(alpha = 0.07f))
-                                        .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                )
-                                Text(
-                                    text = if (isFa) "مثلاً DE,SE یا !IR؛ خالی = هر کشور" else "e.g. DE,SE or !IR; blank = any country",
                                     fontSize = 10.sp,
                                     color = AimobixColors.TextSecondary,
                                 )

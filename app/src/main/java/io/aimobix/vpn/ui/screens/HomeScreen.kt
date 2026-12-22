@@ -29,10 +29,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
@@ -50,7 +56,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.aimobix.vpn.engine.aether.AetherEngine
 import io.aimobix.vpn.engine.proton.ProtonUiState
+import io.aimobix.vpn.engine.tor.TorCountries
 import io.aimobix.vpn.mozilla.MozillaEngine
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ConnectionPhase
@@ -91,6 +99,9 @@ fun HomeScreen(
     ipMethodName: String,
     otherActiveMethodName: String? = null,
     activeMethod: VpnMethodDescriptor,
+    /** Aether's exit-country policy ("" = automatic), shown and changed from the home screen. */
+    aetherExitCountry: String = "",
+    onSelectAetherExit: (String) -> Unit = {},
     configCount: Int,
     isTestingConfigs: Boolean,
     protonState: ProtonUiState,
@@ -399,6 +410,70 @@ fun HomeScreen(
                     modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.10f))
                         .clickable { onOpenMozillaAccounts() }.padding(horizontal = 16.dp, vertical = 9.dp),
                 )
+            }
+
+            // Aether's exit country lives on the home screen: tap to open the country list,
+            // tap a row to apply (the engine enforces it through the tunnel on every connect).
+            if (activeMethod.id == AetherEngine.ID) {
+                Spacer(modifier = Modifier.height(10.dp))
+                var exitOpen by remember { mutableStateOf(false) }
+                val fa = language == AppLanguage.FA
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = when {
+                            aetherExitCountry.isBlank() ->
+                                if (fa) "کشور خروجی: خودکار" else "Exit country: Automatic"
+                            else ->
+                                (if (fa) "کشور خروجی: " else "Exit country: ") +
+                                    TorCountries.label(aetherExitCountry, fa)
+                        },
+                        color = AimobixColors.TextPrimary,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                exitOpen = !exitOpen
+                            }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                    )
+                    if (exitOpen) {
+                        Column(
+                            modifier = Modifier
+                                .padding(top = 6.dp)
+                                .heightIn(max = 216.dp)
+                                .verticalScroll(rememberScrollState())
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF141826).copy(alpha = 0.92f))
+                                .padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            val context = LocalContext.current
+                            val rows = remember(context) { listOf("" to null) + TorCountries.list(context) }
+                            rows.forEach { (code, _) ->
+                                val name = if (code.isEmpty()) {
+                                    if (fa) "🌐 خودکار (هر کشوری)" else "🌐 Automatic (any country)"
+                                } else {
+                                    TorCountries.label(code, fa)
+                                }
+                                Text(
+                                    text = (if (aetherExitCountry == code) "●  " else "○  ") + name,
+                                    fontSize = 13.sp,
+                                    color = AimobixColors.TextPrimary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectAetherExit(code)
+                                            exitOpen = false
+                                        }
+                                        .padding(horizontal = 18.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Method tabs placed directly beneath the IP / auth button: Configs + Method Settings

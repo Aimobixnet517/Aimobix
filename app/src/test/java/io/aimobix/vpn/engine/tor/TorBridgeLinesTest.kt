@@ -2,6 +2,7 @@ package io.aimobix.vpn.engine.tor
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TorBridgeLinesTest {
@@ -32,5 +33,17 @@ class TorBridgeLinesTest {
         for (line in listOf("SocksPort 0", "obfs4 192.0.2.1:443", "example.org:443", "192.0.2.1:0", "192.0.2.1:65536", "192.0.2.1:443\u0000")) {
             assertThrows(IllegalArgumentException::class.java) { TorBridgeLines.parse(line) }
         }
+    }
+
+    @Test fun everyShippedDnsttLineParses() {
+        val file = listOf("src/main/assets/tor/builtin-bridges.json", "app/src/main/assets/tor/builtin-bridges.json")
+            .map { java.io.File(it) }.firstOrNull { it.exists() }
+            ?: error("builtin-bridges.json not found from ${java.io.File(".").absolutePath}")
+        val lines = Regex("\"(dnstt [^\"]+)\"").findAll(file.readText())
+            .map { it.groupValues[1] }.toList()
+        assertTrue("the shipped dnstt servers", lines.size >= 4)
+        val parsed = TorBridgeLines.parse(lines.joinToString("\n"))
+        assertEquals(lines.size, parsed.size)
+        assertTrue(parsed.all { it.transport == "dnstt" })
     }
 }

@@ -45,11 +45,14 @@ object AetherArgs {
     /**
      * Full argv for one attempt. [dns] is plain IP resolvers only — the engine's
      * `--dns` accepts `ip` / `ip:port` entries and nothing else.
+     * [scanOverride] replaces the saved scan mode for this attempt: the automatic
+     * ladder runs its rungs on a fast `turbo` pass and keeps the user's own (deeper)
+     * scan for the last rung, exactly as the Aether app's Smart Auto does.
      */
-    fun build(settings: AetherSettings, protocol: List<String>, dns: List<String> = emptyList()): List<String> {
+    fun build(settings: AetherSettings, protocol: List<String>, dns: List<String> = emptyList(), scanOverride: String? = null): List<String> {
         val args = mutableListOf("--bind", "$SOCKS_HOST:$SOCKS_PORT")
         args += protocol
-        args += when (settings.scanMode) {
+        args += when (scanOverride ?: settings.scanMode) {
             "turbo", "thorough", "verified", "ironclad" -> "--${settings.scanMode}"
             else -> "--balanced"
         }

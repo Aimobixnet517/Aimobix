@@ -1,25 +1,38 @@
 package io.aimobix.vpn.engine.aether
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.telephony.TelephonyManager
 import io.aimobix.vpn.engine.core.DnsConfigHelper
 import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.VpnMethodEngine
+import io.aimobix.vpn.engine.tor.TorSocksProbe
 import io.aimobix.vpn.model.AetherSettings
 import io.aimobix.vpn.model.DnsMode
 import io.aimobix.vpn.model.GlobalVpnPolicy
+import io.aimobix.vpn.model.IpInfo
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.mozilla.Tun2Socks
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
+import java.io.DataInputStream
 import java.io.File
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * Aether method: the Aether engine (Cloudflare WARP over MASQUE/WireGuard, with
@@ -83,6 +96,12 @@ class AetherEngine : VpnMethodEngine {
     private fun spawn(context: Context, args: List<String>): Process {
         val bin = engineBinary(context)
         check(bin.exists()) { "Aether engine binary missing: $ENGINE_BINARY (run scripts/prepare-aether-engine.sh)" }
+        // The extracted library is a program here, not just something to dlopen: without the
+        // exec bit ProcessBuilder fails with EACCES and every protocol option "errors out".
+        if (!bin.canExecute()) {
+            runCatching { bin.setExecutable(true) }
+                .onFailure { AppLog.warn(LogCategory.AETHER, "could not set the exec bit on $ENGINE_BINARY: ${it.message}") }
+        }
         val dir = workDir(context)
         val builder = ProcessBuilder(listOf(bin.absolutePath) + args)
             .directory(dir)
@@ -115,7 +134,9 @@ class AetherEngine : VpnMethodEngine {
             servingAtMs = SystemClock.elapsedRealtime()
         }
         val trimmed = line.trimStart()
-        if (trimmed.startsWith("Error:")) {
+        // A fatal engine line aborts the attempt; "panicked" catches Rust panics that
+        // never print the "Error:" prefix (they were invisible as "no tunnel in …s").
+        if (trimmed.startsWith("Error") || trimmed.contains("panicked")) {
             fatalLine = trimmed.take(400)
             AppLog.warn(LogCategory.AETHER, trimmed.take(200))
         }
@@ -219,6 +240,171 @@ class AetherEngine : VpnMethodEngine {
         return file
     }
 
+    // ------------------------------------------------------------------ smart automatic
+
+    /** What the raw network looks like before the engine launches (Smart Auto's fingerprint, subset). */
+    private data class Fingerprint(
+        val udpOk: Boolean,
+        val quicOk: Boolean,
+        val preferH2: Boolean,
+        /** Coarse network identity for the per-network protocol memory (no permissions needed). */
+        val operatorKey: String,
+    )
+
+    /**
+     * Probes the network DIRECTLY — this app's sockets are excluded from its own TUN, so these
+     * measurements always see the real operator path. All probes run in parallel; the whole
+     * stage costs one timeout at worst (~2 s).
+     *
+     *  - udp: a real DNS answer over UDP/53 — is UDP round-tripping at all?
+     *  - quic: a Version-Negotiation packet to the MASQUE gateways on UDP/443 — can QUIC work?
+     *  - cellular + MCC 432: an Iranian SIM, where QUIC is routinely throttled and the
+     *    MASQUE-over-HTTP/2 line is the one that passes (the reference app's `preferTcp`).
+     */
+    private suspend fun fingerprint(context: Context): Fingerprint = withContext(Dispatchers.IO) {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val cellular = runCatching {
+            val network = cm?.activeNetwork
+            cm != null && network != null &&
+                cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        }.getOrDefault(false)
+        val mcc = runCatching { context.getSystemService(TelephonyManager::class.java)?.networkOperator?.take(3) }
+            .getOrNull().orEmpty()
+        val iranCellular = cellular && mcc == "432"
+        val (udpOk, quicOk) = coroutineScope {
+            val u1 = async { udpDnsOk("1.1.1.1") }
+            val u2 = async { udpDnsOk("8.8.8.8") }
+            val q1 = async { quicVersionOk("162.159.198.1") }
+            val q2 = async { quicVersionOk("162.159.198.2") }
+            (u1.await() || u2.await()) to (q1.await() || q2.await())
+        }
+        val preferH2 = iranCellular || !udpOk || !quicOk
+        val operatorKey = (if (cellular) "cell:${mcc.ifBlank { "?" }}" else "wifi") + if (iranCellular) ":ir" else ""
+        AppLog.info(
+            LogCategory.AETHER,
+            "fingerprint: udp=$udpOk quic=$quicOk iranCellular=$iranCellular → preferH2=$preferH2 ($operatorKey)",
+        )
+        Fingerprint(udpOk, quicOk, preferH2, operatorKey)
+    }
+
+    /** A real A-record DNS query over UDP; any well-formed answer proves UDP survives. */
+    private fun udpDnsOk(server: String, timeoutMs: Int = 2_000): Boolean = runCatching {
+        DatagramSocket().use { sock ->
+            sock.soTimeout = timeoutMs
+            val query = byteArrayOf(
+                0x1A, 0x2B, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                7, 'e'.code.toByte(), 'x'.code.toByte(), 'a'.code.toByte(),
+                'm'.code.toByte(), 'p'.code.toByte(), 'l'.code.toByte(), 'e'.code.toByte(),
+                3, 'c'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
+                0, 0x00, 0x01, 0x00, 0x01,
+            )
+            sock.send(DatagramPacket(query, query.size, InetAddress.getByName(server), 53))
+            val buf = ByteArray(512)
+            sock.receive(DatagramPacket(buf, buf.size))
+            buf[0] == 0x1A.toByte() && buf[1] == 0x2B.toByte()
+        }
+    }.getOrDefault(false)
+
+    /**
+     * A QUIC long-header packet with a reserved version to the MASQUE gateway: a Version
+     * Negotiation answer proves UDP/443 round-trips — the precondition for MASQUE over HTTP/3.
+     */
+    private fun quicVersionOk(ip: String, timeoutMs: Int = 1_500): Boolean = runCatching {
+        DatagramSocket().use { sock ->
+            sock.soTimeout = timeoutMs
+            val packet = ByteArray(1200)
+            java.security.SecureRandom().nextBytes(packet)
+            packet[0] = (0xC0 or (packet[0].toInt() and 0x0F)).toByte()
+            packet[1] = 0x1a; packet[2] = 0x2a; packet[3] = 0x3a; packet[4] = 0x4a
+            packet[5] = 8 // destination connection id length (8 random bytes follow)
+            sock.send(DatagramPacket(packet, packet.size, InetAddress.getByName(ip), 443))
+            val buf = ByteArray(1500)
+            val reply = DatagramPacket(buf, buf.size)
+            sock.receive(reply)
+            reply.length >= 7 && (buf[0].toInt() and 0x80) != 0 &&
+                buf[1].toInt() == 0 && buf[2].toInt() == 0 && buf[3].toInt() == 0 && buf[4].toInt() == 0
+        }
+    }.getOrDefault(false)
+
+    /**
+     * The ladder for THIS network: HTTP/2 first when UDP/QUIC is unhealthy or the SIM is
+     * Iranian (the reference app's rule — h2 is the line that passed in Tehran), and the
+     * protocol that worked last time on this kind of network moved to the front, so a
+     * reconnect usually connects on the first rung.
+     */
+    private fun autoAttempts(
+        context: Context,
+        base: List<List<String>>,
+        preferH2: Boolean,
+        operatorKey: String,
+    ): List<List<String>> {
+        val ordered = if (preferH2) {
+            base.sortedByDescending { AetherArgs.label(it) == "masque·h2" }
+        } else {
+            base
+        }
+        val winner = context.getSharedPreferences(PREFS_AUTO, Context.MODE_PRIVATE)
+            .getString(operatorKey, null)
+            ?.takeIf { w -> ordered.any { AetherArgs.label(it) == w } }
+            ?: return ordered
+        val won = ordered.first { AetherArgs.label(it) == winner }
+        return listOf(won) + ordered.filterNot { AetherArgs.label(it) == winner }
+    }
+
+    // ------------------------------------------------------------------ exit IP
+
+    /**
+     * The exit address through the engine's own SOCKS listener: the app is excluded from our
+     * TUN, so a direct HTTPS lookup would read the physical line, not the tunnel (and the
+     * generic service reports nothing at all for that reason).
+     */
+    suspend fun readExitIp(timeoutMs: Int = 15_000): Result<IpInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            check(isRunning()) { "Aether is not connected" }
+            val plain = TorSocksProbe.connect(AetherArgs.SOCKS_PORT, IP_ECHO_HOST, 443, timeoutMs)
+            try {
+                val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                    .createSocket(plain, IP_ECHO_HOST, 443, true) as SSLSocket
+                tls.use { socket ->
+                    socket.soTimeout = timeoutMs
+                    socket.sslParameters = socket.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                    socket.startHandshake()
+                    socket.outputStream.write(
+                        "GET / HTTP/1.1\r\nHost: $IP_ECHO_HOST\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII),
+                    )
+                    socket.outputStream.flush()
+                    val input = DataInputStream(socket.inputStream)
+                    val head = StringBuilder()
+                    while (head.indexOf("\r\n\r\n") < 0) {
+                        val b = input.read()
+                        if (b < 0) break
+                        require(head.length < 8_192) { "IP echo headers too large" }
+                        head.append(b.toChar())
+                    }
+                    val body = StringBuilder()
+                    while (body.length < 4_096) {
+                        val b = input.read()
+                        if (b < 0) break
+                        body.append(b.toChar())
+                    }
+                    val address = body.toString().trim()
+                    require(address.isNotEmpty() && address.all { it in "0123456789abcdefABCDEF:." }) {
+                        "Invalid exit IP"
+                    }
+                    val family = if (address.contains(':')) android.system.OsConstants.AF_INET6
+                    else android.system.OsConstants.AF_INET
+                    val parsed = android.system.Os.inet_pton(family, address) ?: error("Invalid exit IP")
+                    require(!parsed.isAnyLocalAddress && !parsed.isLoopbackAddress &&
+                        !parsed.isLinkLocalAddress && !parsed.isSiteLocalAddress) { "Invalid exit IP" }
+                    if (address.contains(':')) IpInfo(ip = address, ipV6 = address)
+                    else IpInfo(ip = address, ipV4 = address)
+                }
+            } finally {
+                runCatching { plain.close() }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ engine contract
 
     override suspend fun warmUp(context: Context) = withContext(Dispatchers.IO) {
@@ -244,21 +430,49 @@ class AetherEngine : VpnMethodEngine {
 
         val settings: AetherSettings = policy.aetherSettings
         val dns = plainDns(policy)
-        val attempts = AetherArgs.ladder(settings.protocol)
-        val perAttemptMs = if (attempts.size == 1) SINGLE_ATTEMPT_MS else LADDER_ATTEMPT_MS
+        val baseAttempts = AetherArgs.ladder(settings.protocol)
+        // A single pinned protocol is the user's own choice; `auto` gets fingerprinted first.
+        val automatic = baseAttempts.size > 1
+        var netFingerprint: Fingerprint? = null
+        val attempts = if (automatic) {
+            val fp = fingerprint(context)
+            netFingerprint = fp
+            autoAttempts(context, baseAttempts, fp.preferH2, fp.operatorKey)
+        } else {
+            baseAttempts
+        }
+        if (automatic) {
+            ConnectTrace.record(
+                "Aether auto order: " + attempts.joinToString(" → ") { AetherArgs.label(it) },
+            )
+        }
         var lastError = "no attempt ran"
 
         for ((index, protocol) in attempts.withIndex()) {
-            val args = AetherArgs.build(settings, protocol, dns)
+            // Rungs run on a fast turbo scan; the final rung gets the user's own (deeper)
+            // pass — the reference app's ladder-then-deep-scan shape.
+            val scanOverride = if (automatic && index != attempts.lastIndex) "turbo" else null
+            val args = AetherArgs.build(settings, protocol, dns, scanOverride)
+            val budget = when {
+                attempts.size == 1 -> SINGLE_ATTEMPT_MS
+                index == attempts.lastIndex -> LADDER_LAST_MS
+                else -> LADDER_ATTEMPT_MS
+            }
             servingAtMs = 0L
             fatalLine = null
             synchronized(tail) { tail.clear() }
             ConnectTrace.record("Aether attempt ${index + 1}/${attempts.size}: ${args.joinToString(" ")}")
             val proc = runCatching { spawn(context, args) }.getOrElse { throw it }
-            val serving = waitServing(proc, perAttemptMs)
+            val serving = waitServing(proc, budget)
             if (serving) {
                 process = proc
                 lastProtocol = AetherArgs.label(protocol)
+                if (automatic) {
+                    netFingerprint?.let { fp ->
+                        context.getSharedPreferences(PREFS_AUTO, Context.MODE_PRIVATE)
+                            .edit().putString(fp.operatorKey, lastProtocol).apply()
+                    }
+                }
                 ConnectTrace.record("Aether tunnel serving (proto=$lastProtocol)")
                 break
             }
@@ -266,9 +480,13 @@ class AetherEngine : VpnMethodEngine {
                 ?: if (!proc.isAlive) {
                     "engine exited (code ${runCatching { proc.exitValue() }.getOrDefault(-1)})"
                 } else {
-                    "no tunnel within ${perAttemptMs / 1000}s"
+                    "no tunnel within ${budget / 1000}s"
                 }
             AppLog.warn(LogCategory.AETHER, "attempt ${index + 1} failed: $lastError")
+            // The engine's own last words: without them every failure looks identical.
+            synchronized(tail) { tail.toList().takeLast(12) }.forEach {
+                AppLog.info(LogCategory.AETHER, "engine| $it")
+            }
             stopProcess(proc)
             if (index == attempts.lastIndex) {
                 throw IllegalStateException("Aether: $lastError")
@@ -354,6 +572,13 @@ class AetherEngine : VpnMethodEngine {
         /** One pinned protocol gets a long, patient run; the auto ladder shares the budget. */
         private const val SINGLE_ATTEMPT_MS = 420_000L
         private const val LADDER_ATTEMPT_MS = 110_000L
+        /** The final rung scans deeply (the user's own scan mode), so it gets more time. */
+        private const val LADDER_LAST_MS = 150_000L
+
+        /** Per-network protocol memory: operator key → the label that connected here. */
+        private const val PREFS_AUTO = "aether_auto"
+        /** Plain-IP echo over TLS; the body IS the address, no JSON or DNS involved. */
+        private const val IP_ECHO_HOST = "api.ipify.org"
 
         /** Must equal the VpnService addAddress values (hev's tunnel.ipv4/ipv6). */
         private const val TUN_IPV4 = "10.10.14.1"

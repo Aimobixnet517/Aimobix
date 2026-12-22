@@ -83,4 +83,15 @@ class AetherArgsTest {
         assertFalse("--exit-loc" in args)
         assertFalse("--dns" in args)
     }
+
+    @Test
+    fun `a scan override wins for one ladder rung only`() {
+        val settings = AetherSettings(scanMode = "thorough")
+        val fast = AetherArgs.build(settings, AetherArgs.ladder("auto")[0], scanOverride = "turbo")
+        assertTrue("--turbo" in fast)
+        assertFalse("--thorough" in fast)
+        // The saved mode still applies when nothing overrides it.
+        val deep = AetherArgs.build(settings, AetherArgs.ladder("auto")[3])
+        assertTrue("--thorough" in deep)
+    }
 }

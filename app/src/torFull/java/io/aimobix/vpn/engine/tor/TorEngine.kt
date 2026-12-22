@@ -188,10 +188,12 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                 VpnStateBus.updateDetail("Tor · $mode · 0%")
                 bindTor(context)
                 // DNS tunnels move a few kilobytes a second, so their bootstrap is given far longer.
+                // The automatic ladder used to cap dnstt at 240 s, less than the directory fetch
+                // alone needs over a working-but-slow tunnel, so a live dnstt died before finishing.
                 val slow = mode == "dnstt"
                 socksPort = awaitCircuit(mode,
-                    if (slow) (if (automatic) 240_000L else 600_000L) else if (automatic) 90_000L else 160_000L,
-                    if (slow) 60_000L else if (automatic) 30_000L else 90_000L)
+                    if (slow) 600_000L else if (automatic) 90_000L else 160_000L,
+                    if (slow) 150_000L else if (automatic) 30_000L else 90_000L)
                 // Bootstrap alone does not prove the candidate can pass HTTPS.
                 // A failed probe must advance auto mode to the next transport.
                 TorSocksProbe.exitIp(socksPort, if (mode == "dnstt") 120_000 else 20_000)
@@ -640,7 +642,9 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
             socks = (if (established) TorClientConfig.loopbackSocksPort(control().getInfo("net/listeners/socks")) else null) ?: 0
             if (socks == 0) {
                 // Past the TLS handshake a DNS tunnel does work; the directory just takes minutes.
-                val limit = if (mode == "dnstt" && best >= 14) 240_000L else stallMs
+                // Before 14% the consensus download sits at one percentage for a long time over a
+                // slow tunnel — 60 s of no movement killed working dnstt connections mid-fetch.
+                val limit = if (mode == "dnstt") (if (best >= 14) 240_000L else 150_000L) else stallMs
                 check(SystemClock.elapsedRealtime() - changedAt < limit) { "Tor bootstrap stalled at ${best.coerceAtLeast(0)}%" }
                 delay(300)
             }

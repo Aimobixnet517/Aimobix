@@ -347,26 +347,55 @@ class AimobixVpnService : VpnService() {
             ownedMethodId = methodId
             session.publishIfCurrent { VpnStateBus.setConnecting(methodId, "Starting engine…") }
             try {
-                session.executeWithDeadline(
-                    timeoutMs = when (methodId) {
-                        "tor" -> 900_000L
-                        // Aether scans gateways and walks a protocol ladder before its tunnel serves.
-                        "aether" -> 480_000L
-                        else -> SpeedConfigProfile.CONNECT_TIMEOUT_MS
-                    },
-                    onDeadline = {
-                        val last = ConnectTrace.lastStep.value.ifBlank { "startup" }
-                        val msg = "Connection timed out at: $last"
-                        ConnectTrace.record("TIMEOUT: $msg")
-                        ConnectTrace.refreshErrorDiagnostics()
-                        VpnStateBus.setError(msg)
-                    },
-                ) {
-                    engine.start(
-                        vpnService = this@AimobixVpnService,
-                        createBuilder = { this@AimobixVpnService.Builder() },
-                        policy = policy,
-                    )
+                // First connects race the network and the engine's own warm-up: a transient
+                // failure is retried automatically instead of making the user toggle the
+                // button (Lantern once needed ~10 manual tries; every method gets this).
+                var startAttempt = 0
+                var deadlineHit = false
+                while (true) {
+                    try {
+                        session.executeWithDeadline(
+                            timeoutMs = when (methodId) {
+                                // dnstt walks a resolver scan and several slow batches after the fast
+                                // transports fail; 900 s was consumed before the tunnel could finish.
+                                "tor" -> 1_800_000L
+                                // Aether fingerprints the network, walks the protocol ladder and
+                                // finishes with the user's deep scan on the last rung.
+                                "aether" -> 600_000L
+                                else -> SpeedConfigProfile.CONNECT_TIMEOUT_MS
+                            },
+                            onDeadline = {
+                                deadlineHit = true
+                                val last = ConnectTrace.lastStep.value.ifBlank { "startup" }
+                                val msg = "Connection timed out at: $last"
+                                ConnectTrace.record("TIMEOUT: $msg")
+                                ConnectTrace.refreshErrorDiagnostics()
+                                VpnStateBus.setError(msg)
+                            },
+                        ) {
+                            engine.start(
+                                vpnService = this@AimobixVpnService,
+                                createBuilder = { this@AimobixVpnService.Builder() },
+                                policy = policy,
+                            )
+                        }
+                        break
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (failure: Throwable) {
+                        val desc = describeThrowable(failure)
+                        runCatching { stopEngine(methodId) }
+                        val retryable = !deadlineHit && startAttempt < MAX_START_RETRIES &&
+                            !userDisconnected && ownedMethodId == methodId &&
+                            !desc.contains("permission", ignoreCase = true)
+                        if (!retryable) throw failure
+                        startAttempt++
+                        ConnectTrace.record("Auto-retry $startAttempt/$MAX_START_RETRIES after: $desc")
+                        session.publishIfCurrent {
+                            VpnStateBus.setConnecting(methodId, "Retry $startAttempt/$MAX_START_RETRIES…")
+                        }
+                        delay(2_000L * startAttempt)
+                    }
                 }
                 val location = runCatching { engine.currentLocation() }.getOrDefault("")
                 val published = session.publishIfCurrent {
@@ -381,7 +410,11 @@ class AimobixVpnService : VpnService() {
                             onUnderlyingNetworkChanged(methodId, online, reason)
                         }
                     }
-                    LiveTelemetryTracker.start(probeAppRoute = methodId != MozillaEngine.ID && methodId != "tor") {
+                    // Aether's app sockets are excluded from its own TUN like Tor's and Mozilla's:
+                    // an app-route probe would measure the physical line and never see the tunnel.
+                    LiveTelemetryTracker.start(
+                        probeAppRoute = methodId != MozillaEngine.ID && methodId != "tor" && methodId != "aether",
+                    ) {
                         if (methodId == LanternEngine.ID) {
                             requestDnsFailover(this@AimobixVpnService)
                         } else {
@@ -731,6 +764,8 @@ class AimobixVpnService : VpnService() {
         private const val RECOVERY_PROBE_ATTEMPTS = 3
         private const val RECOVERY_PROBE_RETRY_MS = 4_000L
         private const val TUNNEL_RECOVERY_COOLDOWN_MS = 45_000L
+        /** Automatic retries of a failed first connect, before the user sees an error. */
+        private const val MAX_START_RETRIES = 3
 
         private val startGate = EngineStartGate()
         private val teardownScope = CoroutineScope(Dispatchers.IO + SupervisorJob())

@@ -43,15 +43,20 @@ internal object TorDnstt {
         Resolver("udp", "78.157.42.100:53"), Resolver("udp", "217.218.127.127:53"),
         Resolver("udp", "185.51.200.2:53"), Resolver("udp", "10.202.10.10:53"),
         Resolver("udp", "85.15.1.14:53"), Resolver("udp", "5.200.200.200:53"),
+        // DoH on the bare IP: on Iranian networks the hostname forms (cloudflare-dns.com,
+        // dns.google over SNI) time out while the same services answer on their IPs.
+        Resolver("doh", "https://8.8.8.8/dns-query"), Resolver("doh", "https://8.8.4.4/dns-query"),
+        Resolver("doh", "https://9.9.9.9/dns-query"),
         Resolver("udp", "4.2.2.4:53"), Resolver("udp", "208.67.222.222:53"),
         Resolver("udp", "94.140.14.14:53"), Resolver("udp", "77.88.8.8:53"),
         Resolver("udp", "1.1.1.1:53"), Resolver("udp", "8.8.8.8:53"), Resolver("udp", "9.9.9.9:53"),
         Resolver("doh", "https://cloudflare-dns.com/dns-query"), Resolver("doh", "https://dns.google/dns-query"),
         Resolver("doh", "https://dns.quad9.net/dns-query"),
-        Resolver("dot", "1.1.1.1:853"), Resolver("dot", "8.8.8.8:853"),
         // Published with the r.f14 tunnel server's bridge lines.
         Resolver("udp", "2.176.225.123:53"), Resolver("udp", "185.129.168.241:53"),
         Resolver("udp", "188.121.110.163:53"), Resolver("udp", "195.114.8.10:53"),
+        // DoT on :853 does not answer from inside Iran (measured); kept for other networks.
+        Resolver("dot", "1.1.1.1:853"), Resolver("dot", "8.8.8.8:853"),
     )
 
     /** The network's own DNS servers first: they are the ones least likely to be cut off. */
@@ -264,9 +269,18 @@ internal object TorDnstt {
      * What Orbot does: many lines at once, every server through many DNS servers, and Tor keeps
      * whichever carries data. It needs no probe to succeed first, so it still works where the
      * probe's small questions are lost. Each line gets its own placeholder address.
+     *
+     * The resolvers proven to work on this network (all DoH candidates, which are few) are always
+     * in the pool — a random sample of ten out of forty used to drop them, and with them the only
+     * path that carried the tunnel. They lead the pool so every spray round uses them.
      */
-    fun spray(context: Context, bridges: List<TorBridgeLines.Bridge>): List<TorBridgeLines.Bridge> =
-        sprayLines(bridges, (resolvers(context).shuffled().take(10) + regional(context, SPRAY_LINES)).distinct().shuffled())
+    fun spray(context: Context, bridges: List<TorBridgeLines.Bridge>): List<TorBridgeLines.Bridge> {
+        val own = resolvers(context)
+        val guaranteed = own.filter { it.type == "doh" }
+        val rest = (own.filter { it !in guaranteed }.shuffled().take(8) + regional(context, SPRAY_LINES))
+            .distinct().shuffled()
+        return sprayLines(bridges, (guaranteed + rest))
+    }
 
     fun sprayLines(bridges: List<TorBridgeLines.Bridge>, pool: List<Resolver>): List<TorBridgeLines.Bridge> {
         val servers = bridges.distinctBy { argument(it, "domain") }.filter { argument(it, "domain") != null }
