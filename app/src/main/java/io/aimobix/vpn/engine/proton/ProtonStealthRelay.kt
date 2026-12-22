@@ -463,8 +463,9 @@ class ProtonStealthRelay(
                 val connectMs = if (lane.isIpv6) CONNECT_V6_MS else CONNECT_V4_MS
                 sock.connect(InetSocketAddress(host, lane.tlsPort), connectMs)
                 sock.soTimeout = TLS_HANDSHAKE_MS
-                // The user's name first (SNI setting), a random one if that does not get through.
-                val chosen = SniShield.load(appCtx).takeIf { it.enabled && attempt == 0 }?.sni
+                // The user's name first, but only one the SNI test got through with; else random.
+                val chosen = SniShield.load(appCtx)
+                    .takeIf { it.enabled && attempt == 0 && SniShield.verified(appCtx, "proton", it.sni) }?.sni
                 val sni = chosen ?: randomServerName()
                 val ssl: SSLSocket = if (lane.fragmentTls) {
                     val (fragSsl, closable) = wrapWithFragmentedTls(

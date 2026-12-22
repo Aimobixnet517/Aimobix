@@ -18,14 +18,23 @@ object SniShield {
     data class Suggestion(val sni: String, val iranian: Boolean)
 
     /** Names filters are reluctant to block. Which works depends on the network: use the test. */
-    val SUGGESTIONS = listOf(Suggestion("www.hcaptcha.com", false), Suggestion("www.digikala.com", true))
+    val SUGGESTIONS = listOf(
+        Suggestion("www.digikala.com", true), Suggestion("www.aparat.com", true), Suggestion("snapp.ir", true),
+        Suggestion("www.microsoft.com", false), Suggestion("auth.vercel.com", false),
+        Suggestion("www.hcaptcha.com", false),
+    )
 
     enum class Strategy(val id: String) {
         FAKE("fake"), FAKE_NEAR("fake-near"), DISORDER("disorder"), RECORD("record"), FAKE_RECORD("fake-record");
 
-        fun arguments(sni: String): List<String> {
+        /**
+         * With [fallback] a connection is first made untouched and reshaped only if it is reset or
+         * times out, so turning the setting on cannot break what already works. The test forces it.
+         */
+        fun arguments(sni: String, fallback: Boolean): List<String> {
             val fake = listOf("--fake", "-1", "--fake-sni", sni)
-            return listOf("--proto", "tls") + when (this) {
+            val first = if (fallback) listOf("--tcp-timeout", "5", "--auto", "torst,ssl_err") else emptyList()
+            return first + listOf("--proto", "tls") + when (this) {
                 FAKE -> fake + listOf("--ttl", "8")
                 FAKE_NEAR -> fake + listOf("--ttl", "4")
                 DISORDER -> listOf("--disorder", "1")
@@ -63,17 +72,27 @@ object SniShield {
             .apply()
     }
 
+    /** What the test got through with: "name" (the site itself) or "proton". */
+    fun verified(context: Context, what: String, sni: String): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("verified_$what", null) == sni
+
+    fun setVerified(context: Context, what: String, sni: String, works: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (works) prefs.edit().putString("verified_$what", sni).apply()
+        else if (verified(context, what, sni)) prefs.edit().remove("verified_$what").apply()
+    }
+
     private var process: Process? = null
     private var running: Pair<List<String>, Int>? = null
 
     private fun executable(context: Context) = File(context.applicationInfo.nativeLibraryDir, "libciadpi.so")
 
     /** Starts one private proxy; the caller destroys it. Used by the test and by [port]. */
-    fun launch(context: Context, sni: String, strategy: Strategy): Pair<Process, Int> {
+    fun launch(context: Context, sni: String, strategy: Strategy, fallback: Boolean): Pair<Process, Int> {
         val binary = executable(context)
         check(binary.isFile) { "The SNI component is not included in this build" }
         val port = ServerSocket(0).use { it.localPort }
-        val child = ProcessBuilder(listOf(binary.absolutePath, "--ip", "127.0.0.1", "--port", "$port") + strategy.arguments(sni))
+        val child = ProcessBuilder(listOf(binary.absolutePath, "--ip", "127.0.0.1", "--port", "$port") + strategy.arguments(sni, fallback))
             .redirectErrorStream(true)
             .redirectOutput(File(context.cacheDir, "sni-proxy.log"))
             .start()
@@ -98,12 +117,12 @@ object SniShield {
             stop()
             return null
         }
-        val wanted = settings.strategy.arguments(settings.sni)
+        val wanted = settings.strategy.arguments(settings.sni, true)
         running?.let { (arguments, port) ->
             if (arguments == wanted && runCatching { process?.exitValue() }.isFailure) return port
         }
         stop()
-        return runCatching { launch(context, settings.sni, settings.strategy) }
+        return runCatching { launch(context, settings.sni, settings.strategy, fallback = true) }
             .onFailure { AppLog.warn(LogCategory.NET, "SNI proxy: ${it.message}") }
             .getOrNull()
             ?.let { (child, port) ->

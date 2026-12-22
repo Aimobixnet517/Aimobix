@@ -30,7 +30,8 @@ object SniProbe {
 
     /** Milliseconds, or null when it failed. */
     data class Result(val method: String, val without: Long?, val with: Long?)
-    data class Report(val results: List<Result>, val strategy: SniShield.Strategy?)
+    /** [name] is the time to reach the chosen name's own site, null when it is blocked here. */
+    data class Report(val results: List<Result>, val strategy: SniShield.Strategy?, val name: Long?)
 
     private class Target(val method: String, val urls: List<String>)
 
@@ -101,13 +102,18 @@ object SniProbe {
      * Tries every strategy and keeps the one that reaches the most methods, then the fastest.
      * [protonServers] are entry addresses from the saved Proton list; empty when there is none.
      */
-    suspend fun run(context: Context, sni: String, protonServers: List<String>): Report = withContext(Dispatchers.IO) {
+    suspend fun run(
+        context: Context,
+        sni: String,
+        protonServers: List<String>,
+        strategies: List<SniShield.Strategy> = SniShield.Strategy.entries,
+    ): Report = withContext(Dispatchers.IO) {
         val targets = targets(context)
         val plain = coroutineScope { targets.map { async { best(it.urls, null) } }.awaitAll() }
         var chosen: SniShield.Strategy? = null
         var chosenTimes: List<Long?> = targets.map { null }
-        for (strategy in SniShield.Strategy.entries) {
-            val (child, port) = SniShield.launch(context, sni, strategy)
+        for (strategy in strategies) {
+            val (child, port) = SniShield.launch(context, sni, strategy, fallback = false)
             val times = try {
                 coroutineScope { targets.map { async { best(it.urls, port) } }.awaitAll() }
             } finally {
@@ -131,6 +137,9 @@ object SniProbe {
             val random = { (1..9).map { ('a'..'z').random() }.joinToString("") + ".com" }
             results.add(Result("proton", reach(random), reach { sni }))
         }
-        Report(results, chosen)
+        val name = handshake("https://$sni/", null)
+        SniShield.setVerified(context, "name", sni, name != null)
+        results.find { it.method == "proton" }?.let { SniShield.setVerified(context, "proton", sni, it.with != null) }
+        Report(results, chosen, name)
     }
 }

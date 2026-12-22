@@ -13,6 +13,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +49,9 @@ fun SniSettingsContent(isFa: Boolean) {
     var testing by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<SniProbe.Report?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
+    var testedSni by remember { mutableStateOf("") }
+    // One line of result beside each button that was tested, keyed by name or technique.
+    val outcomes = remember { mutableStateMapOf<String, String>() }
 
     fun t(fa: String, en: String) = if (isFa) fa else en
     fun update(next: SniShield.Settings) {
@@ -58,6 +62,46 @@ fun SniSettingsContent(isFa: Boolean) {
         draft = sni
         report = null
         update(settings.copy(sni = sni))
+    }
+
+    suspend fun protonServers(): List<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            ProtonStore.init(context)
+            ProtonStore.getServers().map { it.entryIp }.filter { it.isNotBlank() }.distinct()
+        }.getOrDefault(emptyList())
+    }
+
+    fun summary(result: SniProbe.Report): String {
+        val name = if (result.name != null) t("✓ نام باز است", "✓ name open") else t("✗ نام مسدود است", "✗ name blocked")
+        return name + result.results.joinToString("") {
+            val method = when (it.method) { "tor" -> "Tor"; "mozilla" -> "Mozilla"; else -> "Proton" }
+            " · $method ${if (it.with != null) "✓ ${it.with}ms" else "✗"}"
+        }
+    }
+
+    /** Tests one name with [strategies]; [key] is the button the result is shown beside. */
+    fun test(key: String, sni: String, strategies: List<SniShield.Strategy>, apply: Boolean) {
+        testing = true
+        failure = null
+        outcomes[key] = t("در حال تست…", "Testing…")
+        scope.launch {
+            runCatching { SniProbe.run(context, sni, protonServers(), strategies) }
+                .onSuccess { result ->
+                    outcomes[key] = summary(result)
+                    if (apply) {
+                        report = result
+                        testedSni = sni
+                        result.strategy?.let { update(settings.copy(strategy = it)) }
+                    }
+                    AppLog.info(LogCategory.NET, "SNI test $sni · ${strategies.joinToString(",") { it.id }} · " +
+                        "name=${result.name} · " + result.results.joinToString(" · ") { "${it.method}: ${it.without} → ${it.with}" })
+                }
+                .onFailure {
+                    outcomes.remove(key)
+                    failure = it.message
+                }
+            testing = false
+        }
     }
 
     @Composable
@@ -83,10 +127,17 @@ fun SniSettingsContent(isFa: Boolean) {
             Text(t("روشن کردن ضدفیلتر SNI", "Use SNI protection"), fontSize = 13.sp, color = AimobixColors.TextPrimary)
             Switch(checked = settings.enabled, onCheckedChange = { update(settings.copy(enabled = it)) })
         }
-        note(t("از اتصال بعدی اعمال می‌شود.", "Applies from the next connection."))
+        note(t("از اتصال بعدی اعمال می‌شود و چیزی را خراب نمی‌کند: Tor اول بدون تغییر وصل می‌شود و فقط اگر قطع شد SNI را به کار می‌برد؛ Proton و Mozilla فقط نامی را استفاده می‌کنند که تست آن موفق بوده.",
+            "Applies from the next connection and is made not to break anything: Tor connects untouched first and reshapes only when cut off; Proton and Mozilla use only a name that passed the test."))
         SniShield.SUGGESTIONS.forEach { suggestion ->
-            val kind = if (suggestion.iranian) t("پیشنهاد ایرانی", "Iranian suggestion") else t("پیشنهاد خارجی", "Foreign suggestion")
-            chip("$kind: ${suggestion.sni}", settings.sni == suggestion.sni, Modifier.fillMaxWidth()) { choose(suggestion.sni) }
+            val kind = if (suggestion.iranian) t("ایرانی", "Iranian") else t("خارجی", "Foreign")
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                chip("$kind: ${suggestion.sni}", settings.sni == suggestion.sni, Modifier.weight(1f)) { choose(suggestion.sni) }
+                chip(t("تست", "Test"), false, enabled = !testing) {
+                    test(suggestion.sni, suggestion.sni, listOf(settings.strategy), apply = false)
+                }
+            }
+            outcomes[suggestion.sni]?.let { note(it) }
         }
         BasicTextField(
             value = draft,
@@ -104,43 +155,37 @@ fun SniSettingsContent(isFa: Boolean) {
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         )
         if (SniShield.cleanSni(draft) == null) note(t("نام دامنه معتبر نیست.", "Not a valid host name."))
-        note(t("روش (دکمه تست بهترین را خودش انتخاب می‌کند):", "Technique (the test picks the best one):"))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-            SniShield.Strategy.entries.forEach { strategy ->
+        chip(t("تست همین نام", "Test this name"), false, Modifier.fillMaxWidth(),
+            enabled = !testing && SniShield.cleanSni(draft) != null) {
+            test("custom", settings.sni, listOf(settings.strategy), apply = false)
+        }
+        outcomes["custom"]?.let { note(it) }
+        note(t("روش‌ها (هر کدام را جدا تست کنید، یا بگذارید تست کلی بهترین را انتخاب کند):",
+            "Techniques (test each one, or let the full test pick the best):"))
+        SniShield.Strategy.entries.forEach { strategy ->
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 chip(strategy.id, settings.strategy == strategy, Modifier.weight(1f)) { update(settings.copy(strategy = strategy)) }
+                chip(t("تست", "Test"), false, enabled = !testing) {
+                    test("strategy-${strategy.id}", settings.sni, listOf(strategy), apply = false)
+                }
             }
+            outcomes["strategy-${strategy.id}"]?.let { note(it) }
         }
         chip(
-            if (testing) t("در حال تست… (تا یک دقیقه)", "Testing… (up to a minute)") else t("تست روی همه روش‌ها", "Test on every method"),
+            if (testing) t("در حال تست…", "Testing…") else t("تست کلی و انتخاب بهترین روش", "Full test and pick the best technique"),
             selected = true,
             modifier = Modifier.fillMaxWidth(),
             enabled = !testing && SniShield.cleanSni(draft) != null,
         ) {
-            testing = true
             report = null
-            failure = null
-            val sni = settings.sni
-            scope.launch {
-                runCatching {
-                    val proton = withContext(Dispatchers.IO) {
-                        runCatching {
-                            ProtonStore.init(context)
-                            ProtonStore.getServers().map { it.entryIp }.filter { it.isNotBlank() }.distinct()
-                        }.getOrDefault(emptyList())
-                    }
-                    SniProbe.run(context, sni, proton)
-                }.onSuccess { result ->
-                    report = result
-                    result.strategy?.let { update(settings.copy(strategy = it)) }
-                    AppLog.info(LogCategory.NET, "SNI test $sni · best=${result.strategy?.id} · " +
-                        result.results.joinToString(" · ") { "${it.method}: ${it.without} → ${it.with}" })
-                }.onFailure { failure = it.message }
-                testing = false
-            }
+            test("all", settings.sni, SniShield.Strategy.entries, apply = true)
         }
+        outcomes["all"]?.let { note(it) }
         failure?.let { note(t("تست انجام نشد: ", "Test failed: ") + it) }
         report?.let { result ->
             fun show(time: Long?) = if (time == null) "✗" else "✓ $time ms"
+            note(testedSni + if (result.name != null) t(" از این شبکه باز است.", " is reachable from this network.")
+                else t(" از این شبکه مسدود است؛ نام دیگری انتخاب کنید.", " is blocked on this network; pick another name."))
             result.results.forEach {
                 val name = when (it.method) { "tor" -> "Tor"; "mozilla" -> "Mozilla"; else -> "Proton" }
                 Text(

@@ -34,6 +34,17 @@ class TorDnsAndRouteTest {
         assertTrue(label.all { it in "abcdefghijklmnopqrstuvwxyz234567" })
     }
 
+    @Test fun triesDifferentKindsOfResolverInTurn() {
+        fun line(domain: String, resolver: String) =
+            TorBridgeLines.parse("dnstt 192.0.2.4:1 $fp pubkey=ab domain=$domain $resolver").single()
+        val batches = TorDnstt.batches(listOf(
+            line("a.example.net", "udp=1.1.1.1:53"), line("a.example.net", "udp=8.8.8.8:53"),
+            line("a.example.net", "doh=https://dns.google/dns-query"), line("b.example.net", "udp=9.9.9.9:53"),
+        ))
+        assertEquals(listOf(2, 1, 1), batches.map { it.size })
+        assertEquals(listOf("udp", "doh", "udp"), batches.map { TorDnstt.resolverOf(it.first())?.type })
+    }
+
     @Test fun findsCountriesInOnePass() {
         val lines = sequenceOf("# comment", "16777216,16777471,AU", "134744064,134744319,US")
         assertEquals(

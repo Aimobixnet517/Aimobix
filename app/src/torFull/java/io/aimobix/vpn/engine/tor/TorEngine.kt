@@ -108,18 +108,36 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         var lastError: Throwable? = null
         var socksPort = 0
         TorProgress.reset()
+        // Each attempt is a transport and, for dnstt, the bridge lines to use; null means look now.
+        val attempts = ArrayDeque<Pair<String, List<TorBridgeLines.Bridge>?>>()
         for (mode in modes) {
+            if (mode == "dnstt") {
+                // Lines that already worked (or the user's pick) first, without waiting for a scan.
+                val good = runCatching { TorBridgeLines.parse(prefs.getString(KEY_DNSTT_GOOD, "").orEmpty()) }
+                    .getOrDefault(emptyList())
+                if (good.isNotEmpty()) attempts.add(mode to good)
+                if (!automatic) TorSettingsStore.pinned(context, mode)?.let { attempts.add(mode to listOf(it)) }
+            }
+            attempts.add(mode to null)
+        }
+        while (attempts.isNotEmpty()) {
+            val (mode, batch) = attempts.removeFirst()
             try {
+                if (mode == "dnstt" && batch == null) {
+                    VpnStateBus.updateDetail("Tor · dnstt · searching DNS servers…")
+                    val found = TorDnstt.usable(context, catalog.byTransport[mode].orEmpty(), everyPair = true)
+                    val batches = TorDnstt.batches(found.map { it.first })
+                    require(batches.isNotEmpty()) { "No DNS resolver on this network reaches the dnstt server" }
+                    batches.asReversed().forEach { attempts.addFirst(mode to it) }
+                    continue
+                }
                 TorProgress.update(mode, 0, "starting")
                 io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET, "Tor trying transport: $mode")
                 val bridges = when (mode) {
                     TorSettingsStore.DIRECT -> emptyList()
                     TorSettingsStore.CUSTOM -> TorBridgeLines.parse(settings.bridgeLines)
-                    else -> pickBridges(context, mode, catalog.byTransport[mode].orEmpty(), pinned = !automatic)
-                        .also { require(it.isNotEmpty()) {
-                            if (mode == "dnstt") "No DNS resolver on this network reaches the dnstt server"
-                            else "No $mode bridges available"
-                        } }
+                    else -> batch ?: pickBridges(context, mode, catalog.byTransport[mode].orEmpty(), pinned = !automatic)
+                        .also { require(it.isNotEmpty()) { "No $mode bridges available" } }
                 }
                 usedBridges = bridges.mapNotNull { bridge -> fingerprintOf(bridge)?.let { it to bridge } }.toMap()
                 // Only these speak TLS to a name a filter can read; the others do not use the SNI setting.
@@ -132,17 +150,22 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                 // A DNS tunnel has one slow path: longer circuit timeouts, and no second (conflux) leg.
                 writeTorConfig(context, if (mode != "dnstt") section else section + listOf(
                     "LearnCircuitBuildTimeout 0", "CircuitBuildTimeout 120", "SocksTimeout 120", "ConfluxEnabled 0"))
+                if (mode == "dnstt") io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET,
+                    "Tor dnstt trying" + bridges.joinToString("") {
+                        " · ${TorDnstt.argument(it, "domain")} via ${TorDnstt.resolverOf(it)?.argument}" })
                 VpnStateBus.updateDetail("Tor · $mode · 0%")
                 bindTor(context)
                 // DNS tunnels move a few kilobytes a second, so their bootstrap is given far longer.
                 val slow = mode == "dnstt"
                 socksPort = awaitCircuit(mode,
                     if (slow) (if (automatic) 240_000L else 600_000L) else if (automatic) 90_000L else 160_000L,
-                    if (slow) (if (automatic) 120_000L else 240_000L) else if (automatic) 30_000L else 90_000L)
+                    if (slow) 60_000L else if (automatic) 30_000L else 90_000L)
                 // Bootstrap alone does not prove the candidate can pass HTTPS.
                 // A failed probe must advance auto mode to the next transport.
                 TorSocksProbe.exitIp(socksPort, if (mode == "dnstt") 120_000 else 20_000)
                 selectedMode = mode
+                if (mode == "dnstt") prefs.edit()
+                    .putString(KEY_DNSTT_GOOD, bridges.joinToString("\n") { it.torrc.removePrefix("Bridge ") }).apply()
                 if (automatic) prefs.edit().putString(KEY_WINNER, mode).apply()
                 break
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -153,6 +176,10 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                 lastError = error
                 socksPort = 0
                 TorProgress.fail(mode, error.message.orEmpty())
+                if (mode == "dnstt") {
+                    if (batch != null) prefs.edit().remove(KEY_DNSTT_GOOD).apply()
+                    logTransportTail(context)
+                }
                 io.aimobix.vpn.service.AppLog.warn(io.aimobix.vpn.model.LogCategory.NET, "Tor $mode failed: ${error.message}")
                 stopTorAndTransports(context)
                 check(!shutdownUnconfirmed) { "Tor native shutdown could not be confirmed; restart the app" }
@@ -166,7 +193,8 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
             setExitNodes(settings.exitCountry)
         }
         pinnedExit = null
-        val pinned = settings.stableIp && pinExit(context, socksPort, settings.exitCountry)
+        // Over a DNS tunnel the extra circuits and downloads would cost more than they give.
+        val pinned = settings.stableIp && selectedMode != "dnstt" && pinExit(context, socksPort, settings.exitCountry)
         if (!pinned && settings.exitCountry.isNotEmpty()) {
             val ok = (1..2).any { runCatching { TorSocksProbe.exitIp(socksPort, 25_000) }.isSuccess }
             check(ok) { "No working Tor exit in ${settings.exitCountry}; choose another country" }
@@ -192,8 +220,8 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         check(started) { "Tor TUN bridge did not start" }
         delay(250)
         check(Tun2Socks.running) { "Tor TUN bridge stopped during startup" }
-        val latency = TorSocksProbe.measure(socksPort, 20_000)
-        VpnStateBus.updatePingMs(latency)
+        // Tor has already carried HTTPS above; a slow ping here must not throw the connection away.
+        VpnStateBus.updatePingMs(runCatching { TorSocksProbe.measure(socksPort, 20_000) }.getOrDefault(-1L))
         activeSocksPort = socksPort
         running.set(true)
         TorProgress.update(selectedMode, 100, "connected")
@@ -257,8 +285,11 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
             "Tor $mode bridges reachable: ${reachable.size}/${sample.size}")
         // The fastest, plus random ones: censors often let TCP through to the best-known bridges
         // and then stall the handshake, so Tor needs more than those to choose from.
-        val fastest = reachable.take(5)
-        return (fastest + reachable.drop(5).shuffled().take(5)).map { it.first }.ifEmpty { sample.take(12) }
+        // obfs4 bridges with iat-mode 1 or 2 add delays on purpose, which costs much of the speed.
+        val quick = reachable.filterNot { "iat-mode=1" in it.first.torrc || "iat-mode=2" in it.first.torrc }
+        val usable = if (quick.size >= 4) quick else reachable
+        val fastest = usable.take(5)
+        return (fastest + usable.drop(5).shuffled().take(5)).map { it.first }.ifEmpty { sample.take(12) }
     }
 
     override val isTorConnected: Boolean get() = running.get()
@@ -317,7 +348,8 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
             val saved = prefs.getString(key, null)?.takeIf { fp -> fp != exclude && pool.any { it.fingerprint == fp } }
             if (saved != null) {
                 setExit(saved)
-                if (works()) { pinnedExit = saved; return true }
+                // The same IP is kept only while that exit is still fast enough to be usable.
+                if ((TorSocksProbe.speed(socksPort) ?: 0) >= MIN_EXIT_KBPS) { pinnedExit = saved; return true }
             }
             VpnStateBus.updateDetail("Tor · choosing a fast exit…")
             val candidates = pool.filter { it.fingerprint != exclude && it.fingerprint != saved }
@@ -333,15 +365,21 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                     }
                 }.awaitAll().filterNotNull().sortedBy { it.second }
             }
+            VpnStateBus.updateDetail("Tor · measuring exit speed…")
+            var best: Pair<TorRelayDirectory.Relay, Int>? = null
             for ((exit, _) in timed.take(3)) {
                 setExit(exit.fingerprint)
-                if (works()) {
-                    pinnedExit = exit.fingerprint
-                    prefs.edit().putString(key, exit.fingerprint).apply()
-                    io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET,
-                        "Tor exit held to ${exit.nickname} (${exit.fingerprint.take(6)}); the IP stays the same")
-                    return true
-                }
+                val speed = TorSocksProbe.speed(socksPort) ?: if (works()) 0 else null
+                if (speed != null && speed > (best?.second ?: -1)) best = exit to speed
+                if (speed != null && speed >= GOOD_EXIT_KBPS) break
+            }
+            best?.let { (exit, speed) ->
+                setExit(exit.fingerprint)
+                pinnedExit = exit.fingerprint
+                prefs.edit().putString(key, exit.fingerprint).apply()
+                io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET,
+                    "Tor exit held to ${exit.nickname} (${exit.fingerprint.take(6)}) at $speed KB/s; the IP stays the same")
+                return true
             }
             setExitNodes(country)
             false
@@ -478,6 +516,15 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         } finally { request.recycle(); response.recycle() }
     }
 
+    /** The transports' own log: the only place a DNS tunnel says why it failed. */
+    private fun logTransportTail(context: Context) {
+        runCatching {
+            File(context.noBackupFilesDir, "tor-pt").listFiles { file -> file.name.endsWith(".log") }.orEmpty()
+                .flatMap { it.readLines().takeLast(12) }
+                .forEach { io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET, "pt: ${it.take(220)}") }
+        }
+    }
+
     private fun writeTorConfig(context: Context, section: List<String>) {
         // Always loaded: live country switching and the country list need GeoIP.
         val geoIp = run {
@@ -544,7 +591,9 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
             val established = control().getInfo("status/circuit-established")?.trim()?.trim('"') == "1"
             socks = (if (established) TorClientConfig.loopbackSocksPort(control().getInfo("net/listeners/socks")) else null) ?: 0
             if (socks == 0) {
-                check(SystemClock.elapsedRealtime() - changedAt < stallMs) { "Tor bootstrap stalled at ${best.coerceAtLeast(0)}%" }
+                // Past the TLS handshake a DNS tunnel does work; the directory just takes minutes.
+                val limit = if (mode == "dnstt" && best >= 14) 240_000L else stallMs
+                check(SystemClock.elapsedRealtime() - changedAt < limit) { "Tor bootstrap stalled at ${best.coerceAtLeast(0)}%" }
                 delay(300)
             }
         }
@@ -608,6 +657,9 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         const val ID = "tor"
         private const val KEY_WINNER = "winning_transport"
         private val SNI_TRANSPORTS = setOf("webtunnel", "meek_lite", "snowflake")
+        private const val KEY_DNSTT_GOOD = "dnstt_good"
+        private const val MIN_EXIT_KBPS = 60
+        private const val GOOD_EXIT_KBPS = 250
         private val AUTO_ORDER = listOf("obfs4", "snowflake", "webtunnel", "meek", "dnstt")
         private fun tunnelConfig(port: Int) = """
             tunnel:

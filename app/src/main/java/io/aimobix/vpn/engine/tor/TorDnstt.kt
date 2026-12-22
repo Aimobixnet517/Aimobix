@@ -66,6 +66,15 @@ internal object TorDnstt {
         return (system + PUBLIC).distinct()
     }
 
+    /**
+     * A sample of the DNS servers inside Iran that Orbot ships for dnstt. Public resolvers are often
+     * cut off there while some provider's own server still forwards the tunnel's queries.
+     */
+    private fun regional(context: Context, count: Int): List<Resolver> = runCatching {
+        context.assets.open("tor/dns-ir.txt").bufferedReader().use { it.readLines() }
+            .filter { it.isNotBlank() }.shuffled().take(count).map { Resolver("udp", "${it.trim()}:53") }
+    }.getOrDefault(emptyList())
+
     fun argument(bridge: TorBridgeLines.Bridge, name: String): String? = bridge.torrc.split(' ')
         .firstOrNull { it.startsWith("$name=") }?.substringAfter('=')?.takeIf { it.isNotEmpty() }
 
@@ -210,30 +219,51 @@ internal object TorDnstt {
         context: Context,
         bridges: List<TorBridgeLines.Bridge>,
         everyPair: Boolean = false,
-    ): List<Pair<TorBridgeLines.Bridge, Long>> = withContext(Dispatchers.IO) {
-        val candidates = (bridges.mapNotNull { resolverOf(it) } + resolvers(context)).distinct()
+        verifiedOnly: Boolean = false,
+    ): List<Pair<TorBridgeLines.Bridge, Long>> = withContext(Dispatchers.IO.limitedParallelism(96)) {
+        val preferred = (bridges.mapNotNull { resolverOf(it) } + resolvers(context)).distinct()
+        val candidates = (preferred + regional(context, 90)).distinct()
         val servers = bridges.distinctBy { argument(it, "domain") }
         val perServer = coroutineScope {
             servers.map { bridge ->
                 async {
-                    val domain = argument(bridge, "domain") ?: return@async emptyList()
+                    val domain = argument(bridge, "domain") ?: return@async emptyList<Pair<Resolver, Probe>>() to bridge
                     val answered = candidates.map { resolver ->
                         async {
                             val first = probe(resolver, domain)
-                            val result = if (first?.tunnel == true) first else probe(resolver, domain) ?: first
+                            // A second try for the likely ones: one lost datagram must not drop them.
+                            val result = if (first?.tunnel == true || resolver !in preferred) first
+                                else probe(resolver, domain) ?: first
                             result?.let { resolver to it }
                         }
                     }.awaitAll().filterNotNull()
-                    val verified = answered.filter { it.second.tunnel }
-                    AppLog.info(LogCategory.NET, "dnstt $domain: ${verified.size} resolver(s) reach the tunnel, " +
-                        "${answered.size} answer at all, ${candidates.size} tried")
-                    verified.ifEmpty { answered }.sortedBy { it.second.millis }
-                        .map { withResolver(bridge, it.first) to it.second.millis }
+                    AppLog.info(LogCategory.NET, "dnstt $domain: ${answered.count { it.second.tunnel }} resolver(s) " +
+                        "reach the tunnel, ${answered.size} answer at all, ${candidates.size} tried")
+                    answered to bridge
                 }
             }.awaitAll()
         }
-        if (everyPair) perServer.flatten().sortedBy { it.second }
+        // A server nothing reaches is left out as long as another one is reached.
+        val anyVerified = perServer.any { (answered, _) -> answered.any { it.second.tunnel } }
+        val lines = perServer.map { (answered, bridge) ->
+            answered.filter { it.second.tunnel || (!anyVerified && !verifiedOnly) }.sortedBy { it.second.millis }
+                .map { withResolver(bridge, it.first) to it.second.millis }
+        }
+        if (everyPair) lines.flatten().sortedBy { it.second }
         // Tor treats two lines with one fingerprint as the same bridge, so one line per server.
-        else perServer.mapIndexedNotNull { index, list -> list.getOrNull(index % maxOf(1, minOf(2, list.size))) }
+        else lines.mapNotNull { it.firstOrNull() }
+    }
+
+    /**
+     * Sets of bridge lines to try one after another. A resolver that passes the small probe may
+     * still drop large replies, so only a bootstrap shows which one really carries Tor. Each set
+     * holds one line per server, and consecutive sets alternate udp, DoH and DoT.
+     */
+    fun batches(lines: List<TorBridgeLines.Bridge>, limit: Int = 6): List<List<TorBridgeLines.Bridge>> {
+        val perServer = lines.groupBy { argument(it, "domain") }.values.map { list ->
+            val kinds = list.groupBy { resolverOf(it)?.type }.values.toList()
+            (0 until (kinds.maxOfOrNull { it.size } ?: 0)).flatMap { index -> kinds.mapNotNull { it.getOrNull(index) } }
+        }
+        return (0 until limit).map { index -> perServer.mapNotNull { it.getOrNull(index) } }.filter { it.isNotEmpty() }
     }
 }

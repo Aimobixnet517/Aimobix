@@ -1,5 +1,8 @@
 package io.aimobix.vpn.ui.components
 
+import androidx.compose.material3.TextButton
+import io.aimobix.vpn.engine.tor.TorSocksProbe
+import io.aimobix.vpn.engine.tor.TorTransportCheck
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -63,6 +66,9 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit, onRe
     val pings = remember { mutableStateMapOf<String, Long>() }
     var bridges by remember { mutableStateOf(emptyList<Pair<TorBridgeLines.Bridge, Long>>()) }
     var finding by remember { mutableStateOf(false) }
+    val checks = remember { mutableStateMapOf<String, String>() }
+    var checking by remember { mutableStateOf<String?>(null) }
+    var speed by remember { mutableStateOf("") }
     var bridgeMessage by remember { mutableStateOf("") }
     var pinned by remember { mutableStateOf(TorSettingsStore.pinned(context, initial.mode)) }
     var stableIp by remember { mutableStateOf(initial.stableIp) }
@@ -104,6 +110,37 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit, onRe
             } finally {
                 changingExit = false
             }
+        }
+    }
+
+    fun check(item: String) {
+        checking = item
+        checks[item] = if (fa) "در حال تست…" else "Testing…"
+        scope.launch {
+            try {
+                val found = TorTransportCheck.run(context, item)
+                checks[item] = when {
+                    found.reachable == 0 -> if (fa) "✗ چیزی در دسترس نیست (از ${found.tried})" else "✗ nothing reachable (of ${found.tried})"
+                    else -> "✓ ${found.reachable}/${found.tried}" +
+                        (if (fa) " در دسترس · " else " reachable · ") + "${found.fastestMs} ms"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                checks[item] = "✗ " + e.message.orEmpty()
+            } finally {
+                checking = null
+            }
+        }
+    }
+
+    fun measureSpeed() {
+        val port = engine?.torSocksPort ?: return
+        speed = "…"
+        scope.launch {
+            val kbps = withContext(Dispatchers.IO) { TorSocksProbe.speed(port) }
+            speed = if (kbps == null) (if (fa) "✗ دانلود انجام نشد" else "✗ download failed")
+                else "$kbps KB/s"
         }
     }
 
@@ -229,8 +266,9 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit, onRe
             }
             Text(if (fa) "پروتکل" else "Protocol", fontSize = 14.sp)
             TorSettingsStore.modes.filter { it != TorSettingsStore.CUSTOM }.forEach { item ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Row(
-                    Modifier.fillMaxWidth().clickable {
+                    Modifier.weight(1f).clickable {
                         if (mode == item) return@clickable
                         mode = item
                         bridges = emptyList()
@@ -245,8 +283,26 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit, onRe
                     Column(Modifier.padding(start = 10.dp)) {
                         Text(protocolName(item, fa), fontSize = 13.sp)
                         Text(protocolHint(item, fa), fontSize = 11.sp)
+                        checks[item]?.let { Text(it, fontSize = 11.sp, color = AimobixColors.ConnectedGreen) }
                     }
                 }
+                if (item != TorSettingsStore.AUTO) {
+                    TextButton(enabled = checking == null, onClick = { check(item) }) {
+                        Text(if (checking == item) "…" else if (fa) "تست" else "Test", fontSize = 11.sp)
+                    }
+                }
+                }
+            }
+            Text(
+                if (fa) "تست فقط می‌گوید سرورهای آن پروتکل از این اینترنت در دسترس‌اند؛ اتصال کامل را تضمین نمی‌کند."
+                else "The test only says that protocol's servers are reachable on this network, not that a full connection will succeed.",
+                fontSize = 10.sp,
+            )
+            if (connected) {
+                Button(enabled = speed != "…", onClick = { measureSpeed() }) {
+                    Text(if (fa) "تست سرعت Tor" else "Test Tor speed", fontSize = 11.sp)
+                }
+                if (speed.isNotEmpty()) Text(speed, fontSize = 12.sp)
             }
             if (connected) {
                 Button(onClick = { onReconnect() }) {

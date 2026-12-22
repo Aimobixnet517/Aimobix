@@ -77,7 +77,7 @@ class TorTransportService : Service() {
 
         @Synchronized
         private fun controller(stateDir: String): Controller =
-            shared ?: Controller(stateDir, false, false, "ERROR", events).also { shared = it }
+            shared ?: Controller(stateDir, true, false, "INFO", events).also { shared = it }
 
         private val PROXIED = setOf("webtunnel", "meek_lite", "snowflake")
         const val DESCRIPTOR = "io.aimobix.vpn.engine.tor.Transport"

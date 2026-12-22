@@ -144,6 +144,36 @@ internal object TorSocksProbe {
         }
     }
 
+    /** Download speed through the Tor SOCKS port in KB/s, or null when nothing arrived. */
+    fun speed(socksPort: Int, seconds: Int = 12): Int? {
+        val client = okhttp3.OkHttpClient.Builder()
+            .proxy(java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", socksPort)))
+            .connectTimeout(seconds.toLong(), java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(seconds.toLong(), java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        var received = 0L
+        var started = 0L
+        try {
+            client.newCall(okhttp3.Request.Builder().url("https://speed.cloudflare.com/__down?bytes=393216").build())
+                .execute().use { response ->
+                    if (!response.isSuccessful) return null
+                    started = System.nanoTime()
+                    val input = response.body?.byteStream() ?: return null
+                    val buffer = ByteArray(16384)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        received += read
+                    }
+                }
+        } catch (_: java.io.IOException) {
+            // A slow exit hits the time limit; what did arrive is still its speed.
+        }
+        if (received < 8192) return null
+        val millis = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+        return (received * 1000L / millis / 1024L).toInt()
+    }
+
     private fun readStatusLine(input: DataInputStream): String {
         val bytes = ArrayList<Byte>()
         while (bytes.size < MAX_STATUS_BYTES) {

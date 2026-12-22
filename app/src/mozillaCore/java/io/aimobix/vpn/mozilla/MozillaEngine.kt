@@ -122,7 +122,7 @@ class MozillaEngine : VpnMethodEngine {
             mobile.Mobile.setTimeZone(tz.id, tz.getOffset(System.currentTimeMillis()) / 1000)
             mobile.Mobile.start(dataDir(context).absolutePath, on)
             ConnectTrace.record("Mozilla core started")
-            clearSniProxy(context) // its local port did not survive the last run
+            clearSniProxy(context) // left by Vc254, whose SNI proxy stopped Mozilla from working
             true
         } catch (t: Throwable) {
             AppLog.warn(LogCategory.MOZILLA, "core start failed: ${t.javaClass.simpleName}: ${t.message}")
@@ -234,18 +234,15 @@ class MozillaEngine : VpnMethodEngine {
             net.put("api_relay_ech", s.relayECH.ifBlank { "on" })
             net.put("hello_split", s.helloSplit.ifBlank { "auto" })
 
-            // The SNI setting reaches Mozilla through the local SOCKS5 desync proxy. Only a
-            // proxy this app set is cleared again.
-            val sniPort = SniShield.port(context)
-            if (sniPort != null) {
-                net.put("upstream_proxy_enabled", true)
-                net.put("upstream_proxy_type", "socks5")
-                net.put("upstream_proxy", "127.0.0.1:$sniPort")
-                prefs(context).edit().putBoolean(KEY_SNI_PROXY, true).apply()
-            } else if (prefs(context).getBoolean(KEY_SNI_PROXY, false)) {
-                net.put("upstream_proxy_enabled", false)
-                net.put("upstream_proxy", "")
-                prefs(context).edit().putBoolean(KEY_SNI_PROXY, false).apply()
+            // The SNI setting names the WARP path's handshake; Mozilla's own names are fixed by
+            // their certificates. Only a name the test reached is used, and only ours is cleared.
+            val sni = SniShield.load(context).takeIf { it.enabled && SniShield.verified(context, "name", it.sni) }?.sni
+            if (sni != null) {
+                net.put("warp_sni", sni)
+                prefs(context).edit().putBoolean(KEY_WARP_SNI, true).apply()
+            } else if (prefs(context).getBoolean(KEY_WARP_SNI, false)) {
+                net.put("warp_sni", "")
+                prefs(context).edit().putBoolean(KEY_WARP_SNI, false).apply()
             }
 
             // Transport (h1/h2/h3 — h3 is QUIC) and IP strategy for Mozilla connections.
@@ -880,6 +877,7 @@ class MozillaEngine : VpnMethodEngine {
         const val ID = "mozilla"
         private const val KEY_SELECTED = "selected_location"
         private const val KEY_SNI_PROXY = "sni_upstream"
+        private const val KEY_WARP_SNI = "sni_warp"
         private const val KEY_PUSHED_BLOCKING_DNS = "pushed_blocking_dns"
 
         /** Filtering DoH resolver: ads, trackers and malware, no content filters. */
