@@ -724,7 +724,14 @@ jobs:
         if: steps.aether-cache.outputs.cache-hit != 'true'
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/30.0.16248370
-        run: bash scripts/prepare-aether-engine.sh
+        run: |
+          set -o pipefail
+          echo "rustc: $(rustc --version 2>/dev/null || echo none) | cargo: $(cargo --version 2>/dev/null || echo none)"
+          if ! bash scripts/prepare-aether-engine.sh 2>&1 | tee /tmp/aether-build.log; then
+            tail -n 60 /tmp/aether-build.log
+            echo "::error title=Aether engine build failed::$(grep -E 'error(\[|:)|ERROR|failed' /tmp/aether-build.log | tail -n 25 | tr '\n' '|' | tr -d '\r' | cut -c1-3500)"
+            exit 1
+          fi
 
       - name: Save Aether engine
         if: steps.aether-cache.outputs.cache-hit != 'true'
