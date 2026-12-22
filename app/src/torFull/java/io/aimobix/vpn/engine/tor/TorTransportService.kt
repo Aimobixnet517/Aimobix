@@ -9,27 +9,24 @@ import android.os.IBinder
 import android.os.Parcel
 import java.io.File
 
-/** Runs the Go pluggable transports in a separate process from the other Go cores. */
+/**
+ * Runs the Go pluggable transports in a separate process from the other Go cores. They are stopped
+ * by ending that process (see [TorProcess]).
+ */
 class TorTransportService : Service() {
     private val active = mutableListOf<String>()
 
     private val binder = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-            if (code != START && code != STOP) return super.onTransact(code, data, reply, flags)
+            if (code != START) return super.onTransact(code, data, reply, flags)
             data.enforceInterface(DESCRIPTOR)
             val output = requireNotNull(reply)
             return try {
                 synchronized(this@TorTransportService) {
-                    if (code == START) {
-                        val lines = data.readString().orEmpty()
-                        val ports = startTransports(lines)
-                        output.writeNoException()
-                        output.writeInt(ports.size)
-                        ports.forEach { (name, port) -> output.writeString(name); output.writeInt(port) }
-                    } else {
-                        stopTransports()
-                        output.writeNoException()
-                    }
+                    val ports = startTransports(data.readString().orEmpty())
+                    output.writeNoException()
+                    output.writeInt(ports.size)
+                    ports.forEach { (name, port) -> output.writeString(name); output.writeInt(port) }
                 }
                 true
             } catch (error: Exception) {
@@ -57,26 +54,13 @@ class TorTransportService : Service() {
             pt.snowflakeSqsCreds = ""
         }
         return names.associateWith { name ->
-            // Record before entering native code so teardown is attempted even if start throws.
             active.add(name)
             pt.start(name, "")
             pt.port(name).toInt().also { require(it in 1..65535) { "$name transport failed to listen" } }
         }
     }
 
-    private fun stopTransports() {
-        var failure: Exception? = null
-        for (name in active.asReversed()) try { shared?.stop(name) } catch (e: Exception) { failure = e }
-        active.clear()
-        failure?.let { throw it }
-    }
-
     override fun onBind(intent: Intent?): IBinder = binder
-    override fun onDestroy() {
-        synchronized(this) { runCatching { stopTransports() } }
-        super.onDestroy()
-    }
-
     companion object {
         /*
          * One controller for the whole :torpt process. The transports register themselves globally
@@ -97,6 +81,5 @@ class TorTransportService : Service() {
 
         const val DESCRIPTOR = "io.aimobix.vpn.engine.tor.Transport"
         const val START = IBinder.FIRST_CALL_TRANSACTION
-        const val STOP = IBinder.FIRST_CALL_TRANSACTION + 1
     }
 }

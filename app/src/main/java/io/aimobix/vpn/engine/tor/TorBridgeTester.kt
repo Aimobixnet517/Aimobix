@@ -51,7 +51,9 @@ internal object TorBridgeTester {
     /** Short name of what is being reached, for lists. */
     fun label(bridge: TorBridgeLines.Bridge): String {
         val name = when (bridge.transport) {
-            "dnstt" -> option(bridge, "domain")
+            "dnstt" -> option(bridge, "domain")?.let { domain ->
+                TorDnstt.resolverOf(bridge)?.let { "$domain ← ${it.type} ${it.address.removePrefix("https://").removeSuffix("/dns-query")}" } ?: domain
+            }
             else -> when (val target = target(bridge)) {
                 is Target.Tls -> target.host
                 is Target.Tcp -> bridge.torrc.split(' ').getOrNull(if (bridge.transport == null) 1 else 2)
@@ -64,6 +66,10 @@ internal object TorBridgeTester {
 
     /** Milliseconds to reach the bridge, or null when this network cannot. */
     fun test(bridge: TorBridgeLines.Bridge): Long? {
+        if (bridge.transport == "dnstt") {
+            val domain = TorDnstt.argument(bridge, "domain") ?: return null
+            return TorDnstt.resolverOf(bridge)?.let { TorDnstt.probe(it, domain) }
+        }
         val target = target(bridge) ?: return null
         val started = System.nanoTime()
         fun elapsed() = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)

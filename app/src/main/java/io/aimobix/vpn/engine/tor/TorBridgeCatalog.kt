@@ -32,6 +32,7 @@ import kotlin.coroutines.resumeWithException
 /** Offline-first bridge catalog, refreshed in the background once Tor is connected. */
 internal object TorBridgeCatalog {
     private const val ASSET = "tor/builtin-bridges.json"
+    private const val SNAPSHOT = "tor/snapshot-bridges.json"
     private const val CACHE = "tor-bridge-catalog.json"
     private const val MAX_BYTES = 512 * 1024
     private val updateMutex = Mutex()
@@ -131,15 +132,23 @@ internal object TorBridgeCatalog {
         }
     }
 
+    /** When the saved list was last downloaded, or null if only the bundled one exists. */
+    fun updatedAt(context: Context): Long? = File(context.filesDir, CACHE).lastModified().takeIf { it > 0 }
+
     private fun loadLocal(context: Context): Catalog {
-        val bundled = context.assets.open(ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
-        val base = parse(bundled)
+        fun asset(name: String) = context.assets.open(name).bufferedReader(Charsets.UTF_8).use { parse(it.readText()) }
+        val bundled = asset(ASSET)
+        val snapshot = runCatching { asset(SNAPSHOT) }.getOrDefault(emptyMap())
         val cached = File(context.filesDir, CACHE)
         val update = runCatching {
             if (!cached.isFile || cached.length() > MAX_BYTES) emptyMap()
             else parse(cached.readText(Charsets.UTF_8))
         }.getOrDefault(emptyMap())
-        return Catalog(base + update, if (update.isEmpty()) "Tor Project (bundled)" else "Tor Project / community (cached)")
+        // Downloaded first, then the list shipped with this build, then the Tor defaults.
+        val merged = (update.keys + snapshot.keys + bundled.keys).associateWith { key ->
+            (update[key].orEmpty() + snapshot[key].orEmpty() + bundled[key].orEmpty()).distinctBy { it.torrc }.take(400)
+        }
+        return Catalog(merged, if (update.isEmpty()) "bundled" else "updated")
     }
 
     private suspend fun download(http: OkHttpClient, url: String, settingsRequest: Boolean = false): String = suspendCancellableCoroutine { continuation ->

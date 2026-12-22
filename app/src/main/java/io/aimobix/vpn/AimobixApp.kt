@@ -59,7 +59,7 @@ class AimobixApp : Application() {
         // Isolate WireGuard's Go runtime (`libwg-go.so`) strictly inside `:proton`.
         // Skipping Lantern, AdBlock, and WorkManager here guarantees `libgojni.so` NEVER
         // loads into the same OS process as `libwg-go.so`, preventing Go signal collisions.
-        if (inProtonProcess || processName.endsWith(":torpt")) {
+        if (inProtonProcess || processName.endsWith(":torpt") || processName.endsWith(":tor")) {
             return
         }
 

@@ -1,0 +1,42 @@
+package io.aimobix.vpn.engine.tor
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TorDnsAndRouteTest {
+    private val fp = "0123456789ABCDEF0123456789ABCDEF01234567"
+
+    @Test fun rewritesTheResolverOfADnsttBridge() {
+        val bridge = TorBridgeLines.parse("dnstt 192.0.2.4:1 $fp doh=https://dns.google/dns-query pubkey=ab domain=t.example.net").single()
+        val changed = TorDnstt.withResolver(bridge, TorDnstt.Resolver("udp", "178.22.122.100:53"))
+        assertEquals("Bridge dnstt 192.0.2.4:1 $fp pubkey=ab domain=t.example.net udp=178.22.122.100:53", changed.torrc)
+        assertEquals(TorDnstt.Resolver("udp", "178.22.122.100:53"), TorDnstt.resolverOf(changed))
+    }
+
+    @Test fun acceptsOnlyAnswersToItsOwnQuestion() {
+        val query = TorDnstt.query(0x1234, "abc.t.example.net")
+        assertFalse("a question is not an answer", TorDnstt.isAnswer(0x1234, query))
+        val reply = query.copyOf().also { it[2] = 0x81.toByte(); it[3] = 0x83.toByte() }
+        assertTrue(TorDnstt.isAnswer(0x1234, reply))
+        assertFalse(TorDnstt.isAnswer(0x1235, reply))
+        assertFalse("refused", TorDnstt.isAnswer(0x1234, reply.also { it[3] = 0x85.toByte() }))
+    }
+
+    @Test fun findsCountriesInOnePass() {
+        val lines = sequenceOf("# comment", "16777216,16777471,AU", "134744064,134744319,US")
+        assertEquals(
+            mapOf("8.8.8.8" to "US", "1.0.0.1" to "AU"),
+            TorGeoIp.match(lines, listOf("8.8.8.8", "1.0.0.1", "203.0.113.1", "not an address")),
+        )
+    }
+
+    @Test fun readsConfluxCircuitsAsUserCircuits() {
+        val status = "3 BUILT \$${"A".repeat(40)}~entry,\$${"C".repeat(40)}~exit BUILD_FLAGS=NEED_CAPACITY PURPOSE=CONFLUX_LINKED\n" +
+            "4 BUILT \$${"D".repeat(40)}~x PURPOSE=HS_CLIENT_INTRO"
+        val path = TorRelayDirectory.userCircuits(status).single()
+        assertEquals("entry", path.first().nickname)
+        assertEquals("C".repeat(40), path.last().fingerprint)
+    }
+}

@@ -39,6 +39,9 @@ object TorCountries {
     }
 }
 
+/** [country] is empty when the address is a placeholder, as with domain-fronted bridges. */
+data class TorHop(val name: String, val ip: String, val country: String, val via: String = "")
+
 /** Implemented by the real Tor engine only, so preview builds need no stubs. */
 interface TorCountryControl {
     /** SOCKS port of the connected Tor, or null. */
@@ -47,6 +50,12 @@ interface TorCountryControl {
 
     /** Switches the exit country of the running Tor without reconnecting. Empty means automatic. */
     suspend fun applyExitCountry(code: String)
+
+    /** Moves to another exit relay (and so to another IP). */
+    suspend fun newExit()
+
+    /** The hops of the circuit carrying traffic now, entry first. */
+    suspend fun route(): List<TorHop>
 
     /** Builds a real three-hop circuit to each country and reports its build time (null = failed). */
     suspend fun pingCountries(codes: List<String>, onResult: (String, Long?) -> Unit)

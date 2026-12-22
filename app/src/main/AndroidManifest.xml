@@ -41,7 +41,7 @@
         android:usesCleartextTraffic="false">
 
         <!-- Private service used only when the pinned embedded Tor core is bundled. -->
-        <service android:name="org.torproject.jni.TorService" android:exported="false" />
+        <service android:name="org.torproject.jni.TorService" android:exported="false" android:process=":tor" />
         <service android:name="io.aimobix.vpn.engine.tor.TorTransportService" android:exported="false" android:process=":torpt" />
 
         <activity

@@ -110,6 +110,7 @@ import io.aimobix.vpn.worker.AdBlockUpdateWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -807,6 +808,19 @@ fun AimobixRoot(
                 mozillaSettings = settings.mozillaSettings,
                 onTorSettingsChanged = {
                     if (isConnected && vpnState.activeMethodId == "tor") pendingSettingsRestart = true
+                },
+                onTorReconnect = {
+                    pendingSettingsRestart = false
+                    methodSettingsOpen = false
+                    scope.launch {
+                        onRequestDisconnect()
+                        // Connect again only after the service has finished its teardown.
+                        kotlinx.coroutines.withTimeoutOrNull(15_000) {
+                            VpnStateBus.state.first { it.phase == ConnectionPhase.DISCONNECTED }
+                        } ?: return@launch
+                        delay(700)
+                        onRequestConnect("tor", settings.smartRouting)
+                    }
                 },
                 onUpdateMozillaSettings = { updated ->
                     preferencesStore.setMozillaSettings(updated)
