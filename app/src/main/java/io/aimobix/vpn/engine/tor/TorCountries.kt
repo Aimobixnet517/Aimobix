@@ -41,6 +41,8 @@ object TorCountries {
 
 /** Implemented by the real Tor engine only, so preview builds need no stubs. */
 interface TorCountryControl {
+    /** SOCKS port of the connected Tor, or null. */
+    val torSocksPort: Int?
     val isTorConnected: Boolean
 
     /** Switches the exit country of the running Tor without reconnecting. Empty means automatic. */

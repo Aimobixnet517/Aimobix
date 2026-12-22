@@ -26,6 +26,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.tor.TorBridgeCatalog
+import io.aimobix.vpn.engine.tor.TorBridgeLines
+import io.aimobix.vpn.engine.tor.TorBridgeTester
 import io.aimobix.vpn.engine.tor.TorCountries
 import io.aimobix.vpn.engine.tor.TorCountryControl
 import io.aimobix.vpn.engine.tor.TorSettingsStore
@@ -36,7 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Transport chips and the exit-country list. Bridges are managed automatically by the engine. */
+/** Transport chips, a tested bridge picker for each transport, and the exit-country list. */
 @Composable
 internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
     val context = LocalContext.current
@@ -50,6 +53,44 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
     var testing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     val pings = remember { mutableStateMapOf<String, Long>() }
+    var bridges by remember { mutableStateOf(emptyList<Pair<TorBridgeLines.Bridge, Long>>()) }
+    var finding by remember { mutableStateOf(false) }
+    var bridgeMessage by remember { mutableStateOf("") }
+    var pinned by remember { mutableStateOf(TorSettingsStore.pinned(context, initial.mode)) }
+
+    fun findBridges(transport: String) {
+        finding = true
+        bridgeMessage = ""
+        bridges = emptyList()
+        scope.launch {
+            try {
+                // New bridges first; the bundled list still works when no source answers.
+                runCatching { TorBridgeCatalog.refresh(context, engine?.torSocksPort) }
+                val candidates = TorBridgeCatalog.load(context).byTransport[transport].orEmpty()
+                val found = TorBridgeTester.reachable(candidates.shuffled().take(60)).take(10)
+                if (mode == transport) {
+                    bridges = found
+                    if (found.isEmpty()) {
+                        bridgeMessage = if (fa) "هیچ پل $transport از این شبکه در دسترس نبود."
+                            else "No $transport bridge is reachable from this network."
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                bridgeMessage = e.message.orEmpty()
+            } finally {
+                finding = false
+            }
+        }
+    }
+
+    fun pin(bridge: TorBridgeLines.Bridge?) {
+        TorSettingsStore.setPinned(context, mode, bridge)
+        pinned = bridge
+        onChanged()
+        bridgeMessage = if (fa) "پل در اتصال بعدی استفاده می‌شود." else "The bridge applies on the next connection."
+    }
 
     fun save() {
         TorSettingsStore.save(context, TorSettingsStore.Settings(mode, initial.bridgeLines, exitCountry))
@@ -106,6 +147,9 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
                         selected = mode == item,
                         onClick = {
                             mode = item
+                            bridges = emptyList()
+                            bridgeMessage = ""
+                            pinned = TorSettingsStore.pinned(context, item)
                             save()
                             message = if (fa) "پروتکل در اتصال بعدی اعمال می‌شود." else "Protocol applies on the next connection."
                         },
@@ -113,6 +157,31 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
                         modifier = Modifier.padding(end = 5.dp),
                     )
                 }
+            }
+            if (mode != TorSettingsStore.AUTO && mode != TorSettingsStore.DIRECT && mode != TorSettingsStore.CUSTOM) {
+                val transport = mode
+                Button(enabled = !finding, onClick = { findBridges(transport) }) {
+                    Text(
+                        if (finding) (if (fa) "در حال دریافت و تست پل‌ها…" else "Fetching and testing bridges…")
+                        else (if (fa) "پیدا کردن پل سالم $transport" else "Find a working $transport bridge"),
+                    )
+                }
+                val shown = pinned?.takeIf { p -> bridges.none { it.first.torrc == p.torrc } }
+                val rows = listOf<Pair<TorBridgeLines.Bridge?, Long?>>(null to null) +
+                    listOfNotNull(shown?.let { it to null }) + bridges
+                rows.forEach { (bridge, time) ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { pin(bridge) }.padding(vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val name = bridge?.let { TorBridgeTester.label(it) }
+                            ?: if (fa) "انتخاب خودکار پل" else "Choose the bridge automatically"
+                        Text((if (pinned?.torrc == bridge?.torrc) "●  " else "○  ") + name, fontSize = 12.sp)
+                        if (time != null) Text("$time ms", fontSize = 12.sp, color = AimobixColors.ConnectedGreen)
+                    }
+                }
+                if (bridgeMessage.isNotBlank()) Text(bridgeMessage, fontSize = 12.sp)
             }
             Button(enabled = !testing, onClick = { test() }) {
                 Text(

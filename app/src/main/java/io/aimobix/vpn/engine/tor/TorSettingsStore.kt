@@ -19,6 +19,19 @@ internal object TorSettingsStore {
             prefs.getString("exit_country", "").orEmpty().takeIf { it.isEmpty() || it in java.util.Locale.getISOCountries() }.orEmpty())
     }
 
+    /** The bridge the user picked for one transport, used instead of the automatic choice. */
+    fun pinned(context: Context, mode: String): TorBridgeLines.Bridge? {
+        val line = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("pin_$mode", null) ?: return null
+        return runCatching { TorBridgeLines.parse(line).singleOrNull() }.getOrNull()
+    }
+
+    fun setPinned(context: Context, mode: String, bridge: TorBridgeLines.Bridge?) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .apply { if (bridge == null) remove("pin_$mode") else putString("pin_$mode", bridge.torrc) }
+            .apply()
+    }
+
     /** Reject malformed custom data before saving; no network activity is performed. */
     fun save(context: Context, settings: Settings) {
         require(settings.exitCountry.isEmpty() || settings.exitCountry in java.util.Locale.getISOCountries()) { "Invalid exit country" }

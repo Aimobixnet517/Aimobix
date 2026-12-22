@@ -720,12 +720,22 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = if (settings.language == AppLanguage.FA)
-                        (if (caps.supportsEncryptedDns) "متود $activeMethodLabel درگاه ۵۳ را عبور نمی‌دهد؛ DoH یا DoT را انتخاب کنید (از اتصال بعدی اعمال می‌شود)."
-                        else "DNS سفارشی برای ترافیک دستگاه در متود $activeMethodLabel فعلاً پشتیبانی نمی‌شود.")
-                    else if (caps.supportsEncryptedDns) "$activeMethodLabel does not carry port 53; choose DoH or DoT (applies on the next connection)."
+                        "DNS سفارشی برای ترافیک دستگاه در متود $activeMethodLabel فعلاً پشتیبانی نمی‌شود."
                     else "Custom DNS for device traffic is not currently supported by $activeMethodLabel.",
                     fontSize = 10.sp,
                     color = AimobixColors.TextSecondary,
+                )
+            } else if (settings.selectedMethodId == "mozilla" &&
+                (settings.dnsConfig.mode == DnsMode.IPV4 || settings.dnsConfig.mode == DnsMode.IPV6)
+            ) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (settings.language == AppLanguage.FA)
+                        "Mozilla درگاه ۵۳ را عبور نمی‌دهد: برای Cloudflare، Google، Quad9، AdGuard و OpenDNS همان سرویس با DoH از داخل تونل پرسیده می‌شود؛ بقیه‌ی آدرس‌ها مستقیم و بیرون از تونل پرسیده می‌شوند (اپراتور آن‌ها را می‌بیند). از اتصال بعدی اعمال می‌شود."
+                    else "Mozilla does not carry port 53: Cloudflare, Google, Quad9, AdGuard and OpenDNS are asked over DoH inside the tunnel; other addresses are asked directly, outside the tunnel (your provider can see them). Applies on the next connection.",
+                    fontSize = 10.sp,
+                    color = AimobixColors.AmberGold,
+                    lineHeight = 14.sp,
                 )
             }
 

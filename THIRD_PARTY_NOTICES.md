@@ -42,6 +42,7 @@ licenses apply:
 - **Usage in Aimobix:** Built as the `:hev-socks5-tunnel` ndk-build module; the library reads the
   VPN's TUN file descriptor and carries TCP/UDP flows to the Mozilla core's SOCKS5 endpoint.
   The Kotlin JNI bridge (`Tun2Socks.kt`) is a thin binding to the upstream native API.
+- **Aimobix change:** `socks5.udp: 'reject'` answers UDP with ICMP port unreachable (used with Tor, which carries no UDP).
 
 ## 5. Licensing Note for Releases
 Because `liblantern.aar` (built from `getlantern/lantern`) is licensed under GPLv3, any combined APK

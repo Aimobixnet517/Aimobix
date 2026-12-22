@@ -302,8 +302,10 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
     if (pipe && (strcasecmp (pipe, "true") == 0))
         srv.pipeline = 1;
 
-    if (udpm && (strcasecmp (udpm, "udp") == 0))
-        srv.udp_in_udp = 1;
+    /* Assigned, not only set: the library is reloaded with other configs. */
+    srv.udp_in_udp = udpm && (strcasecmp (udpm, "udp") == 0);
+    /* The server cannot relay UDP (Tor): answer ICMP port unreachable. */
+    srv.udp_reject = udpm && (strcasecmp (udpm, "reject") == 0);
 
     if (udpa)
         strncpy (srv.udp_addr, udpa, 256 - 1);

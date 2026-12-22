@@ -143,10 +143,10 @@ index 0000000..11743de
 +}
 diff --git a/core/internal/proxy/aimobix_dns.go b/core/internal/proxy/aimobix_dns.go
 new file mode 100644
-index 0000000..402e711
+index 0000000..806babd
 --- /dev/null
 +++ b/core/internal/proxy/aimobix_dns.go
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,246 @@
 +package proxy
 +
 +import (
@@ -159,6 +159,7 @@ index 0000000..402e711
 +	"io"
 +	"net"
 +	"net/http"
++	"net/netip"
 +	"net/url"
 +	"strings"
 +	"sync/atomic"
@@ -169,7 +170,9 @@ index 0000000..402e711
 +
 +type aimobixResolver struct {
 +	doh *url.URL // DNS over HTTPS, or
-+	dot string   // DNS over TLS host
++	dot string   // DNS over TLS host, or
++	// plain resolvers, asked directly from this device
++	plain []netip.AddrPort
 +}
 +
 +var aimobixCustomDNS atomic.Pointer[aimobixResolver]
@@ -178,12 +181,18 @@ index 0000000..402e711
 +func aimobixOwnsDNS() bool { return aimobixBlocks.Load() != nil || aimobixCustomDNS.Load() != nil }
 +
 +// SetAimobixDNS selects the resolver for client DNS questions: "https://host/path"
-+// (DoH), "tls://host" (DoT), or "" for the core's own resolver. Queries travel
-+// through the tunnel. An invalid value is rejected and leaves the choice unchanged.
++// (DoH), "tls://host" (DoT), "udp:ip[,ip]" (plain addresses), or "" for the core's
++// own resolver. DoH and DoT travel through the tunnel. Mozilla's proxy does not
++// carry port 53, so a plain address becomes its operator's DoH through the tunnel
++// when that is known, and is otherwise asked directly, outside the tunnel.
++// An invalid value is rejected and leaves the choice unchanged.
 +func SetAimobixDNS(endpoint string) error {
 +	if endpoint == "" {
 +		aimobixCustomDNS.Store(nil)
 +		return nil
++	}
++	if list, ok := strings.CutPrefix(endpoint, "udp:"); ok {
++		return setAimobixPlainDNS(list)
 +	}
 +	u, err := url.Parse(endpoint)
 +	if err != nil || u.Hostname() == "" {
@@ -198,6 +207,129 @@ index 0000000..402e711
 +		return fmt.Errorf("unsupported DNS scheme %q", u.Scheme)
 +	}
 +	return nil
++}
++
++// aimobixPublicDoH maps well-known plain addresses to the same operator's DoH.
++var aimobixPublicDoH = func() map[netip.Addr]string {
++	m := map[netip.Addr]string{}
++	for endpoint, addresses := range map[string][]string{
++		"https://cloudflare-dns.com/dns-query":  {"1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"},
++		"https://dns.google/dns-query":          {"8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"},
++		"https://dns.quad9.net/dns-query":       {"9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"},
++		"https://dns.adguard-dns.com/dns-query": {"94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"},
++		"https://doh.opendns.com/dns-query":     {"208.67.222.222", "208.67.220.220"},
++	} {
++		for _, address := range addresses {
++			m[netip.MustParseAddr(address)] = endpoint
++		}
++	}
++	return m
++}()
++
++func setAimobixPlainDNS(list string) error {
++	var servers []netip.AddrPort
++	for _, entry := range strings.Split(list, ",") {
++		server, err := netip.ParseAddrPort(entry)
++		if err != nil {
++			address, err := netip.ParseAddr(entry)
++			if err != nil {
++				return errors.New("invalid DNS address")
++			}
++			server = netip.AddrPortFrom(address, 53)
++		}
++		servers = append(servers, server)
++	}
++	if endpoint, ok := aimobixPublicDoH[servers[0].Addr()]; ok && servers[0].Port() == 53 {
++		u, err := url.Parse(endpoint)
++		if err != nil {
++			return err
++		}
++		aimobixCustomDNS.Store(&aimobixResolver{doh: u})
++		return nil
++	}
++	aimobixCustomDNS.Store(&aimobixResolver{plain: servers})
++	return nil
++}
++
++// aimobixPlain asks the addresses in turn over the device's own network.
++func aimobixPlain(ctx context.Context, servers []netip.AddrPort, wire []byte) ([]byte, error) {
++	if len(wire) < 12 {
++		return nil, errors.New("short DNS query")
++	}
++	var failure error
++	for round := 0; round < 2; round++ {
++		for _, server := range servers {
++			answer, err := aimobixUDP(ctx, server.String(), wire)
++			// Truncated: the complete answer needs TCP.
++			if err == nil && answer[2]&0x02 != 0 {
++				answer, err = aimobixTCP(ctx, server.String(), wire)
++			}
++			if err == nil {
++				return answer, nil
++			}
++			failure = err
++			if ctx.Err() != nil {
++				return nil, failure
++			}
++		}
++	}
++	return nil, failure
++}
++
++func aimobixUDP(ctx context.Context, server string, wire []byte) ([]byte, error) {
++	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
++	defer cancel()
++	var dialer net.Dialer
++	conn, err := dialer.DialContext(ctx, "udp", server)
++	if err != nil {
++		return nil, err
++	}
++	defer conn.Close()
++	deadline, _ := ctx.Deadline()
++	conn.SetDeadline(deadline)
++	if _, err := conn.Write(wire); err != nil {
++		return nil, err
++	}
++	buffer := make([]byte, 4096)
++	for {
++		n, err := conn.Read(buffer)
++		if err != nil {
++			return nil, err
++		}
++		if n >= 12 && buffer[0] == wire[0] && buffer[1] == wire[1] && buffer[2]&0x80 != 0 {
++			return buffer[:n], nil
++		}
++	}
++}
++
++func aimobixTCP(ctx context.Context, server string, wire []byte) ([]byte, error) {
++	var dialer net.Dialer
++	conn, err := dialer.DialContext(ctx, "tcp", server)
++	if err != nil {
++		return nil, err
++	}
++	defer conn.Close()
++	if deadline, ok := ctx.Deadline(); ok {
++		conn.SetDeadline(deadline)
++	}
++	return aimobixFramed(conn, wire)
++}
++
++// aimobixFramed exchanges one length-prefixed message (DNS over TCP or TLS).
++func aimobixFramed(conn net.Conn, wire []byte) ([]byte, error) {
++	msg := binary.BigEndian.AppendUint16(nil, uint16(len(wire)))
++	if _, err := conn.Write(append(msg, wire...)); err != nil {
++		return nil, err
++	}
++	var size [2]byte
++	if _, err := io.ReadFull(conn, size[:]); err != nil {
++		return nil, err
++	}
++	answer := make([]byte, binary.BigEndian.Uint16(size[:]))
++	if _, err := io.ReadFull(conn, answer); err != nil {
++		return nil, err
++	}
++	return answer, nil
 +}
 +
 +// aimobixUpstreamDNS answers with the user's resolver when one is selected. A
@@ -223,6 +355,9 @@ index 0000000..402e711
 +		defer cancel()
 +		if r.doh != nil {
 +			return aimobixDoH(ctx, client, r.doh.String(), wire)
++		}
++		if r.plain != nil {
++			return aimobixPlain(ctx, r.plain, wire)
 +		}
 +		return aimobixDoT(ctx, o, r.dot, wire)
 +	}
@@ -256,30 +391,19 @@ index 0000000..402e711
 +	defer stop()
 +	conn := tls.Client(raw, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 +	defer conn.Close()
-+	msg := binary.BigEndian.AppendUint16(nil, uint16(len(wire)))
-+	if _, err := conn.Write(append(msg, wire...)); err != nil {
-+		return nil, err
-+	}
-+	var size [2]byte
-+	if _, err := io.ReadFull(conn, size[:]); err != nil {
-+		return nil, err
-+	}
-+	answer := make([]byte, binary.BigEndian.Uint16(size[:]))
-+	if _, err := io.ReadFull(conn, answer); err != nil {
-+		return nil, err
-+	}
-+	return answer, nil
++	return aimobixFramed(conn, wire)
 +}
 diff --git a/core/internal/proxy/aimobix_dns_test.go b/core/internal/proxy/aimobix_dns_test.go
 new file mode 100644
-index 0000000..12d6fc3
+index 0000000..7059192
 --- /dev/null
 +++ b/core/internal/proxy/aimobix_dns_test.go
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,77 @@
 +package proxy
 +
 +import (
 +	"context"
++	"net"
 +	"testing"
 +)
 +
@@ -293,7 +417,7 @@ index 0000000..12d6fc3
 +	if _, err := exchange(context.Background(), []byte("q")); err != nil || !called {
 +		t.Fatal("no custom resolver must use the core's")
 +	}
-+	for _, bad := range []string{"udp://1.1.1.1", "https://", "dns.example"} {
++	for _, bad := range []string{"udp://1.1.1.1", "udp:", "udp:dns.example", "https://", "dns.example"} {
 +		if SetAimobixDNS(bad) == nil {
 +			t.Fatalf("accepted %q", bad)
 +		}
@@ -307,6 +431,49 @@ index 0000000..12d6fc3
 +		if _, err := exchange(context.Background(), []byte("query")); err == nil || called {
 +			t.Fatalf("%s: err=%v fallback=%v", endpoint, err, called)
 +		}
++	}
++}
++
++func TestAimobixPlainDNS(t *testing.T) {
++	defer SetAimobixDNS("")
++	server, err := net.ListenPacket("udp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer server.Close()
++	go func() {
++		buffer := make([]byte, 512)
++		for {
++			n, from, err := server.ReadFrom(buffer)
++			if err != nil {
++				return
++			}
++			buffer[2] |= 0x80
++			server.WriteTo(buffer[:n], from)
++		}
++	}()
++	upstream := &countingOpener{}
++	routed := NewRoutedOpener(upstream)
++	defer routed.Close()
++	exchange := aimobixUpstreamDNS(routed, func(context.Context, []byte) ([]byte, error) {
++		t.Fatal("fell back to the core's resolver")
++		return nil, nil
++	})
++	// The first address is dead, so the second must answer.
++	if err := SetAimobixDNS("udp:127.0.0.1:1," + server.LocalAddr().String()); err != nil {
++		t.Fatal(err)
++	}
++	query := []byte{0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1}
++	answer, err := exchange(context.Background(), query)
++	if err != nil || answer[0] != 0x12 || answer[2]&0x80 == 0 {
++		t.Fatalf("answer=%v err=%v", answer, err)
++	}
++	// A well-known address is asked through the tunnel instead.
++	if err := SetAimobixDNS("udp:8.8.8.8,8.8.4.4"); err != nil {
++		t.Fatal(err)
++	}
++	if r := aimobixCustomDNS.Load(); r.plain != nil || r.doh.Host != "dns.google" {
++		t.Fatalf("resolver=%+v", r)
 +	}
 +}
 diff --git a/core/internal/proxy/route.go b/core/internal/proxy/route.go

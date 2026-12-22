@@ -456,67 +456,72 @@ object ProtonApiClient {
             0
         }
 
-    private val refreshMutex = Mutex()
+    private val webCertificateMutex = Mutex()
 
     /**
-     * Renews an expired Proton web access token. The browser sign-in keeps a longer-lived
-     * `REFRESH-<uid>` cookie scoped to `/api/auth/refresh`; Proton answers with a new `AUTH-<uid>`
-     * cookie and rotates the refresh cookie, so both are written back to [CookieManager].
-     * Returns null when the sign-in can no longer be renewed.
-     */
-    private suspend fun renewSession(session: ProtonSession): ProtonSession? = refreshMutex.withLock {
-        val cookies = runCatching { CookieManager.getInstance() }.getOrNull() ?: return@withLock null
-        for (base in API_BASE_URLS) {
-            val scope = "$base/api/auth/refresh"
-            val header = cookies.getCookie(scope).orEmpty()
-            if (!header.contains("REFRESH-${session.uid}=")) continue
-            val request = Request.Builder()
-                .url(scope)
-                .header("Accept", "application/vnd.protonmail.v1+json")
-                .header("x-pm-appversion", session.appVersion.ifBlank { ProtonSession.DEFAULT_WEB_APP_VERSION })
-                .header("x-pm-uid", session.uid)
-                .header("Cookie", header)
-                .post(ByteArray(0).toRequestBody(null))
-                .build()
-            val response = try {
-                executeCancellable(request)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                AppLog.warn(LogCategory.PROTON, "Proton session renewal unreachable: ${t.javaClass.simpleName}")
-                continue
-            }
-            if (response.code !in 200..299) {
-                AppLog.warn(LogCategory.PROTON, "Proton session renewal HTTP ${response.code}")
-                continue
-            }
-            response.setCookies.forEach { cookies.setCookie(scope, it) }
-            cookies.flush()
-            val prefix = "AUTH-${session.uid}="
-            val token = response.setCookies.firstOrNull { it.startsWith(prefix) }
-                ?.removePrefix(prefix)?.substringBefore(';')?.trim()
-            if (!token.isNullOrBlank()) {
-                AppLog.info(LogCategory.PROTON, "Proton session renewed")
-                return@withLock session.copy(authToken = token)
-            }
-        }
-        null
-    }
-
-    /**
-     * Registers the certificate and, when Proton reports an expired access token (HTTP 401),
-     * renews the session once and retries instead of asking the user to sign in again.
+     * Registers the certificate. When the direct request fails (expired access token, or a host
+     * this network cannot reach from OkHttp) the signed-in browser session sends it instead.
      */
     suspend fun registerCertificate(
         session: ProtonSession,
         protonSettings: ProtonSettings? = null,
     ): Pair<ProtonSession, String?> {
         val first = registerCertificateOnce(session, protonSettings)
-        val error = first.second ?: return first
-        if (!error.contains("HTTP 401") && !error.contains("needs re-login")) return first
-        val renewed = withContext(Dispatchers.IO) { renewSession(first.first) } ?: return first
-        ProtonStore.saveSession(renewed)
-        return registerCertificateOnce(renewed, protonSettings)
+        if (first.second == null || first.first.uid.isBlank()) return first
+        return webCertificateMutex.withLock { registerCertificateInBrowser(first.first, protonSettings) } ?: first
+    }
+
+    /** Null when there is no browser sign-in to use or no origin answered. */
+    private suspend fun registerCertificateInBrowser(
+        session: ProtonSession,
+        protonSettings: ProtonSettings?,
+    ): Pair<ProtonSession, String?>? = withContext(Dispatchers.IO) {
+        var active = ensureKeyPair(session, persist = true)
+        var failure: Pair<ProtonSession, String?>? = null
+        for (origin in ProtonWebCertificate.signedInOrigins(active.uid)) {
+            val version = active.appVersion.ifBlank { ProtonSession.DEFAULT_WEB_APP_VERSION }
+            var candidate = active
+            suspend fun send(features: ProtonSettings?) = ProtonWebCertificate.register(
+                origin, candidate.uid, version,
+                buildCertificateRequestJson(candidate.ed25519PublicPem, candidate.deviceName, features),
+            )
+            var res = send(protonSettings)
+            if (res != null && (res.status == 400 || res.status == 422) && protonSettings != null) res = send(null)
+            if (res != null) {
+                val error = runCatching { JSONObject(res.body) }.getOrNull()
+                if (ProtonCertificateRecoveryPolicy.isFingerprintConflict(
+                        res.status, error?.optInt("Code") ?: 0, error?.optString("Error").orEmpty())) {
+                    candidate = ensureKeyPair(active.copy(ed25519SeedBase64 = "", ed25519PublicPem = ""), persist = false)
+                    res = send(null)
+                }
+            }
+            if (res == null) {
+                AppLog.warn(LogCategory.PROTON, "Browser certificate request got no answer from $origin")
+                continue
+            }
+            if (res.status in 200..299) {
+                val parsed = parseCertificateJson(res.body)
+                if (parsed.first) {
+                    active = candidate.copy(
+                        authToken = ProtonWebCertificate.accessToken(origin, candidate.uid) ?: candidate.authToken,
+                        certRegistered = true,
+                        certificateId = parsed.second.ifBlank { candidate.certificateId },
+                        certExpiresAtEpochMs = parsed.third,
+                    )
+                    ProtonStore.saveSession(active)
+                    AppLog.info(LogCategory.PROTON, "Ed25519 cert registered via browser session on $origin")
+                    return@withContext active to null
+                }
+            }
+            val message = "Certificate HTTP ${res.status} (browser, $origin): ${res.body.take(160)}"
+            AppLog.warn(LogCategory.PROTON, message)
+            failure = active to if (res.status == 401 || res.status == 403) {
+                "Proton session expired (HTTP ${res.status}) — sign in again via WebView"
+            } else {
+                message
+            }
+        }
+        failure
     }
 
     /** Attempts to register the session's Ed25519 public key across Iran-friendly Proton API hosts. */

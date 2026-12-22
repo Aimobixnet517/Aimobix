@@ -52,8 +52,13 @@ internal object TorBridgeReachability {
         // These transports use protocol-specific rendezvous and their bridge IPs
         // are deliberately documentation-range placeholders, not TCP servers.
         if (bridge.transport !in setOf("obfs4", "webtunnel")) return null
+        return tcpEndpoint(bridge)
+    }
+
+    /** The numeric address in an obfs4 or vanilla line, when it is a public one. */
+    internal fun tcpEndpoint(bridge: TorBridgeLines.Bridge): InetSocketAddress? {
         val tokens = bridge.torrc.split(' ')
-        val endpoint = tokens.getOrNull(2) ?: return null
+        val endpoint = tokens.getOrNull(if (bridge.transport == null) 1 else 2) ?: return null
         val host = if (endpoint.startsWith('[')) endpoint.substringAfter('[').substringBefore(']') else endpoint.substringBeforeLast(':')
         val port = endpoint.substringAfterLast(':').toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
         // BridgeLines already accepts only numeric IPs, so this does not resolve DNS.

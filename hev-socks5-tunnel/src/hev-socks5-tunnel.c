@@ -20,6 +20,11 @@
 
 #include <lwip/tcp.h>
 #include <lwip/udp.h>
+#include <lwip/icmp.h>
+#include <lwip/icmp6.h>
+#include <lwip/inet_chksum.h>
+#include <lwip/ip.h>
+#include <lwip/prot/udp.h>
 #include <lwip/nd6.h>
 #include <lwip/netif.h>
 #include <lwip/ip4_frag.h>
@@ -321,6 +326,68 @@ udp_drop_handler (void *arg, struct udp_pcb *pcb, struct pbuf *p,
     udp_remove (pcb);
 }
 
+/*
+ * Sends "port unreachable" for the datagram, from the address it was sent to.
+ * icmp_port_unreach() would use the netif's own loopback address, which the
+ * receiving host discards.
+ */
+static void
+udp_send_unreach (struct pbuf *p)
+{
+    const ip_addr_t *src = ip_current_dest_addr ();
+    const ip_addr_t *dst = ip_current_src_addr ();
+    struct netif *out = ip_current_input_netif ();
+    struct icmp_echo_hdr *hdr;
+    struct pbuf *q;
+    u16_t len;
+
+    /* The quoted packet: IP header and at least the UDP ports. */
+    len = ip_current_header_tot_len () + UDP_HLEN;
+    if (pbuf_header_force (p, len))
+        return;
+
+    q = pbuf_alloc (PBUF_IP, sizeof (*hdr) + len, PBUF_RAM);
+    if (!q)
+        return;
+
+    hdr = q->payload;
+    hdr->chksum = 0;
+    hdr->id = 0;
+    hdr->seqno = 0;
+    pbuf_copy_partial (p, (u8_t *)q->payload + sizeof (*hdr), len, 0);
+
+    if (ip_current_is_v6 ()) {
+        hdr->type = ICMP6_TYPE_DUR;
+        hdr->code = ICMP6_DUR_PORT;
+        hdr->chksum = ip6_chksum_pseudo (q, IP6_NEXTH_ICMP6, q->tot_len,
+                                         ip_2_ip6 (src), ip_2_ip6 (dst));
+        ip6_output_if_src (q, ip_2_ip6 (src), ip_2_ip6 (dst), 255, 0,
+                           IP6_NEXTH_ICMP6, out);
+    } else {
+        hdr->type = ICMP_DUR;
+        hdr->code = ICMP_DUR_PORT;
+        hdr->chksum = inet_chksum (q->payload, q->len);
+        ip4_output_if_src (q, ip_2_ip4 (src), ip_2_ip4 (dst), 255, 0,
+                           IP_PROTO_ICMP, out);
+    }
+
+    pbuf_free (q);
+}
+
+/*
+ * A silently dropped datagram leaves QUIC and similar clients waiting. Port
+ * unreachable makes them fall back to TCP at once.
+ */
+static void
+udp_reject_handler (void *arg, struct udp_pcb *pcb, struct pbuf *p,
+                    const ip_addr_t *addr, u16_t port)
+{
+    udp_send_unreach (p);
+    pbuf_free (p);
+    udp_recv (pcb, NULL, NULL);
+    udp_remove (pcb);
+}
+
 static void
 udp_recv_handler (void *arg, struct udp_pcb *pcb, struct pbuf *p,
                   const ip_addr_t *addr, u16_t port)
@@ -344,6 +411,11 @@ udp_recv_handler (void *arg, struct udp_pcb *pcb, struct pbuf *p,
             udp_recv (pcb, dns_recv_handler, dns);
             return;
         }
+    }
+
+    if (hev_config_get_socks5_server ()->udp_reject) {
+        udp_recv (pcb, udp_reject_handler, NULL);
+        return;
     }
 
     /* As for TCP, the session can't be destroyed here. */

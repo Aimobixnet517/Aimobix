@@ -11,13 +11,7 @@ import java.io.File
 
 /** Runs the Go pluggable transports in a separate process from the other Go cores. */
 class TorTransportService : Service() {
-    private var controller: Controller? = null
     private val active = mutableListOf<String>()
-    private val events = object : OnTransportEvents {
-        override fun connected(name: String?) = Unit
-        override fun error(name: String?, error: Exception?) = Unit
-        override fun stopped(name: String?, error: Exception?) = Unit
-    }
 
     private val binder = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
@@ -50,8 +44,7 @@ class TorTransportService : Service() {
         val bridges = TorBridgeLines.parse(lines)
         val names = bridges.mapNotNull { it.transport }.distinct()
         if (names.isEmpty()) return emptyMap()
-        val pt = controller ?: Controller(File(noBackupFilesDir, "tor-pt").apply { mkdirs() }.absolutePath,
-            false, false, "ERROR", events).also { controller = it }
+        val pt = controller(File(noBackupFilesDir, "tor-pt").apply { mkdirs() }.absolutePath)
         bridges.firstOrNull { it.transport == "snowflake" }?.let { bridge ->
             val args = bridge.torrc.split(' ').mapNotNull { token ->
                 val at = token.indexOf('='); if (at > 0) token.substring(0, at) to token.substring(at + 1) else null
@@ -73,7 +66,7 @@ class TorTransportService : Service() {
 
     private fun stopTransports() {
         var failure: Exception? = null
-        for (name in active.asReversed()) try { controller?.stop(name) } catch (e: Exception) { failure = e }
+        for (name in active.asReversed()) try { shared?.stop(name) } catch (e: Exception) { failure = e }
         active.clear()
         failure?.let { throw it }
     }
@@ -85,6 +78,23 @@ class TorTransportService : Service() {
     }
 
     companion object {
+        /*
+         * One controller for the whole :torpt process. The transports register themselves globally
+         * when a controller is created, so a second Controller() returns nil and every later
+         * connection fails with "trackGoRef called with Java refnum 41". The service instance is
+         * destroyed on disconnect while the process stays alive, so this cannot live in the service.
+         */
+        private var shared: Controller? = null
+        private val events = object : OnTransportEvents {
+            override fun connected(name: String?) = Unit
+            override fun error(name: String?, error: Exception?) = Unit
+            override fun stopped(name: String?, error: Exception?) = Unit
+        }
+
+        @Synchronized
+        private fun controller(stateDir: String): Controller =
+            shared ?: Controller(stateDir, false, false, "ERROR", events).also { shared = it }
+
         const val DESCRIPTOR = "io.aimobix.vpn.engine.tor.Transport"
         const val START = IBinder.FIRST_CALL_TRANSACTION
         const val STOP = IBinder.FIRST_CALL_TRANSACTION + 1

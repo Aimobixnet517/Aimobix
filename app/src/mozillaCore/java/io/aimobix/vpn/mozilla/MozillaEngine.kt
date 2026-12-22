@@ -69,12 +69,12 @@ class MozillaEngine : VpnMethodEngine {
     override val capabilities: MethodCapabilities = MethodCapabilities(
         supportsCustomAdBlockList = true, // ordinary DNS only; encrypted DNS and hard-coded IPs bypass it
         supportsEncryptedDns = true,       // DoH/DoT resolved through the tunnel by the patched core
-        supportsIpv6Dns = false,
+        supportsIpv6Dns = true,
         supportsSplitTunnel = true,        // per-app routing enforced on our TUN builder
         supportsAutoMtu = true,            // MTU comes from the core (Mobile.tunMTU)
         hasBuiltInAdFilter = false,
         isVpnTunnel = true,
-        supportsCustomIpDns = false,
+        supportsCustomIpDns = true,
     )
 
     override val isCoreBundled: Boolean = BuildConfig.MOZILLA_CORE_BUNDLED
@@ -497,13 +497,16 @@ class MozillaEngine : VpnMethodEngine {
         }
     }
 
-    /** Selects the user's DoH/DoT resolver in the core. True when one is active. */
+    /** Selects the user's resolver in the core. True when one is active. */
     private fun applyCustomDns(policy: GlobalVpnPolicy): Boolean {
         val (mode, endpoints) = DnsConfigHelper.activeEndpoints(policy.dnsConfig)
         val endpoint = when (mode) {
             DnsMode.DOH -> endpoints.firstOrNull().orEmpty()
             DnsMode.DOT -> endpoints.firstOrNull()?.let { "tls://$it" }.orEmpty()
-            // Mozilla's proxy refuses port 53, so plain IP resolvers stay unavailable.
+            // Port 53 cannot enter Mozilla's proxy: the core uses the operator's DoH for
+            // well-known public addresses and asks any other address directly.
+            DnsMode.IPV4, DnsMode.IPV6 -> endpoints.takeIf { it.isNotEmpty() }
+                ?.joinToString(",", prefix = "udp:").orEmpty()
             else -> ""
         }
         mobile.Mobile.setAimobixDNS(endpoint)

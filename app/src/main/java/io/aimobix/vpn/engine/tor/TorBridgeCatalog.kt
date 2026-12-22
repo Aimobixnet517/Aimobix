@@ -71,10 +71,11 @@ internal object TorBridgeCatalog {
     }
 
     /**
-     * Keep last good data if all downloads fail. Requests go through the running Tor's SOCKS
-     * listener (hostnames are resolved by Tor), never over the direct network.
+     * Keep last good data if all downloads fail. With a running Tor the requests go through its
+     * SOCKS listener. A null port means a direct request, only made when the user asks to find
+     * bridges before connecting.
      */
-    suspend fun refresh(context: Context, torSocksPort: Int): RefreshResult = withContext(Dispatchers.IO) {
+    suspend fun refresh(context: Context, torSocksPort: Int?): RefreshResult = withContext(Dispatchers.IO) {
         updateMutex.withLock {
             val app = context.applicationContext
             val current = loadLocal(app)
@@ -82,7 +83,7 @@ internal object TorBridgeCatalog {
             var success = 0
             // A blocked source must not delay every other source by its full timeout.
             val requests = sources.map { it to "builtin" } + settingsSources.map { it to "settings" } + communitySources.map { it to "community" }
-            val viaTor = client.newBuilder()
+            val http = if (torSocksPort == null) client else client.newBuilder()
                 .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", torSocksPort)))
                 .callTimeout(45, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).connectTimeout(30, TimeUnit.SECONDS)
                 .build()
@@ -90,7 +91,7 @@ internal object TorBridgeCatalog {
                 requests.map { (source, kind) ->
                     async {
                         try {
-                            val body = download(viaTor, source, settingsRequest = kind == "settings")
+                            val body = download(http, source, settingsRequest = kind == "settings")
                             when (kind) { "settings" -> parseSettings(body); "community" -> parseCommunity(body); else -> parse(body) }
                         } catch (e: CancellationException) {
                             throw e
@@ -144,7 +145,7 @@ internal object TorBridgeCatalog {
     private suspend fun download(http: OkHttpClient, url: String, settingsRequest: Boolean = false): String = suspendCancellableCoroutine { continuation ->
         val builder = Request.Builder().url(url).header("Accept", "application/json")
         if (settingsRequest) {
-            val json = """{"transports":["obfs4","snowflake","webtunnel","dnstt"]}"""
+            val json = """{"transports":["obfs4","snowflake","webtunnel","meek_lite","dnstt"]}"""
             builder.post(json.toRequestBody("application/vnd.api+json".toMediaType()))
         }
         val request = builder.build()

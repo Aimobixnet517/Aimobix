@@ -36,7 +36,10 @@ import org.torproject.jni.TorService
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Embedded Tor + PTs + hev TUN. UDP other than the mapped DNS service cannot be carried by Tor. */
+/**
+ * Embedded Tor + PTs + hev TUN. Tor carries no UDP: apart from the mapped DNS service, datagrams
+ * are answered with "port unreachable" so apps fall back to TCP immediately.
+ */
 class TorEngine : VpnMethodEngine, TorCountryControl {
     override val descriptor = VpnMethodDescriptor(
         id = ID, nameFa = "تور", nameEn = "Tor", engineTag = "Tor",
@@ -89,7 +92,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                 val bridges = when (mode) {
                     TorSettingsStore.DIRECT -> emptyList()
                     TorSettingsStore.CUSTOM -> TorBridgeLines.parse(settings.bridgeLines)
-                    else -> pickBridges(context, catalog.byTransport[mode].orEmpty())
+                    else -> pickBridges(context, mode, catalog.byTransport[mode].orEmpty(), pinned = !automatic)
                         .also { require(it.isNotEmpty()) { "No $mode bridges available" } }
                 }
                 val ports = startTransports(context, bridges)
@@ -163,21 +166,37 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                 delay(30_000)
                 val measured = runCatching { TorSocksProbe.measure(socksPort, 20_000) }.getOrNull()
                 VpnStateBus.updatePingMs(measured ?: -1L)
+                // In the log, so "connected but nothing loads" can be told apart from a slow circuit.
+                runCatching { Tun2Socks.stats }.getOrNull()?.takeIf { it.size >= 4 }?.let {
+                    io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET,
+                        "Tor traffic: sent ${it[1] / 1024} KB, received ${it[3] / 1024} KB, ping ${measured ?: -1} ms")
+                }
             }
         }
     }
 
-    /** Quick parallel TCP check so Tor is not handed a list that is mostly dead bridges. */
-    private suspend fun pickBridges(context: Context, all: List<TorBridgeLines.Bridge>): List<TorBridgeLines.Bridge> {
+    /** The user's bridge if one is pinned, otherwise the fastest ones reachable from this network. */
+    private suspend fun pickBridges(
+        context: Context,
+        mode: String,
+        all: List<TorBridgeLines.Bridge>,
+        pinned: Boolean,
+    ): List<TorBridgeLines.Bridge> {
+        if (pinned) TorSettingsStore.pinned(context, mode)?.let {
+            io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET, "Tor using the pinned $mode bridge")
+            return listOf(it)
+        }
         val sample = TorBridgeRanking.order(context, all).take(36)
-        if (sample.none { TorBridgeReachability.publicEndpoint(it) != null }) return sample
         VpnStateBus.updateDetail("Tor · checking bridges…")
-        val results = TorBridgeReachability.checkDetailed(TorBridgeCatalog.Catalog(mapOf("sample" to sample), ""))
-        val reachable = sample.filter { results[it.torrc]?.latencyMs != null }.sortedBy { results[it.torrc]?.latencyMs }
-        return reachable.take(16).ifEmpty { sample }
+        val reachable = TorBridgeTester.reachable(sample)
+        io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET,
+            "Tor $mode bridges reachable: ${reachable.size}/${sample.size}")
+        // A few good bridges: Tor chooses one of them as guard, so slow spares only hurt.
+        return reachable.take(6).map { it.first }.ifEmpty { sample }
     }
 
     override val isTorConnected: Boolean get() = running.get()
+    override val torSocksPort: Int? get() = activeSocksPort.takeIf { running.get() && it > 0 }
 
     private fun control() = checkNotNull(tor?.torControlConnection) { "Tor is not connected" }
 
@@ -446,7 +465,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
             socks5:
               address: '127.0.0.1'
               port: $port
-              udp: 'udp'
+              udp: 'reject'
             mapdns:
               address: 172.19.0.2
               port: 53
