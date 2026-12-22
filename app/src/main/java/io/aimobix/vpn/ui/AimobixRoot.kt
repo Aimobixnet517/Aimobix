@@ -545,6 +545,11 @@ fun AimobixRoot(
                                 preferencesStore.setAetherSettings(settings.aetherSettings.copy(exitLoc = code))
                                 if (isConnected && vpnState.activeMethodId == AetherEngine.ID) pendingSettingsRestart = true
                             },
+                            aetherExitMode = settings.aetherSettings.exitMode,
+                            onSelectAetherExitMode = { mode ->
+                                preferencesStore.setAetherSettings(settings.aetherSettings.copy(exitMode = mode))
+                                if (isConnected && vpnState.activeMethodId == AetherEngine.ID) pendingSettingsRestart = true
+                            },
                             configCount = serverConfigs.size,
                             isTestingConfigs = isTestingConfigs,
                             protonState = protonState,

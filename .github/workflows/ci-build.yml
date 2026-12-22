@@ -720,6 +720,13 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
 
+      - name: Set up Go for the Psiphon helper
+        if: steps.aether-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+
       - name: Build Aether engine (Rust, cargo-ndk)
         if: steps.aether-cache.outputs.cache-hit != 'true'
         run: |
@@ -877,7 +884,7 @@ jobs:
               assert all(z.getinfo(n).compress_type == 0 for n in names if n == 'resources.arsc')
               mos = [n for n in names if n.startswith('lib/') and n.endswith('libmozgo.so')]
               for abi in [x for x in want.split(',') if x]:
-                  for lib in ('libciadpi.so', 'libtor.so', 'libaether.so'):
+                  for lib in ('libciadpi.so', 'libtor.so', 'libaether.so', 'libpsiphon-tunnel-core.so'):
                       assert f'lib/{abi}/{lib}' in names, f'{path}: lib/{abi}/{lib} missing'
               assert mos, f'{path}: libmozgo.so missing from APK (shade did not ship): {sorted(n for n in names if n.endswith(".so"))[:12]}'
               for n in mos:

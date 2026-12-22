@@ -14,6 +14,21 @@ object AetherArgs {
     const val SOCKS_PORT = 1819
 
     /**
+     * Chain modes keep the plain listener on [SOCKS_PORT] (the WARP exit) and serve the
+     * chosen exit on their own second listener — the port hev-socks5-tunnel must dial:
+     * `--tor-bind` defaults to 1820, `--psiphon-bind` to 1821 (see the engine's cli).
+     */
+    const val TOR_SOCKS_PORT = 1820
+    const val PSIPHON_SOCKS_PORT = 1821
+
+    /** The listener that carries the exit the user actually asked for. */
+    fun socksPort(exitMode: String): Int = when (exitMode) {
+        "psiphon" -> PSIPHON_SOCKS_PORT
+        "tor" -> TOR_SOCKS_PORT
+        else -> SOCKS_PORT
+    }
+
+    /**
      * One argv per attempt, in order. `auto` walks a ladder until a tunnel actually
      * serves: MASQUE over HTTP/3 first (fastest on a clean path), then MASQUE over
      * HTTP/2 (TCP — what gets through when the ISP throttles or cuts UDP), then
@@ -43,6 +58,28 @@ object AetherArgs {
     }
 
     /**
+     * The ladder for these settings, tuned for the exit the user chose:
+     *  - a WARP exit pinned to a real country wants `gool` first — its NAT64 hop is the
+     *    one transport whose exit follows `--exit-loc` instead of staying anycast;
+     *  - a Psiphon/Tor chain pays both hops' warm-up, so the UDP-only classic WireGuard
+     *    rung (the weakest on Iranian mobile networks) is dropped to keep the ladder short.
+     */
+    fun ladder(settings: AetherSettings): List<List<String>> {
+        val base = ladder(settings.protocol)
+        if (base.size <= 1) return base
+        val country = settings.exitLoc.trim()
+        if (settings.exitMode == "warp" && country.matches(CC_REGEX)) {
+            val gool = base.firstOrNull { "--gool" in it } ?: return base
+            return listOf(gool) + base.filterNot { it === gool }
+        }
+        if (settings.exitMode != "warp") {
+            val kept = base.filterNot { "--wg" in it }
+            if (kept.isNotEmpty()) return kept
+        }
+        return base
+    }
+
+    /**
      * Full argv for one attempt. [dns] is plain IP resolvers only — the engine's
      * `--dns` accepts `ip` / `ip:port` entries and nothing else.
      * [scanOverride] replaces the saved scan mode for this attempt: the automatic
@@ -65,11 +102,30 @@ object AetherArgs {
         args += if (settings.quickReconnect) "--quick-reconnect" else "--no-quick-reconnect"
         if (settings.noize != "off") args += listOf("--noize", settings.noize)
         if (settings.fragment) args += "--fragment"
-        if (settings.ech) args += listOf("--ech", "auto")
+        if (settings.ech) {
+            args += listOf("--ech", "auto")
+            // A named domain pins the key to that site instead of asking the resolver.
+            settings.echDomain.trim().takeIf { it.isNotEmpty() }?.let { args += listOf("--ech-domain", it) }
+        }
         settings.masqueSni.trim().takeIf { it.isNotEmpty() }?.let { args += listOf("--masque-sni", it) }
-        settings.exitLoc.trim().takeIf { it.isNotEmpty() }?.let { args += listOf("--exit-loc", it) }
+        val country = settings.exitLoc.trim()
+        when (settings.exitMode) {
+            // The chain's own region filter: Psiphon treats it as a hard egress filter,
+            // Tor's exit is held to it through the engine's --exit-loc policy.
+            "psiphon" -> {
+                args += "--psiphon"
+                country.takeIf { it.isNotEmpty() }?.let { args += listOf("--psiphon-region", it) }
+            }
+            "tor" -> {
+                args += "--tor"
+                country.takeIf { it.isNotEmpty() }?.let { args += listOf("--exit-loc", it) }
+            }
+            else -> country.takeIf { it.isNotEmpty() }?.let { args += listOf("--exit-loc", it) }
+        }
         dns.map { it.trim() }.filter { it.isNotEmpty() }
             .takeIf { it.isNotEmpty() }?.let { args += listOf("--dns", it.joinToString(",")) }
         return args
     }
+
+    private val CC_REGEX = Regex("""^[A-Z]{2}$""")
 }

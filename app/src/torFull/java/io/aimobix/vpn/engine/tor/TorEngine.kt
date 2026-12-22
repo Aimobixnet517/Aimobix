@@ -107,9 +107,9 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         val settings = TorSettingsStore.load(context)
         val automatic = settings.mode == TorSettingsStore.AUTO
         val prefs = context.getSharedPreferences(TorSettingsStore.PREFS, Context.MODE_PRIVATE)
+        // The transport that worked last time goes first: usually connects in one attempt.
+        val winner = prefs.getString(KEY_WINNER, null)
         val modes = if (!automatic) listOf(settings.mode) else {
-            // The transport that worked last time goes first: usually connects in one attempt.
-            val winner = prefs.getString(KEY_WINNER, null)
             AUTO_ORDER.sortedBy { if (it == winner) 0 else 1 }
         }
         val catalog = TorBridgeCatalog.load(context)
@@ -198,7 +198,9 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                 // A failed probe must advance auto mode to the next transport.
                 TorSocksProbe.exitIp(socksPort, if (mode == "dnstt") 120_000 else 20_000)
                 // Bootstrapped but carrying next to nothing: try other bridges first, keep this as a reserve.
-                if (mode != "dnstt" && !attempt.acceptSlow && slowSkips < 2 && attempts.isNotEmpty()) {
+                // The winner already passed this check when it earned the title — re-paying
+                // its 15 s speed test on every connect is pure added latency.
+                if (mode != "dnstt" && mode != winner && !attempt.acceptSlow && slowSkips < 2 && attempts.isNotEmpty()) {
                     VpnStateBus.updateDetail("Tor · $mode · checking speed…")
                     if ((TorSocksProbe.speed(socksPort, 15) ?: 0) < MIN_USABLE_KBPS) {
                         slowSkips++

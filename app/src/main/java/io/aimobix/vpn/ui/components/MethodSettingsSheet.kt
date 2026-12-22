@@ -911,7 +911,19 @@ fun MethodSettingsSheet(
                         var ipVer by remember { mutableStateOf(aetherSettings.ipVersion) }
                         var noize by remember { mutableStateOf(aetherSettings.noize) }
                         var fragment by remember { mutableStateOf(aetherSettings.fragment) }
-                        var ech by remember { mutableStateOf(aetherSettings.ech) }
+                        // ECH ships as a three-way choice with Off recommended: a bare
+                        // toggle is too easy to flip by accident, and ECH cuts the
+                        // connection on networks that cannot fetch its keys.
+                        var echMode by remember {
+                            mutableStateOf(
+                                when {
+                                    !aetherSettings.ech -> "off"
+                                    aetherSettings.echDomain.isBlank() -> "auto"
+                                    else -> "domain"
+                                },
+                            )
+                        }
+                        var echDomainDraft by remember { mutableStateOf(aetherSettings.echDomain) }
                         var quick by remember { mutableStateOf(aetherSettings.quickReconnect) }
                         var sniDraft by remember { mutableStateOf(aetherSettings.masqueSni) }
 
@@ -923,7 +935,8 @@ fun MethodSettingsSheet(
                                     ipVersion = ipVer,
                                     noize = noize,
                                     fragment = fragment,
-                                    ech = ech,
+                                    ech = echMode != "off",
+                                    echDomain = if (echMode == "domain") echDomainDraft.trim() else "",
                                     quickReconnect = quick,
                                     masqueSni = sniDraft.trim(),
                                 ),
@@ -1057,14 +1070,50 @@ fun MethodSettingsSheet(
                                         saveAether()
                                     },
                                 )
-                                MethodToggleCard(
-                                    title = "ECH",
-                                    subtitle = if (isFa) "رمزگذاری نام سرور (SNI) در ClientHello" else "Encrypts the server name inside ClientHello",
-                                    checked = ech,
-                                    onCheckedChange = {
-                                        ech = it
-                                        saveAether()
+                                Text(
+                                    text = "ECH",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AimobixColors.AmberGold,
+                                )
+                                chipRow(
+                                    listOf(
+                                        "off" to (if (isFa) "خاموش" else "Off"),
+                                        "auto" to (if (isFa) "خودکار" else "Auto"),
+                                        "domain" to (if (isFa) "دامنه" else "Domain"),
+                                    ),
+                                    echMode,
+                                ) { mode ->
+                                    echMode = mode
+                                    if (mode != "domain") echDomainDraft = ""
+                                    saveAether()
+                                }
+                                if (echMode == "domain") {
+                                    BasicTextField(
+                                        value = echDomainDraft,
+                                        onValueChange = {
+                                            echDomainDraft = it
+                                            saveAether()
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
+                                        cursorBrush = SolidColor(AimobixColors.AmberGold),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color.White.copy(alpha = 0.07f))
+                                            .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    )
+                                }
+                                Text(
+                                    text = if (isFa) {
+                                        "پیشنهادی: خاموش. روشن‌کردن ECH روی بعضی شبکه‌ها اتصال را قطع می‌کند؛ خودکار کلید را از رزلور می‌پرسد و دامنه کلید را به همان سایت می‌بندد."
+                                    } else {
+                                        "Recommended: Off. Enabling ECH can cut the connection on some networks; Auto asks the resolver for the key, Domain pins it to that site."
                                     },
+                                    fontSize = 10.sp,
+                                    color = AimobixColors.TextSecondary,
                                 )
                                 MethodToggleCard(
                                     title = if (isFa) "اتصال سریع دوباره" else "Quick reconnect",

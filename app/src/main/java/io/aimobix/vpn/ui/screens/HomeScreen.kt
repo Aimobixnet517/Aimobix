@@ -102,6 +102,8 @@ fun HomeScreen(
     /** Aether's exit-country policy ("" = automatic), shown and changed from the home screen. */
     aetherExitCountry: String = "",
     onSelectAetherExit: (String) -> Unit = {},
+    aetherExitMode: String = "warp",
+    onSelectAetherExitMode: (String) -> Unit = {},
     configCount: Int,
     isTestingConfigs: Boolean,
     protonState: ProtonUiState,
@@ -412,13 +414,48 @@ fun HomeScreen(
                 )
             }
 
-            // Aether's exit country lives on the home screen: tap to open the country list,
-            // tap a row to apply (the engine enforces it through the tunnel on every connect).
+            // Aether's exit lives on the home screen: pick WHICH transport carries it
+            // (WARP direct, Psiphon or Tor), then the country. The engine enforces the
+            // country through the tunnel on every connect; an unsatisfiable one reverts
+            // to Automatic after the connect instead of blocking forever.
             if (activeMethod.id == AetherEngine.ID) {
                 Spacer(modifier = Modifier.height(10.dp))
                 var exitOpen by remember { mutableStateOf(false) }
                 val fa = language == AppLanguage.FA
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (fa) "روش خروجی" else "Exit transport",
+                        fontSize = 10.5.sp,
+                        color = AimobixColors.TextSecondary,
+                        modifier = Modifier.padding(bottom = 5.dp),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "warp" to if (fa) "وارپ" else "WARP",
+                            "psiphon" to if (fa) "سایفون" else "Psiphon",
+                            "tor" to if (fa) "تور" else "Tor",
+                        ).forEach { (mode, label) ->
+                            val selected = aetherExitMode == mode
+                            Text(
+                                text = label,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) AimobixColors.AmberGold else AimobixColors.TextPrimary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (selected) Color(0xFF3A2E12).copy(alpha = 0.92f)
+                                        else Color.White.copy(alpha = 0.10f),
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectAetherExitMode(mode)
+                                    }
+                                    .padding(horizontal = 13.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(7.dp))
                     Text(
                         text = when {
                             aetherExitCountry.isBlank() ->

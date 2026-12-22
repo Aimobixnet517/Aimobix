@@ -360,8 +360,9 @@ class AimobixVpnService : VpnService() {
                                 // transports fail; 900 s was consumed before the tunnel could finish.
                                 "tor" -> 1_800_000L
                                 // Aether fingerprints the network, walks the protocol ladder and
-                                // finishes with the user's deep scan on the last rung.
-                                "aether" -> 600_000L
+                                // finishes with the user's deep scan on the last rung; a chosen
+                                // exit country may add one full ladder without the filter.
+                                "aether" -> 1_600_000L
                                 else -> SpeedConfigProfile.CONNECT_TIMEOUT_MS
                             },
                             onDeadline = {
@@ -396,6 +397,16 @@ class AimobixVpnService : VpnService() {
                         }
                         delay(2_000L * startAttempt)
                     }
+                }
+                // A limited setting returns to its original state: when the chosen exit
+                // country could not be satisfied and the engine reconnected with any exit,
+                // the saved choice goes back to Automatic so the user can pick again.
+                if (engine is io.aimobix.vpn.engine.aether.AetherEngine && engine.droppedExitCountry) {
+                    runCatching {
+                        val current = preferencesStore.reloadFromDisk().aetherSettings
+                        preferencesStore.setAetherSettings(current.copy(exitLoc = ""))
+                    }
+                    ConnectTrace.record("Aether exit country unavailable — reverted to Automatic")
                 }
                 val location = runCatching { engine.currentLocation() }.getOrDefault("")
                 val published = session.publishIfCurrent {

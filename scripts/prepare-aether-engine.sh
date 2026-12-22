@@ -89,13 +89,15 @@ ENGINE="${WORK}/aether/native/aether"
 python3 "${WORK}/aether/scripts/patch-engine-dependencies.py" "${ENGINE}/aether"
 
 # --------------------------------------------------------------------------- build
-# NO cargo features on purpose: the `tor` cargo feature only adds the engine's own
-# Tor modes (6-8 MB per ABI) which Aimobix never passes — the Tor method is Aimobix's
-# own. Everything else (MASQUE, wg, gool, mim, noize, fragment, ECH) is always built.
+# The `tor` cargo feature ships the engine's OWN Tor chain modes (--tor / --tor-only):
+# the exit-country "Tor" mode carries Tor inside the tunnel, which needs it (+~7 MB
+# per ABI). Everything else (MASQUE, wg, gool, mim, noize, fragment, ECH, the psiphon
+# chain flags) is always built — Psiphon runs an external psiphon-tunnel-core binary,
+# not a cargo feature.
 export CARGO_TARGET_DIR="${WORK}/target"
 for abi in arm64-v8a armeabi-v7a; do
   echo "==> [aether] cargo build --release for ${abi} (API ${API})"
-  (cd "${ENGINE}/aether" && ANDROID_NDK_ROOT="${NDK}" cargo ndk -t "${abi}" --platform "${API}" build --release --locked)
+  (cd "${ENGINE}/aether" && ANDROID_NDK_ROOT="${NDK}" cargo ndk -t "${abi}" --platform "${API}" build --release --locked --features tor)
 done
 
 # --------------------------------------------------------------------------- install
@@ -109,6 +111,29 @@ for pair in "arm64-v8a:aarch64-linux-android:aarch64-linux-android" \
   cp "${bin}" "${OUT}/jni/${abi}/libaether.so"
   cp "${NDK}/toolchains/llvm/prebuilt/${HOST_TAG}/sysroot/usr/lib/${syslib}/libc++_shared.so" \
      "${OUT}/jni/${abi}/libc++_shared.so"
+done
+
+# ------------------------------------------------------------------- psiphon helper
+# `--psiphon` / `--handshake-via <CC>` spawn psiphon-tunnel-core beside the engine.
+# jniLibs only keeps files named lib*.so, hence the lib prefix — the engine searches
+# for exactly that name on Android (psiphon.rs binary()). Same pin the Aether app ships.
+PSIPHON_REPO="https://github.com/CluvexStudio/psiphon-tunnel-core.git"
+PSIPHON_BRANCH="shirokhorshid"
+PSIPHON_COMMIT="83aa73b9b982e7421e00117f5b0c5aceb5dda452"
+command -v go >/dev/null 2>&1 || { echo "ERROR: go toolchain required to build psiphon-tunnel-core" >&2; exit 1; }
+echo "==> fetching psiphon-tunnel-core @ ${PSIPHON_BRANCH} (${PSIPHON_COMMIT})"
+git -c core.longpaths=true clone --quiet --depth 50 --branch "${PSIPHON_BRANCH}" \
+    "${PSIPHON_REPO}" "${WORK}/psiphon"
+git -C "${WORK}/psiphon" checkout --quiet "${PSIPHON_COMMIT}" 2>/dev/null \
+    || echo "WARN: pinned psiphon commit is gone; using ${PSIPHON_BRANCH} as it stands"
+for pair in "arm64-v8a:arm64:" "armeabi-v7a:arm:7"; do
+    abi="${pair%%:*}"; rest="${pair#*:}"; goarch="${rest%%:*}"; goarm="${rest#*:}"
+    echo "==> [psiphon] go build for ${abi} (GOARCH=${goarch})"
+    build_env=(CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" GOFLAGS=-mod=vendor)
+    [[ -n "${goarm}" ]] && build_env+=("GOARM=${goarm}")
+    (cd "${WORK}/psiphon" && env "${build_env[@]}" \
+        go build -trimpath -ldflags "-s -w" \
+        -o "${OUT}/jni/${abi}/libpsiphon-tunnel-core.so" ./ConsoleClient)
 done
 
 echo "==> Aether engine artifacts:"

@@ -125,6 +125,9 @@ object VpnStateBus {
     }
 
     fun updateDetail(detail: String) {
+        // Identical writes are a no-op for the user but still recompose the home-screen
+        // status row; engines re-emit the same stage often enough for this to matter.
+        if (detail == _state.value.statusDetail) return
         _state.update { it.copy(statusDetail = detail) }
     }
 

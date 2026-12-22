@@ -21,6 +21,7 @@ import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.mozilla.Tun2Socks
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
+import io.aimobix.vpn.service.VpnStateBus
 import java.io.DataInputStream
 import java.io.File
 import java.net.DatagramPacket
@@ -78,9 +79,16 @@ class AetherEngine : VpnMethodEngine {
 
     @Volatile private var process: Process? = null
     @Volatile private var servingAtMs: Long = 0L
+    /** Which listener answered "listening on" — chain modes serve the exit on 1820/1821. */
+    @Volatile private var servingPort: Int = 0
     @Volatile private var fatalLine: String? = null
     @Volatile private var lastProtocol: String = ""
     @Volatile private var started: Boolean = false
+    /** The exit listener hev-socks5-tunnel dials (1819, or the chain's own port). */
+    @Volatile private var activePort: Int = AetherArgs.SOCKS_PORT
+    /** Set when a chosen exit country refused every tunnel and the ladder retried with any exit. */
+    @Volatile var droppedExitCountry: Boolean = false
+        private set
     private val tail = ArrayDeque<String>()
     private var tunDescriptor: ParcelFileDescriptor? = null
     private var latestPolicy: GlobalVpnPolicy? = null
@@ -130,8 +138,12 @@ class AetherEngine : VpnMethodEngine {
 
     /** Reads the engine's own words: the serving marker, fatal errors, a short tail. */
     private fun ingest(line: String) {
-        if (line.contains(SERVING_MARKER) && servingAtMs == 0L) {
-            servingAtMs = SystemClock.elapsedRealtime()
+        // Every listener announces itself as "[+] … listening on 127.0.0.1:PORT" — the
+        // main one as "socks5 server", the chain listeners as "tor socks5" / "psiphon
+        // socks5". Match the family, then remember WHICH listener came up.
+        if (line.contains("listening on") && line.contains("socks")) {
+            if (servingAtMs == 0L) servingAtMs = SystemClock.elapsedRealtime()
+            line.substringAfterLast(':', "").trim().toIntOrNull()?.let { servingPort = it }
         }
         val trimmed = line.trimStart()
         // A fatal engine line aborts the attempt; "panicked" catches Rust panics that
@@ -151,15 +163,16 @@ class AetherEngine : VpnMethodEngine {
      * starts serving once its tunnel is up, which is exactly what we must wait for
      * (a bound-but-not-serving port proves nothing; see Aether 1.7.0 notes).
      */
-    private suspend fun waitServing(proc: Process, deadlineMs: Long): Boolean {
+    private suspend fun waitServing(proc: Process, deadlineMs: Long, port: Int): Boolean {
         val deadline = SystemClock.elapsedRealtime() + deadlineMs
         while (SystemClock.elapsedRealtime() < deadline) {
-            if (servingAtMs > 0L) return true
+            // The listener that matters is the one carrying the chosen exit, not just any.
+            if (servingAtMs > 0L && servingPort == port) return true
             if (fatalLine != null) return false
             if (!proc.isAlive) return false
             delay(200)
         }
-        return servingAtMs > 0L
+        return servingAtMs > 0L && servingPort == port
     }
 
     private fun stopProcess(proc: Process?) {
@@ -180,8 +193,11 @@ class AetherEngine : VpnMethodEngine {
         stopProcess(process)
         process = null
         servingAtMs = 0L
+        servingPort = 0
         fatalLine = null
         lastProtocol = ""
+        activePort = AetherArgs.SOCKS_PORT
+        droppedExitCountry = false
         synchronized(tail) { tail.clear() }
     }
 
@@ -216,7 +232,7 @@ class AetherEngine : VpnMethodEngine {
     }
 
     /** The hev-socks5-tunnel config, in the exact shape the Aether app ships. */
-    private fun writeHevConfig(context: Context, mtu: Int): File {
+    private fun writeHevConfig(context: Context, mtu: Int, socksPort: Int): File {
         val file = File(workDir(context), "hev.yaml")
         file.writeText(
             """
@@ -226,7 +242,7 @@ class AetherEngine : VpnMethodEngine {
               ipv6: '$TUN_IPV6'
             socks5:
               address: ${AetherArgs.SOCKS_HOST}
-              port: ${AetherArgs.SOCKS_PORT}
+              port: $socksPort
               udp: 'udp'
             misc:
               task-stack-size: 86016
@@ -351,6 +367,13 @@ class AetherEngine : VpnMethodEngine {
         return listOf(won) + ordered.filterNot { AetherArgs.label(it) == winner }
     }
 
+    /** What the exit transport adds to the protocol label ("masque·h2+tor"). */
+    private fun chainSuffix(exitMode: String): String = when (exitMode) {
+        "psiphon" -> "+psiphon"
+        "tor" -> "+tor"
+        else -> ""
+    }
+
     // ------------------------------------------------------------------ exit IP
 
     /**
@@ -361,7 +384,7 @@ class AetherEngine : VpnMethodEngine {
     suspend fun readExitIp(timeoutMs: Int = 15_000): Result<IpInfo> = withContext(Dispatchers.IO) {
         runCatching {
             check(isRunning()) { "Aether is not connected" }
-            val plain = TorSocksProbe.connect(AetherArgs.SOCKS_PORT, IP_ECHO_HOST, 443, timeoutMs)
+            val plain = TorSocksProbe.connect(activePort, IP_ECHO_HOST, 443, timeoutMs)
             try {
                 val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                     .createSocket(plain, IP_ECHO_HOST, 443, true) as SSLSocket
@@ -429,74 +452,112 @@ class AetherEngine : VpnMethodEngine {
         stopInternals()
 
         val settings: AetherSettings = policy.aetherSettings
+        activePort = AetherArgs.socksPort(settings.exitMode)
         val dns = plainDns(policy)
-        val baseAttempts = AetherArgs.ladder(settings.protocol)
-        // A single pinned protocol is the user's own choice; `auto` gets fingerprinted first.
-        val automatic = baseAttempts.size > 1
-        var netFingerprint: Fingerprint? = null
-        val attempts = if (automatic) {
-            val fp = fingerprint(context)
-            netFingerprint = fp
-            autoAttempts(context, baseAttempts, fp.preferH2, fp.operatorKey)
-        } else {
-            baseAttempts
+
+        // The Psiphon helper ships as libpsiphon-tunnel-core.so (jniLibs only keeps lib*.so);
+        // the engine spawns it as a program, so it needs the exec bit like libaether.so.
+        if (settings.exitMode == "psiphon") {
+            runCatching {
+                File(context.applicationInfo.nativeLibraryDir, PSIPHON_BINARY).setExecutable(true)
+            }.onFailure {
+                AppLog.warn(LogCategory.AETHER, "could not set the exec bit on $PSIPHON_BINARY: ${it.message}")
+            }
         }
-        if (automatic) {
-            ConnectTrace.record(
-                "Aether auto order: " + attempts.joinToString(" → ") { AetherArgs.label(it) },
-            )
-        }
+
         var lastError = "no attempt ran"
 
-        for ((index, protocol) in attempts.withIndex()) {
-            // Rungs run on a fast turbo scan; the final rung gets the user's own (deeper)
-            // pass — the reference app's ladder-then-deep-scan shape.
-            val scanOverride = if (automatic && index != attempts.lastIndex) "turbo" else null
-            val args = AetherArgs.build(settings, protocol, dns, scanOverride)
-            val budget = when {
-                attempts.size == 1 -> SINGLE_ATTEMPT_MS
-                index == attempts.lastIndex -> LADDER_LAST_MS
-                else -> LADDER_ATTEMPT_MS
+        /** Walks one ladder; returns the serving process, or null with [lastError] set. */
+        val runLadder: suspend (AetherSettings) -> Process? = { effective ->
+            val baseAttempts = AetherArgs.ladder(effective)
+            // A single pinned protocol is the user's own choice; `auto` gets fingerprinted first.
+            val automatic = baseAttempts.size > 1
+            var netFingerprint: Fingerprint? = null
+            val attempts = if (automatic) {
+                VpnStateBus.updateDetail("Aether · scanning the network…")
+                val fp = fingerprint(context)
+                netFingerprint = fp
+                autoAttempts(context, baseAttempts, fp.preferH2, fp.operatorKey)
+            } else {
+                baseAttempts
             }
-            servingAtMs = 0L
-            fatalLine = null
-            synchronized(tail) { tail.clear() }
-            ConnectTrace.record("Aether attempt ${index + 1}/${attempts.size}: ${args.joinToString(" ")}")
-            val proc = runCatching { spawn(context, args) }.getOrElse { throw it }
-            val serving = waitServing(proc, budget)
-            if (serving) {
-                process = proc
-                lastProtocol = AetherArgs.label(protocol)
-                if (automatic) {
-                    netFingerprint?.let { fp ->
-                        context.getSharedPreferences(PREFS_AUTO, Context.MODE_PRIVATE)
-                            .edit().putString(fp.operatorKey, lastProtocol).apply()
+            if (automatic) {
+                ConnectTrace.record(
+                    "Aether auto order: " + attempts.joinToString(" → ") { AetherArgs.label(it) },
+                )
+            }
+            val chain = effective.exitMode != "warp"
+            var outcome: Process? = null
+            for ((index, protocol) in attempts.withIndex()) {
+                // Rungs run on a fast turbo scan; the final rung gets the user's own (deeper)
+                // pass — the reference app's ladder-then-deep-scan shape.
+                val scanOverride = if (automatic && index != attempts.lastIndex) "turbo" else null
+                val args = AetherArgs.build(effective, protocol, dns, scanOverride)
+                val budget = when {
+                    attempts.size == 1 -> SINGLE_ATTEMPT_MS
+                    // A chain pays both hops' warm-up (Psiphon alone allows 180 s to come up).
+                    chain -> if (index == attempts.lastIndex) CHAIN_LAST_MS else CHAIN_ATTEMPT_MS
+                    index == attempts.lastIndex -> LADDER_LAST_MS
+                    else -> LADDER_ATTEMPT_MS
+                }
+                servingAtMs = 0L
+                servingPort = 0
+                fatalLine = null
+                synchronized(tail) { tail.clear() }
+                val protoLabel = AetherArgs.label(protocol) + chainSuffix(effective.exitMode)
+                ConnectTrace.record("Aether attempt ${index + 1}/${attempts.size}: ${args.joinToString(" ")}")
+                VpnStateBus.updateDetail(
+                    "Aether · trying $protoLabel (${index + 1}/${attempts.size})…",
+                )
+                val proc = runCatching { spawn(context, args) }.getOrElse { throw it }
+                val serving = waitServing(proc, budget, activePort)
+                if (serving) {
+                    lastProtocol = protoLabel
+                    if (automatic) {
+                        netFingerprint?.let { fp ->
+                            context.getSharedPreferences(PREFS_AUTO, Context.MODE_PRIVATE)
+                                .edit().putString(fp.operatorKey, AetherArgs.label(protocol)).apply()
+                        }
                     }
+                    ConnectTrace.record("Aether tunnel serving (proto=$lastProtocol)")
+                    outcome = proc
+                    break
                 }
-                ConnectTrace.record("Aether tunnel serving (proto=$lastProtocol)")
-                break
-            }
-            lastError = fatalLine
-                ?: if (!proc.isAlive) {
-                    "engine exited (code ${runCatching { proc.exitValue() }.getOrDefault(-1)})"
-                } else {
-                    "no tunnel within ${budget / 1000}s"
+                lastError = fatalLine
+                    ?: if (!proc.isAlive) {
+                        "engine exited (code ${runCatching { proc.exitValue() }.getOrDefault(-1)})"
+                    } else {
+                        "no tunnel within ${budget / 1000}s"
+                    }
+                AppLog.warn(LogCategory.AETHER, "attempt ${index + 1} failed: $lastError")
+                // The engine's own last words: without them every failure looks identical.
+                synchronized(tail) { tail.toList().takeLast(12) }.forEach {
+                    AppLog.info(LogCategory.AETHER, "engine| $it")
                 }
-            AppLog.warn(LogCategory.AETHER, "attempt ${index + 1} failed: $lastError")
-            // The engine's own last words: without them every failure looks identical.
-            synchronized(tail) { tail.toList().takeLast(12) }.forEach {
-                AppLog.info(LogCategory.AETHER, "engine| $it")
+                stopProcess(proc)
             }
-            stopProcess(proc)
-            if (index == attempts.lastIndex) {
-                throw IllegalStateException("Aether: $lastError")
-            }
+            outcome
         }
-        check(process != null) { "Aether: $lastError" }
+
+        var proc = runLadder(settings)
+        // A chosen exit country the engine cannot satisfy would refuse EVERY tunnel forever.
+        // Drop the filter, say so on screen, and let the service revert the saved choice —
+        // a limited setting must return to its original state so the user can choose again.
+        if (proc == null && settings.exitLoc.isNotBlank()) {
+            droppedExitCountry = true
+            val note = "exit country ${settings.exitLoc} unavailable — trying any exit"
+            ConnectTrace.record("Aether: $note")
+            VpnStateBus.updateDetail("Aether · $note…")
+            AppLog.warn(LogCategory.AETHER, note)
+            proc = runLadder(settings.copy(exitLoc = ""))
+        }
+        if (proc == null) throw IllegalStateException("Aether: $lastError")
+        process = proc
 
         try {
             val mtu = MTU
-            val configPath = writeHevConfig(context, mtu).absolutePath
+            val configPath = writeHevConfig(context, mtu, activePort).absolutePath
+            VpnStateBus.updateDetail("Aether · starting the tunnel…")
             val builder = createBuilder()
                 .setSession("Aimobix")
                 .setMtu(mtu)
@@ -564,8 +625,6 @@ class AetherEngine : VpnMethodEngine {
         const val ID = "aether"
         private const val ENGINE_BINARY = "libaether.so"
 
-        /** What `socks::serve` logs the moment the engine starts answering SOCKS5. */
-        private const val SERVING_MARKER = "socks5 server listening on"
         private const val TAIL_LINES = 80
         private const val GRACEFUL_EXIT_MS = 250L
 
@@ -574,6 +633,12 @@ class AetherEngine : VpnMethodEngine {
         private const val LADDER_ATTEMPT_MS = 110_000L
         /** The final rung scans deeply (the user's own scan mode), so it gets more time. */
         private const val LADDER_LAST_MS = 150_000L
+        /** Chain rungs (Psiphon/Tor inside the tunnel) need both hops' warm-up time. */
+        private const val CHAIN_ATTEMPT_MS = 240_000L
+        private const val CHAIN_LAST_MS = 260_000L
+
+        /** The Psiphon helper, packaged as a lib*.so so jniLibs keeps it. */
+        private const val PSIPHON_BINARY = "libpsiphon-tunnel-core.so"
 
         /** Per-network protocol memory: operator key → the label that connected here. */
         private const val PREFS_AUTO = "aether_auto"

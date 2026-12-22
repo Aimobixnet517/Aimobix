@@ -298,6 +298,13 @@ data class AetherSettings(
     val masqueSni: String = "",
     /** Exit-country filter ("DE,SE" or "!IR"); blank = any exit. */
     val exitLoc: String = "",
+    /** Which transport carries the exit: warp (engine direct), psiphon or tor. */
+    val exitMode: String = "warp",
+    /**
+     * ECH key source when [ech] is on: blank = `--ech auto` (ask the resolver),
+     * otherwise the domain named with `--ech-domain`.
+     */
+    val echDomain: String = "",
 )
 
 /**

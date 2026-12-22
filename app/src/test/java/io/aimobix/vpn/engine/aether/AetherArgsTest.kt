@@ -94,4 +94,50 @@ class AetherArgsTest {
         val deep = AetherArgs.build(settings, AetherArgs.ladder("auto")[3])
         assertTrue("--thorough" in deep)
     }
+
+    @Test
+    fun `exit mode psiphon chains the engine and names the region`() {
+        val settings = AetherSettings(exitMode = "psiphon", exitLoc = "DE")
+        val args = AetherArgs.build(settings, AetherArgs.ladder(settings)[0])
+        assertTrue("--psiphon" in args)
+        assertEquals("DE", args[args.indexOf("--psiphon-region") + 1])
+        // The region flag replaces the generic exit policy in this mode.
+        assertFalse("--exit-loc" in args)
+        assertEquals(AetherArgs.PSIPHON_SOCKS_PORT, AetherArgs.socksPort(settings.exitMode))
+    }
+
+    @Test
+    fun `exit mode tor carries tor inside the tunnel with the country policy`() {
+        val settings = AetherSettings(exitMode = "tor", exitLoc = "SE")
+        val args = AetherArgs.build(settings, AetherArgs.ladder(settings)[0])
+        assertTrue("--tor" in args)
+        assertEquals("SE", args[args.indexOf("--exit-loc") + 1])
+        assertEquals(AetherArgs.TOR_SOCKS_PORT, AetherArgs.socksPort(settings.exitMode))
+        // A chain pays both hops already: the UDP-only classic WireGuard rung is dropped.
+        assertFalse(AetherArgs.ladder(settings).any { "--wg" in it })
+        assertEquals(AetherArgs.SOCKS_PORT, AetherArgs.socksPort("warp"))
+    }
+
+    @Test
+    fun `a WARP country pins gool first because its exit follows the NAT64`() {
+        val ladder = AetherArgs.ladder(AetherSettings(exitMode = "warp", exitLoc = "DE"))
+        assertTrue("--gool" in ladder[0])
+        assertEquals(4, ladder.size)
+        // A block list is not a country — the plain order stays.
+        val plain = AetherArgs.ladder(AetherSettings(exitLoc = "!IR"))
+        assertEquals(listOf("--masque"), plain[0])
+        // A pinned protocol is the user's own choice and is never reordered.
+        val pinned = AetherArgs.ladder(AetherSettings(protocol = "wg", exitMode = "tor", exitLoc = "DE"))
+        assertEquals(listOf(listOf("--wg")), pinned)
+    }
+
+    @Test
+    fun `ech pins its key to a domain only when one is named`() {
+        val domain = AetherSettings(ech = true, echDomain = "www.example.com")
+        val args = AetherArgs.build(domain, AetherArgs.ladder("masque")[0])
+        assertTrue("--ech" in args)
+        assertEquals("www.example.com", args[args.indexOf("--ech-domain") + 1])
+        val auto = AetherArgs.build(AetherSettings(ech = true), AetherArgs.ladder("masque")[0])
+        assertFalse("--ech-domain" in auto)
+    }
 }

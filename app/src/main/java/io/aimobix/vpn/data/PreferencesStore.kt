@@ -75,6 +75,8 @@ class PreferencesStore(context: Context) {
             quickReconnect = prefs.getBoolean(KEY_AET_QUICK, true),
             masqueSni = prefs.getString(KEY_AET_SNI, "").orEmpty(),
             exitLoc = prefs.getString(KEY_AET_EXIT, "").orEmpty(),
+            exitMode = prefs.getString(KEY_AET_EXIT_MODE, "warp").orEmpty().ifBlank { "warp" },
+            echDomain = prefs.getString(KEY_AET_ECH_DOMAIN, "").orEmpty(),
         )
         return AppSettings(
             language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),
@@ -199,6 +201,8 @@ class PreferencesStore(context: Context) {
             .putBoolean(KEY_AET_QUICK, aether.quickReconnect)
             .putString(KEY_AET_SNI, aether.masqueSni.trim())
             .putString(KEY_AET_EXIT, aether.exitLoc.trim())
+            .putString(KEY_AET_EXIT_MODE, aether.exitMode)
+            .putString(KEY_AET_ECH_DOMAIN, aether.echDomain.trim())
             .apply()
         _settings.value = readSettings()
         AppLog.info(LogCategory.AETHER, "Aether settings saved (proto=${aether.protocol} scan=${aether.scanMode} noize=${aether.noize} fragment=${aether.fragment})")
@@ -354,6 +358,8 @@ class PreferencesStore(context: Context) {
         private const val KEY_AET_QUICK = "aet_quick"
         private const val KEY_AET_SNI = "aet_sni"
         private const val KEY_AET_EXIT = "aet_exit"
+        private const val KEY_AET_EXIT_MODE = "aet_exit_mode"
+        private const val KEY_AET_ECH_DOMAIN = "aet_ech_domain"
         private const val KEY_AUTO_IP = "auto_ip"
         private const val KEY_DAILY_SYNC = "daily_sync"
         private const val KEY_METHOD_ID = "selected_method"
