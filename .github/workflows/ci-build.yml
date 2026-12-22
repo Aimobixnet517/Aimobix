@@ -870,6 +870,19 @@ jobs:
             fi
             "${BUILD_TOOLS}/zipalign" -c 4 "${OUT}"
             "${BUILD_TOOLS}/apksigner" verify --verbose --min-sdk-version 21 --max-sdk-version 36 --print-certs "${OUT}" >/dev/null
+            # What a 16 KB-page Android 15/16 device checks before writing anything:
+            # the extraction contract in the merged manifest, and (for stored libs)
+            # the 16 KB zip alignment. Both are reported so an install refusal on a
+            # modern phone can be read off the run instead of guessed at.
+            local ENL
+            ENL=$("${BUILD_TOOLS}/aapt2" dump xmltree "${OUT}" --file AndroidManifest.xml \
+              | grep -o 'android:extractNativeLibs="[^"]*"' | head -n1 || true)
+            echo "::notice title=extractNativeLibs::${NAME} ${ENL:-absent(default=true)}"
+            if "${BUILD_TOOLS}/zipalign" -c -P 16 4 "${OUT}" >/dev/null 2>&1; then
+              echo "::notice title=zipalign-P16::${NAME} ok"
+            else
+              echo "::notice title=zipalign-P16::${NAME} not-16k (informational while jniLibs are compressed)"
+            fi
             python3 - "${OUT}" "${WANT}" "${FORBID}" <<'PYAPK'
           import sys, zipfile
           path, want, forbid = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -903,6 +916,31 @@ jobs:
               assert b'Lio/aimobix/vpn/mozilla/Tun2Socks;' in dex, f'{path}: bridge class missing from dex'
               assert b'mozgo' in dex, f'{path}: classes.dex lacks loadLibrary("mozgo")'
               assert b'Lmz/Seq;' in dex, f'{path}: classes.dex lacks mz/Seq'
+              # 16 KB-page devices (the whole Android 15/16 generation) refuse to
+              # install when an arm64 .so has PT_LOAD p_align below 0x4000 — the
+              # failure surfaces only as "App not installed as package appears to
+              # be invalid" on the phone, so the numbers ride in an annotation.
+              import struct as _st
+              aligns = {}
+              for n in sorted(x for x in names if x.startswith('lib/arm64-v8a/') and x.endswith('.so')):
+                  b = z.read(n)
+                  if b[:4] != b'\x7fELF':
+                      aligns[n.rsplit('/', 1)[-1]] = 'not-elf'
+                      continue
+                  is64 = b[4] == 2
+                  phoff = _st.unpack_from('<Q', b, 32)[0] if is64 else _st.unpack_from('<I', b, 28)[0]
+                  phentsize, phnum = _st.unpack_from('<HH', b, 54 if is64 else 42)
+                  worst = None
+                  for i in range(phnum):
+                      base = phoff + i * phentsize
+                      if _st.unpack_from('<I', b, base)[0] == 1:  # PT_LOAD
+                          a = _st.unpack_from('<Q', b, base + 48)[0] if is64 else _st.unpack_from('<I', b, base + 28)[0]
+                          worst = a if worst is None else min(worst, a)
+                  aligns[n.rsplit('/', 1)[-1]] = hex(worst or 0)
+              print(f'::notice title=ELF-align arm64::{path.split("/")[-1]} ' + ' '.join(f'{k}={v}' for k, v in aligns.items()))
+              bad = {k: v for k, v in aligns.items() if v.startswith('0x') and int(v, 16) < 0x4000}
+              if bad:
+                  print(f'::warning title=ELF-align arm64::{path.split("/")[-1]} below 16KB (16KB-page devices reject at install): {bad}')
           print(f'::notice title=APK::verified {path.split("/")[-1]} ABIs={sorted(libabis)} mozgo-symbol=OK')
           PYAPK
             echo "::notice title=APK::${NAME} ($(ls -lh "${OUT}" | awk '{print $5}')) ${ABIS}"

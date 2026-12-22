@@ -128,9 +128,13 @@ git -C "${WORK}/psiphon" checkout --quiet "${PSIPHON_COMMIT}" 2>/dev/null \
     || echo "WARN: pinned psiphon commit is gone; using ${PSIPHON_BRANCH} as it stands"
 for pair in "arm64-v8a:arm64:" "armeabi-v7a:arm:7"; do
     abi="${pair%%:*}"; rest="${pair#*:}"; goarch="${rest%%:*}"; goarm="${rest#*:}"
-    echo "==> [psiphon] go build for ${abi} (GOARCH=${goarch})"
-    build_env=(CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" GOFLAGS=-mod=vendor)
+    echo "==> [psiphon] go build for ${abi} (GOOS=android GOARCH=${goarch})"
+    build_env=(CGO_ENABLED=0 GOOS=android GOARCH="${goarch}" GOFLAGS=-mod=vendor)
     [[ -n "${goarm}" ]] && build_env+=("GOARM=${goarm}")
+    # GOOS=android matters beyond the target: the android linker emits 16 KB
+    # PT_LOAD alignment, which 16 KB-page devices (every Android 16 phone) require
+    # at INSTALL time — a linux-targeted Go binary ships 4 KB and gets rejected
+    # with "App not installed as package appears to be invalid".
     (cd "${WORK}/psiphon" && env "${build_env[@]}" \
         go build -trimpath -ldflags "-s -w" \
         -o "${OUT}/jni/${abi}/libpsiphon-tunnel-core.so" ./ConsoleClient)
