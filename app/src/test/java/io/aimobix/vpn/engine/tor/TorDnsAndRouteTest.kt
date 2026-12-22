@@ -60,4 +60,16 @@ class TorDnsAndRouteTest {
         assertEquals("entry", path.first().nickname)
         assertEquals("C".repeat(40), path.last().fingerprint)
     }
+
+    @Test
+    fun sprayLinesCoverEveryServerWithDistinctAddresses() {
+        val servers = TorBridgeLines.parse(
+            "dnstt 192.0.2.4:1 pubkey=aa domain=a.example doh=https://dns.google/dns-query\n" +
+                "dnstt 192.0.2.4:2 pubkey=bb domain=b.example udp=9.9.9.9:53",
+        )
+        val lines = TorDnstt.sprayLines(servers, listOf(TorDnstt.Resolver("udp", "10.0.0.1:53"), TorDnstt.Resolver("udp", "10.0.0.2:53"), TorDnstt.Resolver("udp", "10.0.0.3:53")))
+        assertEquals(30, lines.map { it.torrc.split(' ')[2] }.toSet().size)
+        assertEquals(setOf("a.example", "b.example"), lines.map { TorDnstt.argument(it, "domain") }.toSet())
+        assertEquals(6, lines.map { TorDnstt.argument(it, "domain") to TorDnstt.resolverOf(it) }.toSet().size)
+    }
 }

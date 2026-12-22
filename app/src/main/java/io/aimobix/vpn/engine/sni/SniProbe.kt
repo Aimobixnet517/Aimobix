@@ -2,6 +2,7 @@ package io.aimobix.vpn.engine.sni
 
 import android.content.Context
 import io.aimobix.vpn.engine.tor.TorBridgeCatalog
+import io.aimobix.vpn.engine.tor.TorSocksProbe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -9,7 +10,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.DataInputStream
 import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.Socket
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
@@ -33,6 +33,8 @@ object SniProbe {
     /** [name] is the time to reach the chosen name's own site, null when it is blocked here. */
     data class Report(val results: List<Result>, val strategy: SniShield.Strategy?, val name: Long?)
 
+    enum class Step { DIRECT, TECHNIQUES }
+
     private class Target(val method: String, val urls: List<String>)
 
     private suspend fun targets(context: Context): List<Target> {
@@ -55,9 +57,7 @@ object SniProbe {
         val raw = if (socksPort == null) {
             Socket().apply { connect(InetSocketAddress(parsed.host, port), TIMEOUT_MS) }
         } else {
-            Socket(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))).apply {
-                connect(InetSocketAddress.createUnresolved(parsed.host, port), TIMEOUT_MS)
-            }
+            TorSocksProbe.connect(socksPort, parsed.host, port, TIMEOUT_MS)
         }
         raw.use {
             raw.soTimeout = TIMEOUT_MS
@@ -99,47 +99,61 @@ object SniProbe {
     }.getOrNull()
 
     /**
-     * Tries every strategy and keeps the one that reaches the most methods, then the fastest.
-     * [protonServers] are entry addresses from the saved Proton list; empty when there is none.
+     * Tries the strategies side by side and keeps the one that reaches the most methods, then the
+     * fastest. [protonServers] are entry addresses from the saved Proton list; empty when there is
+     * none. [onStep] says which part is running.
      */
     suspend fun run(
         context: Context,
         sni: String,
         protonServers: List<String>,
         strategies: List<SniShield.Strategy> = SniShield.Strategy.entries,
+        onStep: (Step) -> Unit = {},
     ): Report = withContext(Dispatchers.IO) {
+        onStep(Step.DIRECT)
         val targets = targets(context)
-        val plain = coroutineScope { targets.map { async { best(it.urls, null) } }.awaitAll() }
-        var chosen: SniShield.Strategy? = null
-        var chosenTimes: List<Long?> = targets.map { null }
-        for (strategy in strategies) {
-            val (child, port) = SniShield.launch(context, sni, strategy, fallback = false)
-            val times = try {
-                coroutineScope { targets.map { async { best(it.urls, port) } }.awaitAll() }
-            } finally {
-                child.destroy()
-            }
-            val better = times.count { it != null } > chosenTimes.count { it != null } ||
-                (times.count { it != null } == chosenTimes.count { it != null } && times.count { it != null } > 0 &&
-                    times.filterNotNull().sum() < chosenTimes.filterNotNull().sum())
-            if (better) {
-                chosen = strategy
-                chosenTimes = times
-            }
+        val addresses = protonServers.shuffled().take(4)
+        suspend fun reach(name: () -> String) = coroutineScope {
+            addresses.map { async { namedHandshake(it, name()) } }.awaitAll().filterNotNull().minOrNull()
         }
-        val results = targets.mapIndexed { index, target -> Result(target.method, plain[index], chosenTimes[index]) }
-            .toMutableList()
-        if (protonServers.isNotEmpty()) {
-            val addresses = protonServers.shuffled().take(4)
-            suspend fun reach(name: () -> String) = coroutineScope {
-                addresses.map { async { namedHandshake(it, name()) } }.awaitAll().filterNotNull().minOrNull()
+        val random = { (1..9).map { ('a'..'z').random() }.joinToString("") + ".com" }
+        val name: Long?
+        val plain: List<Long?>
+        val proton: Result?
+        coroutineScope {
+            val nameTime = async { handshake("https://$sni/", null) }
+            val plainTimes = targets.map { async { best(it.urls, null) } }
+            val protonResult = async {
+                if (addresses.isEmpty()) null else Result("proton", reach(random), reach { sni })
             }
-            val random = { (1..9).map { ('a'..'z').random() }.joinToString("") + ".com" }
-            results.add(Result("proton", reach(random), reach { sni }))
+            name = nameTime.await()
+            plain = plainTimes.awaitAll()
+            proton = protonResult.await()
         }
-        val name = handshake("https://$sni/", null)
+        onStep(Step.TECHNIQUES)
+        var startFailure: Throwable? = null
+        val tried = coroutineScope {
+            strategies.map { strategy ->
+                async {
+                    val (child, port) = runCatching { SniShield.launch(context, sni, strategy, fallback = false) }
+                        .onFailure { startFailure = it }.getOrNull() ?: return@async null
+                    try {
+                        strategy to coroutineScope { targets.map { async { best(it.urls, port) } }.awaitAll() }
+                    } finally {
+                        child.destroy()
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+        if (tried.isEmpty()) throw startFailure ?: IllegalStateException("The SNI proxy did not start")
+        val winner = tried.filter { (_, times) -> times.any { it != null } }.minWithOrNull(
+            compareByDescending<Pair<SniShield.Strategy, List<Long?>>> { (_, times) -> times.count { it != null } }
+                .thenBy { (_, times) -> times.filterNotNull().sum() },
+        )
+        val results = targets.mapIndexed { index, target -> Result(target.method, plain[index], winner?.second?.get(index)) } +
+            listOfNotNull(proton)
         SniShield.setVerified(context, "name", sni, name != null)
-        results.find { it.method == "proton" }?.let { SniShield.setVerified(context, "proton", sni, it.with != null) }
-        Report(results, chosen, name)
+        proton?.let { SniShield.setVerified(context, "proton", sni, it.with != null) }
+        Report(results, winner?.first, name)
     }
 }

@@ -4,6 +4,8 @@ import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.engine.core.AdBlockRuleServer
 import io.aimobix.vpn.engine.core.DnsConfigHelper
 import io.aimobix.vpn.engine.core.EngineStartGate
+import io.aimobix.vpn.engine.core.runAbandonable
+import kotlinx.coroutines.withTimeout
 import io.aimobix.vpn.engine.core.IranBypassProfile
 import io.aimobix.vpn.engine.core.IranianAppsDetector
 import io.aimobix.vpn.engine.lantern.LanternEngine
@@ -134,6 +136,32 @@ class AimobixUnitTest {
 
         assertFalse(stalePublished)
         assertTrue(stopped)
+    }
+
+    @Test
+    fun engineStartGate_nativeCallThatNeverReturnsDoesNotBlockStopOrTheNextStart() = runBlocking {
+        val gate = EngineStartGate(Dispatchers.Default)
+        val entered = CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        try {
+            val first = launch {
+                gate.runStart { session ->
+                    session.executeWithDeadline(timeoutMs = 60_000L, onDeadline = {}) {
+                        entered.complete(Unit)
+                        release.await() // stands for a JNI call: cancellation cannot interrupt it
+                    }
+                }
+            }
+            entered.await()
+            var stopped = false
+            withTimeout(20_000L) { gate.runStop { stopped = true } }
+            assertTrue(stopped)
+            first.join()
+            assertTrue(gate.runStart { })
+            assertFalse(runAbandonable(200L) { release.await() })
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test

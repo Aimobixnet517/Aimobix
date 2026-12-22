@@ -20,6 +20,7 @@ import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.engine.core.DnsFailoverManager
 import io.aimobix.vpn.engine.core.EngineStartGate
+import io.aimobix.vpn.engine.core.runAbandonable
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.MethodRegistry
@@ -36,10 +37,12 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicBoolean
@@ -130,7 +133,7 @@ class AimobixVpnService : VpnService() {
                 // JNI cannot be interrupted safely. Report a slow stop instead of
                 // claiming it finished or allowing a second tunnel to overlap it.
                 val slowStopNotice = serviceScope.launch {
-                    delay(8_000L)
+                    delay(16_000L)
                     if (userStopInProgress.get() && VpnStateBus.state.value.phase == ConnectionPhase.DISCONNECTING) {
                         val message = "VPN is still stopping; wait for cleanup before reconnecting"
                         ConnectTrace.record(message)
@@ -259,7 +262,9 @@ class AimobixVpnService : VpnService() {
                 }
                 userDisconnected = false
                 val requestGeneration = ++startRequestGeneration
-                val methodId = intent?.getStringExtra(EXTRA_METHOD_ID) ?: LanternEngine.ID
+                // Always-on VPN and system restarts send no method: use the chosen one, not Lantern.
+                val methodId = intent?.getStringExtra(EXTRA_METHOD_ID)
+                    ?: preferencesStore.reloadFromDisk().selectedMethodId
                 if (!MethodRegistry.engineFor(methodId).capabilities.isVpnTunnel) {
                     if (promoteForeground(connectingNotificationText(methodId))) {
                         stopForegroundCompat()
@@ -285,7 +290,10 @@ class AimobixVpnService : VpnService() {
                     if (previousMethod != null && previousMethod != methodId) {
                         // Cancel any in-flight start/recovery for the old engine before waiting
                         // for its recovery lock, so changing methods remains responsive.
-                        stopTunnel(stopServiceAfter = false, methodId = previousMethod, keepForeground = true)
+                        stopTunnel(
+                            stopServiceAfter = false, methodId = previousMethod,
+                            keepForeground = true, switchingTo = methodId,
+                        )
                     }
                     recoveryMutex.withLock {
                         if (requestGeneration != startRequestGeneration || userDisconnected || activeMethodId != methodId) {
@@ -336,7 +344,7 @@ class AimobixVpnService : VpnService() {
             session.publishIfCurrent { VpnStateBus.setConnecting(methodId, "Starting engine…") }
             try {
                 session.executeWithDeadline(
-                    timeoutMs = if (methodId == "tor") 600_000L else SpeedConfigProfile.CONNECT_TIMEOUT_MS,
+                    timeoutMs = if (methodId == "tor") 900_000L else SpeedConfigProfile.CONNECT_TIMEOUT_MS,
                     onDeadline = {
                         val last = ConnectTrace.lastStep.value.ifBlank { "startup" }
                         val msg = "Connection timed out at: $last"
@@ -380,11 +388,11 @@ class AimobixVpnService : VpnService() {
                 }
                 if (!published) {
                     ConnectTrace.record("Start finished after cancel; stopping engine")
-                    runCatching { engine.stop() }
+                    runCatching { stopEngine(methodId) }
                 }
             } catch (ce: CancellationException) {
                 ConnectTrace.record("Start cancelled")
-                runCatching { engine.stop() }
+                withContext(NonCancellable) { runCatching { stopEngine(methodId) } }
                 throw ce
             } catch (t: Throwable) {
                 val desc = describeThrowable(t)
@@ -394,7 +402,7 @@ class AimobixVpnService : VpnService() {
                 session.publishIfCurrent {
                     VpnStateBus.setError(desc)
                 }
-                runCatching { engine.stop() }
+                runCatching { stopEngine(methodId) }
                 stopForegroundCompat()
                 refreshQuickTile()
                 stopSelf()
@@ -503,6 +511,7 @@ class AimobixVpnService : VpnService() {
         keepUnderlyingMonitor: Boolean = false,
         methodId: String? = ownedMethodId,
         keepForeground: Boolean = false,
+        switchingTo: String? = null,
     ) {
         if (!keepUnderlyingMonitor) {
             networkRecoveryJob?.cancel()
@@ -516,21 +525,31 @@ class AimobixVpnService : VpnService() {
             },
         ) {
             try {
-                if (methodId != null) MethodRegistry.engineFor(methodId).stop()
+                if (methodId != null) stopEngine(methodId)
                 if (ownedMethodId == methodId) ownedMethodId = null
             } catch (t: Throwable) {
+                if (ownedMethodId == methodId) ownedMethodId = null
                 Log.w(TAG, "Error stopping engine", t)
                 ConnectTrace.record("Stop warning: ${describeThrowable(t)}")
             }
             LiveTelemetryTracker.stop()
             powerLock.release()
             ConnectTrace.record("Disconnected")
-            VpnStateBus.setDisconnected()
+            // During a method switch the button must keep showing the new attempt, not "off".
+            if (switchingTo == null || userDisconnected) VpnStateBus.setDisconnected()
+            else VpnStateBus.setConnecting(switchingTo, "Switching method…")
             if (!keepForeground) stopForegroundCompat()
             refreshQuickTile()
             if (stopServiceAfter) {
                 stopSelf()
             }
+        }
+    }
+
+    /** A core that will not stop is left behind after a few seconds so the app stays usable. */
+    private suspend fun stopEngine(methodId: String) {
+        if (!runAbandonable(ENGINE_STOP_TIMEOUT_MS) { MethodRegistry.engineFor(methodId).stop() }) {
+            ConnectTrace.record("$methodId did not stop in ${ENGINE_STOP_TIMEOUT_MS / 1000}s; continuing without it")
         }
     }
 
@@ -552,7 +571,7 @@ class AimobixVpnService : VpnService() {
         LiveTelemetryTracker.stop()
         teardownScope.launch {
             startGate.runStop(onMarkStopping = { VpnStateBus.setDisconnecting() }) {
-                if (currentMethod != null) runCatching { MethodRegistry.engineFor(currentMethod).stop() }
+                if (currentMethod != null) runCatching { stopEngine(currentMethod) }
                 if (ownedMethodId == currentMethod) ownedMethodId = null
                 VpnStateBus.setDisconnected()
                 refreshQuickTile()
@@ -573,7 +592,7 @@ class AimobixVpnService : VpnService() {
         val currentMethod = ownedMethodId
         teardownScope.launch {
             startGate.runStop {
-                if (currentMethod != null) runCatching { MethodRegistry.engineFor(currentMethod).stop() }
+                if (currentMethod != null) runCatching { stopEngine(currentMethod) }
                 if (ownedMethodId == currentMethod) ownedMethodId = null
                 if (VpnStateBus.state.value.phase != ConnectionPhase.ERROR) {
                     VpnStateBus.setDisconnected()
@@ -699,6 +718,7 @@ class AimobixVpnService : VpnService() {
         const val CHANNEL_ID = "aimobix_vpn_status"
         private const val NOTIFICATION_ID = 1001
         private const val NETWORK_HANDOVER_SETTLE_MS = 6_000L
+        private const val ENGINE_STOP_TIMEOUT_MS = 8_000L
         private const val RECOVERY_PROBE_ATTEMPTS = 3
         private const val RECOVERY_PROBE_RETRY_MS = 4_000L
         private const val TUNNEL_RECOVERY_COOLDOWN_MS = 45_000L

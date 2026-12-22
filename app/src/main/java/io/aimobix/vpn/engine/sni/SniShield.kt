@@ -28,13 +28,19 @@ object SniShield {
         FAKE("fake"), FAKE_NEAR("fake-near"), DISORDER("disorder"), RECORD("record"), FAKE_RECORD("fake-record");
 
         /**
-         * With [fallback] a connection is first made untouched and reshaped only if it is reset or
-         * times out, so turning the setting on cannot break what already works. The test forces it.
+         * With [fallback] a connection is first made untouched. If it is reset or times out, this
+         * technique is tried, then every other one in turn, so turning the setting on cannot break
+         * what already works and one blocked technique does not end the attempt.
          */
         fun arguments(sni: String, fallback: Boolean): List<String> {
+            if (!fallback) return listOf("--proto", "tls") + technique(sni)
+            return listOf("--tcp-timeout", "5") + (listOf(this) + entries.filter { it != this })
+                .flatMap { listOf("--auto", "torst,ssl_err", "--proto", "tls") + it.technique(sni) }
+        }
+
+        private fun technique(sni: String): List<String> {
             val fake = listOf("--fake", "-1", "--fake-sni", sni)
-            val first = if (fallback) listOf("--tcp-timeout", "5", "--auto", "torst,ssl_err") else emptyList()
-            return first + listOf("--proto", "tls") + when (this) {
+            return when (this) {
                 FAKE -> fake + listOf("--ttl", "8")
                 FAKE_NEAR -> fake + listOf("--ttl", "4")
                 DISORDER -> listOf("--disorder", "1")
@@ -58,7 +64,7 @@ object SniShield {
     fun load(context: Context): Settings {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return Settings(
-            enabled = prefs.getBoolean("enabled", false),
+            enabled = prefs.getBoolean("enabled", true),
             sni = cleanSni(prefs.getString("sni", "").orEmpty()) ?: SUGGESTIONS.first().sni,
             strategy = Strategy.of(prefs.getString("strategy", null)),
         )

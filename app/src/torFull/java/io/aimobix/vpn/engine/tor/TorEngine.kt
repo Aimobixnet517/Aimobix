@@ -74,6 +74,14 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
     @Volatile private var activeSocksPort = 0
     @Volatile private var shutdownUnconfirmed = false
 
+    /** One try: a transport, its bridge lines (null: choose now) and whether the SNI proxy is used. */
+    private data class Attempt(
+        val mode: String,
+        val batch: List<TorBridgeLines.Bridge>? = null,
+        val sni: Boolean = false,
+        val acceptSlow: Boolean = false,
+    )
+
     override suspend fun start(vpnService: VpnService, createBuilder: () -> VpnService.Builder, policy: GlobalVpnPolicy) = withContext(Dispatchers.IO) {
         coroutineScope {
             val context = vpnService.applicationContext
@@ -108,27 +116,48 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         var lastError: Throwable? = null
         var socksPort = 0
         TorProgress.reset()
-        // Each attempt is a transport and, for dnstt, the bridge lines to use; null means look now.
-        val attempts = ArrayDeque<Pair<String, List<TorBridgeLines.Bridge>?>>()
+        val sniOn = SniShield.load(context).enabled
+        // Where the SNI setting applies, each transport is tried with it and, if that fails, without:
+        // a transport that cannot work through the local proxy must not be lost because of it.
+        fun variants(mode: String): List<Attempt> =
+            if (sniOn && (mode == TorSettingsStore.DIRECT || mode == TorSettingsStore.CUSTOM || mode in SNI_MODES))
+                listOf(Attempt(mode, sni = true), Attempt(mode)) else listOf(Attempt(mode))
+        val attempts = ArrayDeque<Attempt>()
         for (mode in modes) {
             if (mode == "dnstt") {
                 // Lines that already worked (or the user's pick) first, without waiting for a scan.
                 val good = runCatching { TorBridgeLines.parse(prefs.getString(KEY_DNSTT_GOOD, "").orEmpty()) }
                     .getOrDefault(emptyList())
-                if (good.isNotEmpty()) attempts.add(mode to good)
-                if (!automatic) TorSettingsStore.pinned(context, mode)?.let { attempts.add(mode to listOf(it)) }
+                if (good.isNotEmpty()) attempts.add(Attempt(mode, good))
+                if (!automatic) TorSettingsStore.pinned(context, mode)?.let { attempts.add(Attempt(mode, listOf(it))) }
+                // A second round of obfs4 with other bridges comes before the slow tunnel.
+                if (automatic) attempts.add(Attempt("obfs4"))
+                attempts.add(Attempt(mode))
+            } else {
+                attempts.addAll(variants(mode))
+                // One chosen transport gets several rounds, each with other bridges.
+                if (!automatic && mode != TorSettingsStore.DIRECT && mode != TorSettingsStore.CUSTOM) {
+                    while (attempts.size < 3) attempts.addAll(variants(mode))
+                }
             }
-            attempts.add(mode to null)
         }
+        val tried = mutableSetOf<String>()
+        var slowSkips = 0
         while (attempts.isNotEmpty()) {
-            val (mode, batch) = attempts.removeFirst()
+            val attempt = attempts.removeFirst()
+            val mode = attempt.mode
+            val batch = attempt.batch
             try {
                 if (mode == "dnstt" && batch == null) {
                     VpnStateBus.updateDetail("Tor · dnstt · searching DNS servers…")
-                    val found = TorDnstt.usable(context, catalog.byTransport[mode].orEmpty(), everyPair = true)
-                    val batches = TorDnstt.batches(found.map { it.first })
-                    require(batches.isNotEmpty()) { "No DNS resolver on this network reaches the dnstt server" }
-                    batches.asReversed().forEach { attempts.addFirst(mode to it) }
+                    val servers = catalog.byTransport[mode].orEmpty()
+                    val found = TorDnstt.usable(context, servers, everyPair = true)
+                    val batches = TorDnstt.batches(found.map { it.first }, limit = 4).toMutableList()
+                    // Many lines at once, as Orbot does: second in line, or first when no probe got through.
+                    val spray = TorDnstt.spray(context, servers)
+                    if (spray.isNotEmpty()) batches.add(minOf(1, batches.size), spray)
+                    require(batches.isNotEmpty()) { "No dnstt server is listed" }
+                    batches.asReversed().forEach { attempts.addFirst(Attempt(mode, it)) }
                     continue
                 }
                 TorProgress.update(mode, 0, "starting")
@@ -136,12 +165,15 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                 val bridges = when (mode) {
                     TorSettingsStore.DIRECT -> emptyList()
                     TorSettingsStore.CUSTOM -> TorBridgeLines.parse(settings.bridgeLines)
-                    else -> batch ?: pickBridges(context, mode, catalog.byTransport[mode].orEmpty(), pinned = !automatic)
+                    else -> batch ?: pickBridges(context, mode,
+                        catalog.byTransport[mode].orEmpty().let { all -> all.filter { it.torrc !in tried }.ifEmpty { all } },
+                        pinned = !automatic && tried.isEmpty())
                         .also { require(it.isNotEmpty()) { "No $mode bridges available" } }
                 }
+                if (mode != "dnstt") tried.addAll(bridges.map { it.torrc })
                 usedBridges = bridges.mapNotNull { bridge -> fingerprintOf(bridge)?.let { it to bridge } }.toMap()
                 // Only these speak TLS to a name a filter can read; the others do not use the SNI setting.
-                val sniPort = if (mode == TorSettingsStore.DIRECT || bridges.any { it.transport in SNI_TRANSPORTS })
+                val sniPort = if (attempt.sni && (mode == TorSettingsStore.DIRECT || bridges.any { it.transport in SNI_TRANSPORTS }))
                     SniShield.port(context) else null
                 val ports = startTransports(context, bridges, sniPort)
                 val section = if (mode == TorSettingsStore.DIRECT)
@@ -163,6 +195,15 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                 // Bootstrap alone does not prove the candidate can pass HTTPS.
                 // A failed probe must advance auto mode to the next transport.
                 TorSocksProbe.exitIp(socksPort, if (mode == "dnstt") 120_000 else 20_000)
+                // Bootstrapped but carrying next to nothing: try other bridges first, keep this as a reserve.
+                if (mode != "dnstt" && !attempt.acceptSlow && slowSkips < 2 && attempts.isNotEmpty()) {
+                    VpnStateBus.updateDetail("Tor · $mode · checking speed…")
+                    if ((TorSocksProbe.speed(socksPort, 15) ?: 0) < MIN_USABLE_KBPS) {
+                        slowSkips++
+                        attempts.add(attempt.copy(batch = bridges, acceptSlow = true))
+                        throw java.io.IOException("Connected but too slow to load pages; trying other bridges")
+                    }
+                }
                 selectedMode = mode
                 if (mode == "dnstt") prefs.edit()
                     .putString(KEY_DNSTT_GOOD, bridges.joinToString("\n") { it.torrc.removePrefix("Bridge ") }).apply()
@@ -226,10 +267,17 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         running.set(true)
         TorProgress.update(selectedMode, 100, "connected")
         maintenanceJob = scope.launch {
-            // Through Tor itself, so the bridge sources never see the user's address.
-            runCatching { TorBridgeCatalog.refresh(context, socksPort) }
-                .onFailure { io.aimobix.vpn.service.AppLog.warn(io.aimobix.vpn.model.LogCategory.NET, "Bridge refresh failed: ${it.message}") }
             runCatching { exitRelays(context) }
+            // The bridge lists are a few megabytes: not while the user's first pages are loading,
+            // at most daily, and never through a DNS tunnel.
+            val last = prefs.getLong(KEY_REFRESHED, 0L)
+            if (selectedMode != "dnstt" && System.currentTimeMillis() - last !in 0..86_400_000L) {
+                delay(180_000L)
+                // Through Tor itself, so the bridge sources never see the user's address.
+                runCatching { TorBridgeCatalog.refresh(context, socksPort) }
+                    .onSuccess { if (it.updatedSources > 0) prefs.edit().putLong(KEY_REFRESHED, System.currentTimeMillis()).apply() }
+                    .onFailure { io.aimobix.vpn.service.AppLog.warn(io.aimobix.vpn.model.LogCategory.NET, "Bridge refresh failed: ${it.message}") }
+            }
         }
         pingJob = scope.launch {
             var failures = 0
@@ -373,7 +421,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                 if (speed != null && speed > (best?.second ?: -1)) best = exit to speed
                 if (speed != null && speed >= GOOD_EXIT_KBPS) break
             }
-            best?.let { (exit, speed) ->
+            best?.takeIf { it.second >= MIN_EXIT_KBPS / 2 }?.let { (exit, speed) ->
                 setExit(exit.fingerprint)
                 pinnedExit = exit.fingerprint
                 prefs.edit().putString(key, exit.fingerprint).apply()
@@ -656,6 +704,9 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
     companion object {
         const val ID = "tor"
         private const val KEY_WINNER = "winning_transport"
+        private const val KEY_REFRESHED = "catalog_refreshed"
+        private const val MIN_USABLE_KBPS = 12
+        private val SNI_MODES = setOf("webtunnel", "meek", "snowflake")
         private val SNI_TRANSPORTS = setOf("webtunnel", "meek_lite", "snowflake")
         private const val KEY_DNSTT_GOOD = "dnstt_good"
         private const val MIN_EXIT_KBPS = 60

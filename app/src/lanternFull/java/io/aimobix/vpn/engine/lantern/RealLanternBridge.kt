@@ -18,6 +18,7 @@ import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
+import io.aimobix.vpn.engine.core.runAbandonable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -601,8 +602,9 @@ private class RealLanternBridge : LanternBridge {
                 if (consumeUpgradeResetIfNeeded(vpnService)) {
                     onStatus("Resetting stale state…")
                     ConnectTrace.record("Upgrade reset: stopVPN + settle")
-                    runCatching {
-                        if (Mobile.isRadianceConnected()) Mobile.stopVPN()
+                    // Only a running tunnel needs stopping; calling stopVPN otherwise can hang the core.
+                    if (runCatching { Mobile.isVPNConnected() }.getOrDefault(false)) {
+                        runAbandonable(4_000L) { runCatching { Mobile.stopVPN() } }
                     }
                     delay(SpeedConfigProfile.UPGRADE_SETTLE_MS)
                 }
@@ -694,9 +696,15 @@ private class RealLanternBridge : LanternBridge {
             adapter?.closeTun()
             platformDelegate.detach()
             socketGuard.clear()
+            val wasRunningNative = nativeReady && hadVpn
+            // Cleared before the native call: it can hang, and a late return must not undo a new session.
+            DefaultNetworkMonitor.stop()
+            activeVpnService = null
+            adapter = null
+            cachedLocation = ""
             // Warm-up alone does not create a VPN. Calling into Lantern while setup
             // is still starting can block indefinitely and stall a method switch.
-            if (nativeReady && hadVpn) {
+            if (wasRunningNative) {
                 ConnectTrace.record("Lantern stop: calling native stopVPN")
                 runCatching { Mobile.stopVPN() }
                     .onFailure { t ->
@@ -705,10 +713,6 @@ private class RealLanternBridge : LanternBridge {
                     }
             }
             ConnectTrace.record("Lantern stop: native teardown returned")
-            DefaultNetworkMonitor.stop()
-            activeVpnService = null
-            adapter = null
-            cachedLocation = ""
         }
     }
 

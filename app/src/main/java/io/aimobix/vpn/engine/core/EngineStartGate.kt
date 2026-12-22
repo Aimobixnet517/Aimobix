@@ -2,17 +2,27 @@ package io.aimobix.vpn.engine.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/** Runs [block] so that a native call which never returns cannot hold the caller. False on timeout. */
+suspend fun runAbandonable(timeoutMs: Long, block: suspend () -> Unit): Boolean {
+    val call = CoroutineScope(Dispatchers.IO + SupervisorJob()).async { block() }
+    return withTimeoutOrNull(timeoutMs) { call.await(); true } ?: false
+}
+
+private const val ABANDON_GRACE_MS = 5_000L
 
 /**
  * Concurrency & deadline gate for VPN engine lifecycle transitions.
@@ -133,19 +143,22 @@ class EngineStartGate(
             onDeadline: () -> Unit,
             nativeCall: suspend () -> Unit,
         ) = coroutineScope {
-            var timedOut = false
-            val timer = launch {
-                delay(timeoutMs)
-                timedOut = publishIfCurrent(onDeadline)
+            // Not a child of this coroutine: a native call that never returns must not keep the
+            // gate locked, or Disconnect and every later method would wait on it forever.
+            val call = CoroutineScope(ioDispatcher + SupervisorJob()).async { nativeCall() }
+            suspend fun abandon() = withContext(NonCancellable) {
+                call.cancel()
+                withTimeoutOrNull(ABANDON_GRACE_MS) { call.join() }
             }
-            try {
-                withContext(ioDispatcher) { nativeCall() }
+            val done = try {
+                withTimeoutOrNull(timeoutMs) { call.await(); true }
             } catch (ce: CancellationException) {
+                abandon()
                 throw ce
-            } finally {
-                timer.cancel()
             }
-            if (timedOut) {
+            if (done == null) {
+                publishIfCurrent(onDeadline)
+                abandon()
                 throw IllegalStateException("Connection attempt exceeded ${timeoutMs / 1000}s deadline")
             }
         }

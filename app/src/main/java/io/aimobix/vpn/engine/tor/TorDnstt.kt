@@ -49,6 +49,9 @@ internal object TorDnstt {
         Resolver("doh", "https://cloudflare-dns.com/dns-query"), Resolver("doh", "https://dns.google/dns-query"),
         Resolver("doh", "https://dns.quad9.net/dns-query"),
         Resolver("dot", "1.1.1.1:853"), Resolver("dot", "8.8.8.8:853"),
+        // Published with the r.f14 tunnel server's bridge lines.
+        Resolver("udp", "2.176.225.123:53"), Resolver("udp", "185.129.168.241:53"),
+        Resolver("udp", "188.121.110.163:53"), Resolver("udp", "195.114.8.10:53"),
     )
 
     /** The network's own DNS servers first: they are the ones least likely to be cut off. */
@@ -252,6 +255,28 @@ internal object TorDnstt {
         if (everyPair) lines.flatten().sortedBy { it.second }
         // Tor treats two lines with one fingerprint as the same bridge, so one line per server.
         else lines.mapNotNull { it.firstOrNull() }
+    }
+
+    /** Tor opens at most about 32 connections to a transport at once. */
+    private const val SPRAY_LINES = 30
+
+    /**
+     * What Orbot does: many lines at once, every server through many DNS servers, and Tor keeps
+     * whichever carries data. It needs no probe to succeed first, so it still works where the
+     * probe's small questions are lost. Each line gets its own placeholder address.
+     */
+    fun spray(context: Context, bridges: List<TorBridgeLines.Bridge>): List<TorBridgeLines.Bridge> =
+        sprayLines(bridges, (resolvers(context).shuffled().take(10) + regional(context, SPRAY_LINES)).distinct().shuffled())
+
+    fun sprayLines(bridges: List<TorBridgeLines.Bridge>, pool: List<Resolver>): List<TorBridgeLines.Bridge> {
+        val servers = bridges.distinctBy { argument(it, "domain") }.filter { argument(it, "domain") != null }
+        if (servers.isEmpty() || pool.isEmpty()) return emptyList()
+        return (0 until SPRAY_LINES).map { index ->
+            val line = withResolver(servers[index % servers.size], pool[index % pool.size]).torrc
+            val tokens = line.split(' ').toMutableList()
+            tokens[2] = "192.0.2.4:${index + 1}" // "Bridge dnstt <address> …"
+            TorBridgeLines.parse(tokens.joinToString(" ")).single()
+        }
     }
 
     /**
