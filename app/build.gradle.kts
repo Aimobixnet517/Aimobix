@@ -121,6 +121,7 @@ android {
             if (hasTorCore) {
                 java.srcDir("${torGenerated}/compat/java")
                 jniLibs.srcDir("${torGenerated}/jni")
+                assets.srcDir("${torGenerated}/assets")
             }
         }
     }

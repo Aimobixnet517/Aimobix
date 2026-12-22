@@ -82,7 +82,6 @@ class AimobixVpnService : VpnService() {
         preferencesStore = (application as? io.aimobix.vpn.AimobixApp)?.preferencesStore ?: PreferencesStore(this)
         ProtonStore.init(this)
         val settings = preferencesStore.reloadFromDisk()
-        AdBlockRepository.init(this, settings.blockAds)
         GlobalDnsResolver.updateConfig(settings.dnsConfig)
         ensureNotificationChannel(this)
         ConnectTrace.record("Service.onCreate()")
@@ -156,6 +155,7 @@ class AimobixVpnService : VpnService() {
             ACTION_APPLY_POLICY -> {
                 val restartIfNeeded = intent.getBooleanExtra(EXTRA_RESTART_IF_NEEDED, false)
                 serviceScope.launch {
+                    (application as? io.aimobix.vpn.AimobixApp)?.awaitAdBlock()
                     val policy = currentPolicy()
                     runCatching {
                         MethodRegistry.engineFor(activeMethodId).applyPolicy(policy, restartIfNeeded)
@@ -315,6 +315,10 @@ class AimobixVpnService : VpnService() {
                 }
             },
         ) { session ->
+            // Wait inside the start gate, so Stop can cancel even while the
+            // persisted rules are loading off the main thread.
+            (application as? io.aimobix.vpn.AimobixApp)?.awaitAdBlock()
+            AdBlockRepository.setEnabled(policy.blockAds)
             ConnectTrace.record("startGate admitted ($methodId)")
             val prep = runCatching { prepare(this@AimobixVpnService) }.getOrNull()
             if (prep != null) {

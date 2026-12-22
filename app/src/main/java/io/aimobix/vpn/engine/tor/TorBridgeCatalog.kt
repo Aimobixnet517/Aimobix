@@ -37,7 +37,15 @@ internal object TorBridgeCatalog {
     private val sources = listOf(
         "https://bridges.torproject.org/moat/circumvention/builtin",
         "https://tns1.bypasscensorship.org/moat/circumvention/builtin",
-        "https://raw.githubusercontent.com/guardianproject/orbot/master/app/src/main/assets/builtin-bridges.json",
+        "https://raw.githubusercontent.com/guardianproject/orbot-android/master/app/src/main/assets/builtin-bridges.json",
+    )
+    // Community-maintained lists are untrusted input, validated as bridge lines below.
+    // These are not Tor Project sources and are never evidence of a working circuit.
+    private val communitySources = listOf(
+        "https://raw.githubusercontent.com/center2055/OnionHop-Bridges-Collector/main/bridge/obfs4_tested.txt",
+        "https://raw.githubusercontent.com/center2055/OnionHop-Bridges-Collector/main/bridge/webtunnel_tested.txt",
+        "https://raw.githubusercontent.com/scriptzteam/Tor-Bridges-Collector-v2/main/bridges/obfs4_tested.txt",
+        "https://raw.githubusercontent.com/scriptzteam/Tor-Bridges-Collector-v2/main/bridges/webtunnel_tested.txt",
     )
     // Moat settings can include individually distributed WebTunnel bridges.
     // These are explicit user-triggered direct requests, not an anonymous Moat tunnel.
@@ -71,13 +79,13 @@ internal object TorBridgeCatalog {
             val fresh = linkedMapOf<String, MutableList<TorBridgeLines.Bridge>>()
             var success = 0
             // A blocked source must not delay every other source by its full timeout.
-            val requests = sources.map { it to false } + settingsSources.map { it to true }
+            val requests = sources.map { it to "builtin" } + settingsSources.map { it to "settings" } + communitySources.map { it to "community" }
             val responses = coroutineScope {
-                requests.map { (source, settings) ->
+                requests.map { (source, kind) ->
                     async {
                         try {
-                            val body = download(source, settingsRequest = settings)
-                            if (settings) parseSettings(body) else parse(body)
+                            val body = download(source, settingsRequest = kind == "settings")
+                            when (kind) { "settings" -> parseSettings(body); "community" -> parseCommunity(body); else -> parse(body) }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) { emptyMap() }
@@ -93,7 +101,7 @@ internal object TorBridgeCatalog {
             }
             if (success == 0) return@withLock RefreshResult(current, 0)
             val merged = current.byTransport.toMutableMap()
-            for ((key, bridges) in fresh) merged[key] = bridges.distinctBy { it.torrc }.take(100)
+            for ((key, bridges) in fresh) merged[key] = bridges.distinctBy { it.torrc }.take(400)
             val changed = merged.keys.any { key ->
                 merged[key].orEmpty().map { it.torrc }.toSet() != current.byTransport[key].orEmpty().map { it.torrc }.toSet()
             }
@@ -107,7 +115,7 @@ internal object TorBridgeCatalog {
             val tmp = File(app.filesDir, "$CACHE.tmp")
             tmp.writeText(json.toString(), Charsets.UTF_8)
             check(tmp.renameTo(target)) { "Could not save bridge catalog" }
-            RefreshResult(Catalog(merged, "updated"), success, changed)
+            RefreshResult(Catalog(merged, "Tor Project / community"), success, changed)
         }
     }
 
@@ -119,7 +127,7 @@ internal object TorBridgeCatalog {
             if (!cached.isFile || cached.length() > MAX_BYTES) emptyMap()
             else parse(cached.readText(Charsets.UTF_8))
         }.getOrDefault(emptyMap())
-        return Catalog(base + update, if (update.isEmpty()) "bundled" else "updated")
+        return Catalog(base + update, if (update.isEmpty()) "Tor Project (bundled)" else "Tor Project / community (cached)")
     }
 
     private suspend fun download(url: String, settingsRequest: Boolean = false): String = suspendCancellableCoroutine { continuation ->
@@ -163,6 +171,21 @@ internal object TorBridgeCatalog {
         })
     }
 
+    internal fun parseCommunity(data: String): Map<String, List<TorBridgeLines.Bridge>> {
+        require(data.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
+        val output = linkedMapOf<String, MutableList<TorBridgeLines.Bridge>>()
+        // Validate lines independently: one malformed entry cannot poison a source.
+        data.lineSequence().take(5000).forEach { line ->
+            val parsed = runCatching { TorBridgeLines.parse(line) }.getOrDefault(emptyList())
+            val bridge = parsed.singleOrNull() ?: return@forEach
+            if (TorBridgeReachability.publicEndpoint(bridge) == null) return@forEach
+            val key = when (bridge.transport) { "obfs4" -> "obfs4"; "webtunnel" -> "webtunnel"; else -> return@forEach }
+            val list = output.getOrPut(key) { mutableListOf() }
+            if (list.size < 400 && list.none { it.torrc == bridge.torrc }) list.add(bridge)
+        }
+        return output
+    }
+
     private fun parseSettings(data: String): Map<String, List<TorBridgeLines.Bridge>> {
         require(data.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
         val settings = JSONObject(data).optJSONArray("settings") ?: return emptyMap()
@@ -190,7 +213,7 @@ internal object TorBridgeCatalog {
         for ((key, transport) in mapOf("obfs4" to "obfs4", "snowflake" to "snowflake", "meek" to "meek_lite", "webtunnel" to "webtunnel", "dnstt" to "dnstt")) {
             val entries = json.optJSONArray(key) ?: continue
             val valid = mutableListOf<TorBridgeLines.Bridge>()
-            for (i in 0 until minOf(entries.length(), 100)) {
+            for (i in 0 until minOf(entries.length(), 400)) {
                 val line = entries.optString(i).orEmpty()
                 val parsed = runCatching { TorBridgeLines.parse(line) }.getOrDefault(emptyList())
                 if (parsed.size == 1 && parsed[0].transport == transport) valid.add(parsed[0])

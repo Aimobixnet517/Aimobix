@@ -24,6 +24,7 @@ git -C "$WORK/tor-src" fetch -q --depth=1 origin "$TOR_SRC_COMMIT"
 mkdir -p "$OUT"
 python3 "$ROOT/scripts/prepare-tor-compat.py" "$WORK/tor-src" "$OUT/compat"
 python3 "$ROOT/scripts/extract-tor-native.py" "$WORK/tor.aar" "$OUT/jni"
+python3 "$ROOT/scripts/extract-tor-geoip.py" "$WORK/tor.aar" "$OUT/assets/tor-geoip"
 
 git clone -q --no-checkout https://github.com/tladesignz/IPtProxy.git "$WORK/iptproxy"
 git -C "$WORK/iptproxy" fetch -q --depth=1 origin "$IPTPROXY_COMMIT"

@@ -156,7 +156,7 @@ class ConnectionSafetyContractTests(unittest.TestCase):
             self.assertTrue(asset.get(mode), mode)
         source = (ROOT / 'app/src/main/java/io/aimobix/vpn/engine/tor/TorBridgeCatalog.kt').read_text()
         self.assertIn('bridges.torproject.org/moat/circumvention/builtin', source)
-        self.assertIn('guardianproject/orbot/master/app/src/main/assets/builtin-bridges.json', source)
+        self.assertIn('guardianproject/orbot-android/master/app/src/main/assets/builtin-bridges.json', source)
         self.assertIn('if (success == 0) return@withLock RefreshResult(current, 0)', source)
         self.assertIn('TorBridgeLines.parse(line)', source)
         self.assertIn('continuation.invokeOnCancellation { call.cancel() }', source)

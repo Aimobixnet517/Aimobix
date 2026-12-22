@@ -1,13 +1,12 @@
 package io.aimobix.vpn.engine.tor
 
-import IPtProxy.Controller
-import IPtProxy.OnTransportEvents
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.net.VpnService
 import android.os.IBinder
+import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import io.aimobix.vpn.engine.core.MethodCapabilities
@@ -52,8 +51,10 @@ class TorEngine : VpnMethodEngine {
     private var pendingService: CompletableDeferred<TorService>? = null
     private var binding: ServiceConnection? = null
     private var bound = false
-    private var controller: Controller? = null
-    private val activeTransports = mutableListOf<String>()
+    private var transportBinding: ServiceConnection? = null
+    private var transportBound = false
+    private var transportBinder: IBinder? = null
+    private var transportPending: CompletableDeferred<IBinder>? = null
     private val running = AtomicBoolean(false)
     @Volatile private var selectedMode = ""
     @Volatile private var activeSocksPort = 0
@@ -76,12 +77,12 @@ class TorEngine : VpnMethodEngine {
                 val bridges = when (mode) {
                     TorSettingsStore.DIRECT -> emptyList()
                     TorSettingsStore.CUSTOM -> TorBridgeLines.parse(settings.bridgeLines)
-                    else -> catalog.byTransport[mode].orEmpty().also { require(it.isNotEmpty()) { "No $mode bridges available" } }
+                    else -> TorBridgeRanking.order(context, catalog.byTransport[mode].orEmpty()).take(60).also { require(it.isNotEmpty()) { "No $mode bridges available" } }
                 }
                 val ports = startTransports(context, bridges)
                 val section = if (mode == TorSettingsStore.DIRECT) TorClientConfig.directConfig()
                     else TorClientConfig.bridgeConfig(bridges.joinToString("\n") { it.torrc }, ports)
-                writeTorConfig(context, section)
+                writeTorConfig(context, section, settings.exitCountry)
                 VpnStateBus.updateDetail("Tor · $mode · 0%")
                 val service = bindTor(context)
                 tor = service
@@ -142,49 +143,93 @@ class TorEngine : VpnMethodEngine {
         }
     }
 
-    private fun startTransports(context: Context, bridges: List<TorBridgeLines.Bridge>): Map<String, Int> {
-        val names = bridges.mapNotNull { it.transport }.distinct()
-        if (names.isEmpty()) return emptyMap()
-        val events = object : OnTransportEvents {
-            override fun connected(name: String?) = Unit
-            override fun error(name: String?, error: Exception?) = Unit
-            override fun stopped(name: String?, error: Exception?) = Unit
+    private suspend fun startTransports(context: Context, bridges: List<TorBridgeLines.Bridge>): Map<String, Int> {
+        if (bridges.none { it.transport != null }) return emptyMap()
+        val pending = CompletableDeferred<IBinder>()
+        transportPending = pending
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                transportBinder = binder
+                pending.complete(binder)
+            }
+            override fun onServiceDisconnected(name: ComponentName) {
+                transportBinder = null
+                pending.completeExceptionally(IllegalStateException("Tor transport process disconnected"))
+            }
+            override fun onBindingDied(name: ComponentName) = onServiceDisconnected(name)
+            override fun onNullBinding(name: ComponentName) = onServiceDisconnected(name)
         }
-        val state = File(context.noBackupFilesDir, "tor-pt").apply { mkdirs() }
-        // IPtProxy initializes process-global transport registrations. Recreating the
-        // controller between auto attempts can return a nil Go pointer (refnum 41).
-        // Keep one controller for the lifetime of this process; stop its listeners
-        // between attempts, but do not re-run its process-global initialization.
-        val pt = controller ?: try {
-            Controller(state.absolutePath, false, false, "ERROR", events).also { controller = it }
-        } catch (error: RuntimeException) {
-            throw IllegalStateException("Could not initialize Tor transports; restart Aimobix", error)
+        transportBinding = connection
+        withContext(Dispatchers.Main.immediate) {
+            transportBound = context.bindService(Intent(context, TorTransportService::class.java), connection, Context.BIND_AUTO_CREATE)
         }
-        val snowflake = bridges.firstOrNull { it.transport == "snowflake" }
-        if (snowflake != null) {
-            val args = snowflake.torrc.split(' ').mapNotNull { token ->
-                val at = token.indexOf('='); if (at > 0) token.substring(0, at) to token.substring(at + 1) else null
-            }.toMap()
-            pt.snowflakeIceServers = args["ice"].orEmpty()
-            pt.snowflakeBrokerUrl = args["url"].orEmpty()
-            pt.snowflakeFrontDomains = args["fronts"] ?: args["front"].orEmpty()
-            pt.snowflakeAmpCacheUrl = ""
-            pt.snowflakeSqsUrl = ""
-            pt.snowflakeSqsCreds = ""
-        }
-        val ports = mutableMapOf<String, Int>()
-        for (name in names) {
-            pt.start(name, "")
-            activeTransports.add(name)
-            ports[name] = pt.port(name).toInt().also { require(it in 1..65535) { "$name transport failed to listen" } }
-        }
-        return ports
+        check(transportBound) { "Could not bind Tor transport process" }
+        val binder = withTimeoutOrNull(15_000) { pending.await() } ?: error("Tor transport process timed out")
+        val request = Parcel.obtain()
+        val response = Parcel.obtain()
+        try {
+            request.writeInterfaceToken(TorTransportService.DESCRIPTOR)
+            request.writeString(bridges.joinToString("\n") { it.torrc })
+            check(binder.transact(TorTransportService.START, request, response, 0)) { "Tor transport process refused request" }
+            response.readException()
+            val count = response.readInt()
+            require(count in 0..10) { "Invalid transport response" }
+            return buildMap {
+                repeat(count) { put(requireNotNull(response.readString()), response.readInt()) }
+            }
+        } finally { request.recycle(); response.recycle() }
     }
 
-    private fun writeTorConfig(context: Context, section: List<String>) {
+    private suspend fun stopTransportProcess(context: Context) {
+        val wasBound = transportBound
+        val binder = transportBinder ?: if (wasBound) runCatching {
+            withTimeoutOrNull(5_000) { transportPending?.await() }
+        }.getOrNull() else null
+        if (binder != null && binder.isBinderAlive) {
+            val request = Parcel.obtain()
+            val response = Parcel.obtain()
+            try {
+                request.writeInterfaceToken(TorTransportService.DESCRIPTOR)
+                check(binder.transact(TorTransportService.STOP, request, response, 0)) { "Tor transport stop failed" }
+                response.readException()
+            } catch (e: Exception) {
+                // A dead process cannot retain listeners; an alive one must stop cleanly.
+                if (binder.isBinderAlive) shutdownUnconfirmed = true
+            } finally { request.recycle(); response.recycle() }
+        } else if (wasBound && binder == null) {
+            shutdownUnconfirmed = true
+        }
+        val connection = transportBinding
+        if (wasBound && connection != null) withContext(Dispatchers.Main.immediate) { context.unbindService(connection) }
+        transportBound = false
+        transportBinding = null
+        transportBinder = null
+        transportPending = null
+    }
+
+    private fun writeTorConfig(context: Context, section: List<String>, exitCountry: String) {
+        val exitSettings = if (exitCountry.isEmpty()) emptyList() else {
+            require(exitCountry in java.util.Locale.getISOCountries()) { "Invalid Tor exit country" }
+            val dir = File(context.noBackupFilesDir, "tor-geoip").apply { mkdirs() }
+            for (name in listOf("geoip", "geoip6")) {
+                val destination = File(dir, name)
+                // The bundled databases are pinned to the Tor engine build. Refresh the
+                // on-disk copy after app updates, but never do this on the UI thread.
+                val version = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+                val marker = File(dir, "$name.version")
+                if (!destination.isFile || marker.takeIf { it.isFile }?.readText() != version.toString()) {
+                    val tmp = File(dir, "$name.tmp")
+                    context.assets.open("tor-geoip/$name").use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                    check(tmp.renameTo(destination)) { "Could not install Tor GeoIP database" }
+                    marker.writeText(version.toString())
+                }
+            }
+            listOf("GeoIPFile ${File(dir, "geoip").absolutePath}",
+                "GeoIPv6File ${File(dir, "geoip6").absolutePath}", "ExitNodes {${exitCountry.lowercase(java.util.Locale.ROOT)}}")
+        }
         val target = TorService.getTorrc(context)
         val tmp = File(target.parentFile, "torrc.aimobix.tmp")
-        tmp.writeText((listOf("ClientOnly 1", "AvoidDiskWrites 1") + section).joinToString("\n", postfix = "\n"), Charsets.UTF_8)
+        tmp.writeText((listOf("ClientOnly 1", "AvoidDiskWrites 1") + exitSettings + section).joinToString("\n", postfix = "\n"), Charsets.UTF_8)
         check(tmp.renameTo(target)) { "Could not install Tor configuration" }
     }
 
@@ -249,8 +294,7 @@ class TorEngine : VpnMethodEngine {
         bound = false; binding = null; pendingService = null
         if (service != null) service.awaitNativeExit() else if (wasBound) shutdownUnconfirmed = true
         tor = null
-        for (name in activeTransports.asReversed()) runCatching { controller?.stop(name) }
-        activeTransports.clear()
+        stopTransportProcess(context)
     }
 
     suspend fun readExitIp(): Result<io.aimobix.vpn.model.IpInfo> = withContext(Dispatchers.IO) {

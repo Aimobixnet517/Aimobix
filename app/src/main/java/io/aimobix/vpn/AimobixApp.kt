@@ -18,6 +18,10 @@ import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.worker.AdBlockUpdateWorker
 import io.aimobix.vpn.worker.EngineUpdateWorker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -26,6 +30,13 @@ import java.util.Date
 import java.util.Locale
 
 class AimobixApp : Application() {
+
+    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var adBlockStartup: kotlinx.coroutines.Deferred<Unit>? = null
+
+    suspend fun awaitAdBlock() {
+        adBlockStartup?.await()
+    }
 
     lateinit var preferencesStore: PreferencesStore
         private set
@@ -48,7 +59,7 @@ class AimobixApp : Application() {
         // Isolate WireGuard's Go runtime (`libwg-go.so`) strictly inside `:proton`.
         // Skipping Lantern, AdBlock, and WorkManager here guarantees `libgojni.so` NEVER
         // loads into the same OS process as `libwg-go.so`, preventing Go signal collisions.
-        if (inProtonProcess) {
+        if (inProtonProcess || processName.endsWith(":torpt")) {
             return
         }
 
@@ -89,7 +100,7 @@ class AimobixApp : Application() {
 
         val current = preferencesStore.settings.value
         ProtonStore.init(this)
-        AdBlockRepository.init(this, current.blockAds)
+        adBlockStartup = startupScope.async { AdBlockRepository.init(this@AimobixApp, current.blockAds) }
         GlobalDnsResolver.updateConfig(current.dnsConfig)
 
         if (current.dailyEngineSync) {

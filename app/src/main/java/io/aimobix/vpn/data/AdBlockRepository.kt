@@ -156,6 +156,7 @@ object AdBlockRepository {
     )
     val status: StateFlow<AdBlockStatus> = _status.asStateFlow()
 
+    @Synchronized
     fun init(context: Context, enabled: Boolean) {
         enabledFlag = enabled
         val appCtx = context.applicationContext
@@ -163,7 +164,7 @@ object AdBlockRepository {
         val file = File(dir, CACHE_FILE)
         ruleSetFile = File(dir, RULESET_FILE)
         if (!initialized) {
-            initialized = true
+            val startedAt = android.os.SystemClock.elapsedRealtime()
             val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val loaded = if (file.exists() && file.length() > 0L) {
                 runCatching {
@@ -195,7 +196,7 @@ object AdBlockRepository {
                 writeSingBoxRuleSet(rs, domainSet)
             }
             _status.value = AdBlockStatus(
-                enabled = enabled,
+                enabled = enabledFlag,
                 totalDomains = domainSet.size,
                 activeSources = prefs.getInt(KEY_ACTIVE_SOURCES, 0),
                 totalSources = SOURCES.size,
@@ -204,9 +205,10 @@ object AdBlockRepository {
                 lastError = prefs.getString(KEY_LAST_ERROR, null),
                 isBaselineOnly = prefs.getBoolean(KEY_IS_BASELINE, loaded.size < BASELINE_DOMAINS.size),
             )
+            initialized = true
             AppLog.info(
                 LogCategory.ADBLOCK,
-                "Initialized (enabled=$enabled domains=${domainSet.size} baseline=${_status.value.isBaselineOnly})"
+                "Initialized (enabled=$enabledFlag domains=${domainSet.size} baseline=${_status.value.isBaselineOnly} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt})"
             )
         } else {
             _status.update { it.copy(enabled = enabled) }
