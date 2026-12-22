@@ -683,7 +683,7 @@ jobs:
           path: |
             app/build/generated/aimobix-tor
             app/libs/iptproxy-shaded.aar
-          key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/shade-iptproxy-aar.py') }}
+          key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/extract-tor-geoip.py', 'scripts/shade-iptproxy-aar.py') }}
 
       - name: Set up Go for Tor transports
         if: steps.tor-cache.outputs.cache-hit != 'true'
@@ -705,7 +705,7 @@ jobs:
           path: |
             app/build/generated/aimobix-tor
             app/libs/iptproxy-shaded.aar
-          key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/shade-iptproxy-aar.py') }}
+          key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/extract-tor-geoip.py', 'scripts/shade-iptproxy-aar.py') }}
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4

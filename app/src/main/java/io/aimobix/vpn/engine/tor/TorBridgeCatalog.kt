@@ -101,7 +101,10 @@ internal object TorBridgeCatalog {
             }
             if (success == 0) return@withLock RefreshResult(current, 0)
             val merged = current.byTransport.toMutableMap()
-            for ((key, bridges) in fresh) merged[key] = bridges.distinctBy { it.torrc }.take(400)
+            for ((key, bridges) in fresh) {
+                // A partial outage must not erase previously saved bridges.
+                merged[key] = (bridges + current.byTransport[key].orEmpty()).distinctBy { it.torrc }.take(400)
+            }
             val changed = merged.keys.any { key ->
                 merged[key].orEmpty().map { it.torrc }.toSet() != current.byTransport[key].orEmpty().map { it.torrc }.toSet()
             }
@@ -113,7 +116,9 @@ internal object TorBridgeCatalog {
             }
             val target = File(app.filesDir, CACHE)
             val tmp = File(app.filesDir, "$CACHE.tmp")
-            tmp.writeText(json.toString(), Charsets.UTF_8)
+            val serialized = json.toString()
+            check(serialized.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Bridge catalog too large" }
+            tmp.writeText(serialized, Charsets.UTF_8)
             check(tmp.renameTo(target)) { "Could not save bridge catalog" }
             RefreshResult(Catalog(merged, "Tor Project / community"), success, changed)
         }
