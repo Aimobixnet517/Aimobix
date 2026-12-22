@@ -1,0 +1,52 @@
+name: Verify draft APK install (temporary)
+on:
+  push:
+    branches: ["arena/199555e8-aimobix"]
+    paths: [".github/workflows/verify-apk.yml"]
+permissions:
+  contents: write # needed to read draft releases
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download drafts and inspect
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          for v in 252 253; do
+            gh release download "v1.0.0-draft-$v" -R "$GITHUB_REPOSITORY" -D "$HOME/$v" -p '*.apk' -p SHA256SUMS.txt
+          done
+          BT="$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)"
+          for v in 252 253; do
+            for f in $HOME/$v/*.apk; do
+              n="$v/$(basename $f)"
+              sum=$(sha256sum $f | cut -c1-16)
+              badge=$($BT/aapt2 dump badging $f 2>&1 | grep -E "^package|[sS]dkVersion|native-code|testOnly" | tr '\n' ' ')
+              echo "::notice title=$n::$sum $badge"
+              cert=$($BT/apksigner verify --print-certs $f 2>&1 | grep -E 'SHA-256|ERROR|DOES NOT' | head -3 | tr '\n' ' ')
+              align=$($BT/zipalign -c -P 16 4 $f >/dev/null 2>&1 && echo ok || echo BAD)
+              echo "::notice title=$n sign::$cert align16=$align"
+            done
+          done
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disk-size: 6G
+          script: |
+            for v in 252 253; do out=$(adb install -r $HOME/$v/Aimobix-arm64-v8a.apk 2>&1 | tail -3 | tr '\n' ' '); echo "::notice title=install $v arm64::$out"; done
+            adb shell am start -W -n io.aimobix.vpn/.MainActivity || true
+            sleep 15
+            echo "::notice title=running::$(adb shell ps -A | grep -i aimobix | awk '{print $NF}' | tr '\n' ' ')"
+            echo "::notice title=crash::$(adb logcat -d -b crash | grep -E 'FATAL|Exception|Abort' | head -5 | cut -c1-200 | tr '\n' ' ')"
+            adb uninstall io.aimobix.vpn || true
+            out=$(adb install $HOME/253/Aimobix-universal.apk 2>&1 | tail -3 | tr '\n' ' '); echo "::notice title=fresh install 253 universal::$out"
