@@ -67,10 +67,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.aether.AetherEngine
 import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.proton.ProtonEngine
 import io.aimobix.vpn.engine.proton.ProtonUiState
 import io.aimobix.vpn.model.AppLanguage
+import io.aimobix.vpn.model.AetherSettings
 import io.aimobix.vpn.model.MozillaSettings
 import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.model.VpnMethodDescriptor
@@ -102,6 +104,8 @@ fun MethodSettingsSheet(
     isProtonConnected: Boolean = false,
     mozillaSettings: MozillaSettings,
     onUpdateMozillaSettings: (MozillaSettings) -> Unit,
+    aetherSettings: AetherSettings = AetherSettings(),
+    onUpdateAetherSettings: (AetherSettings) -> Unit = {},
     onTorSettingsChanged: () -> Unit = {},
     onTorReconnect: () -> Unit = {},
     copy: AimobixCopy,
@@ -896,6 +900,247 @@ fun MethodSettingsSheet(
                                 fontSize = 10.sp,
                                 color = AimobixColors.TextSecondary,
                             )
+                        }
+                    } else if (activeMethod.id == AetherEngine.ID) {
+                        // Every toggle maps 1:1 onto an engine flag (see AetherArgs);
+                        // saved locally, applied on the next connect.
+                        val isFa = language == AppLanguage.FA
+                        val ctx = LocalContext.current
+                        var protocol by remember { mutableStateOf(aetherSettings.protocol) }
+                        var scan by remember { mutableStateOf(aetherSettings.scanMode) }
+                        var ipVer by remember { mutableStateOf(aetherSettings.ipVersion) }
+                        var noize by remember { mutableStateOf(aetherSettings.noize) }
+                        var fragment by remember { mutableStateOf(aetherSettings.fragment) }
+                        var ech by remember { mutableStateOf(aetherSettings.ech) }
+                        var quick by remember { mutableStateOf(aetherSettings.quickReconnect) }
+                        var sniDraft by remember { mutableStateOf(aetherSettings.masqueSni) }
+                        var exitDraft by remember { mutableStateOf(aetherSettings.exitLoc) }
+
+                        fun saveAether(showToast: Boolean = false) {
+                            onUpdateAetherSettings(
+                                aetherSettings.copy(
+                                    protocol = protocol,
+                                    scanMode = scan,
+                                    ipVersion = ipVer,
+                                    noize = noize,
+                                    fragment = fragment,
+                                    ech = ech,
+                                    quickReconnect = quick,
+                                    masqueSni = sniDraft.trim(),
+                                    exitLoc = exitDraft.trim(),
+                                ),
+                            )
+                            if (showToast) {
+                                Toast.makeText(
+                                    ctx,
+                                    if (isFa) "ذخیره شد؛ در اتصال بعدی اعمال می‌شود" else "Saved; applies on next connection",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+
+                        fun cardMod(): Modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF141826).copy(alpha = 0.90f))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                            .padding(13.dp)
+
+                        @Composable
+                        fun chipRow(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                options.forEach { (v, l) ->
+                                    MethodChip(
+                                        label = l,
+                                        selected = selected == v,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            onSelect(v)
+                                            saveAether()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = if (isFa) "پروتکل اتصال" else "Protocol",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AimobixColors.AmberGold,
+                                )
+                                chipRow(
+                                    listOf(
+                                        "auto" to (if (isFa) "خودکار" else "Auto"),
+                                        "masque" to "MASQUE",
+                                        "wg" to "WireGuard",
+                                        "gool" to "gool",
+                                        "mim" to "mim",
+                                    ),
+                                    protocol,
+                                ) { protocol = it }
+                                Text(
+                                    text = if (isFa) {
+                                        "خودکار: MASQUE → MASQUE روی HTTP/2 → WireGuard → gool؛ هر مرحله تا وصل‌شدن واقعی تونل امتحان می‌شود."
+                                    } else {
+                                        "Auto walks MASQUE → MASQUE over HTTP/2 → WireGuard → gool until one tunnel really serves."
+                                    },
+                                    fontSize = 10.sp,
+                                    color = AimobixColors.TextSecondary,
+                                )
+                            }
+
+                            Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = if (isFa) "حالت اسکن گیت‌وی" else "Gateway scan mode",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AimobixColors.AmberGold,
+                                )
+                                chipRow(
+                                    listOf(
+                                        "turbo" to (if (isFa) "سریع" else "Turbo"),
+                                        "balanced" to (if (isFa) "متعادل" else "Balanced"),
+                                        "thorough" to (if (isFa) "کامل" else "Thorough"),
+                                        "verified" to (if (isFa) "تأییدشده" else "Verified"),
+                                        "ironclad" to "Ironclad",
+                                    ),
+                                    scan,
+                                ) { scan = it }
+                            }
+
+                            Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = if (isFa) "نسخهٔ IP" else "IP version",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AimobixColors.AmberGold,
+                                )
+                                chipRow(
+                                    listOf(
+                                        "4" to "IPv4",
+                                        "6" to "IPv6",
+                                        "dual" to (if (isFa) "دوگانه" else "Dual"),
+                                    ),
+                                    ipVer,
+                                ) { ipVer = it }
+                                Text(
+                                    text = if (isFa) "ضد DPI (Noize)" else "Anti-DPI (Noize)",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AimobixColors.AmberGold,
+                                )
+                                chipRow(
+                                    listOf(
+                                        "off" to (if (isFa) "خاموش" else "Off"),
+                                        "light" to (if (isFa) "سبک" else "Light"),
+                                        "firewall" to "Firewall",
+                                        "balanced" to (if (isFa) "متعادل" else "Balanced"),
+                                        "gfw" to "GFW",
+                                        "aggressive" to (if (isFa) "تهاجمی" else "Aggressive"),
+                                    ),
+                                    noize,
+                                ) { noize = it }
+                            }
+
+                            Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MethodToggleCard(
+                                    title = if (isFa) "تقسیم ClientHello (fragment)" else "ClientHello fragmentation",
+                                    subtitle = if (isFa) {
+                                        "برای شبکه‌هایی که کل Hello را می‌برند؛ روی ایران معمولاً لازم است."
+                                    } else {
+                                        "For networks that cut a whole ClientHello; usually needed in Iran."
+                                    },
+                                    checked = fragment,
+                                    onCheckedChange = {
+                                        fragment = it
+                                        saveAether()
+                                    },
+                                )
+                                MethodToggleCard(
+                                    title = "ECH",
+                                    subtitle = if (isFa) "رمزگذاری نام سرور (SNI) در ClientHello" else "Encrypts the server name inside ClientHello",
+                                    checked = ech,
+                                    onCheckedChange = {
+                                        ech = it
+                                        saveAether()
+                                    },
+                                )
+                                MethodToggleCard(
+                                    title = if (isFa) "اتصال سریع دوباره" else "Quick reconnect",
+                                    subtitle = if (isFa) "از آخرین گیت‌وی سالم دوباره استفاده می‌کند" else "Re-uses the last working gateway instead of rescanning",
+                                    checked = quick,
+                                    onCheckedChange = {
+                                        quick = it
+                                        saveAether()
+                                    },
+                                )
+                            }
+
+                            Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = if (isFa) "نام‌های MASQUE (SNI)" else "MASQUE server names (SNI)",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AimobixColors.AmberGold,
+                                )
+                                BasicTextField(
+                                    value = sniDraft,
+                                    onValueChange = {
+                                        sniDraft = it
+                                        saveAether()
+                                    },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
+                                    cursorBrush = SolidColor(AimobixColors.AmberGold),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.07f))
+                                        .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                )
+                                Text(
+                                    text = if (isFa) "با ویرگول؛ خالی = فهرست پیش‌فرض موتور" else "Comma-separated; blank = the engine's own list",
+                                    fontSize = 10.sp,
+                                    color = AimobixColors.TextSecondary,
+                                )
+                                Text(
+                                    text = if (isFa) "کشور خروج" else "Exit country",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AimobixColors.AmberGold,
+                                )
+                                BasicTextField(
+                                    value = exitDraft,
+                                    onValueChange = {
+                                        exitDraft = it
+                                        saveAether()
+                                    },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
+                                    cursorBrush = SolidColor(AimobixColors.AmberGold),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.07f))
+                                        .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                )
+                                Text(
+                                    text = if (isFa) "مثلاً DE,SE یا !IR؛ خالی = هر کشور" else "e.g. DE,SE or !IR; blank = any country",
+                                    fontSize = 10.sp,
+                                    color = AimobixColors.TextSecondary,
+                                )
+                                ActionPill(
+                                    label = if (isFa) "ذخیره" else "Save",
+                                    color = AimobixColors.ConnectedGreen,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { saveAether(showToast = true) },
+                                )
+                            }
                         }
                     } else {
                         Text(

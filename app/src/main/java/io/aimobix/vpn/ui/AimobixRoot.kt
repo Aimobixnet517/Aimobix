@@ -91,6 +91,7 @@ import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
 import io.aimobix.vpn.ui.components.CircularBottomDock
 import io.aimobix.vpn.ui.components.LanternConfigsSheet
+import io.aimobix.vpn.engine.aether.AetherEngine
 import io.aimobix.vpn.ui.components.MethodSettingsSheet
 import io.aimobix.vpn.ui.components.MozillaBrowserSignIn
 import io.aimobix.vpn.ui.components.MozillaAccountsDialog
@@ -806,6 +807,11 @@ fun AimobixRoot(
                 protonState = protonState,
                 isProtonConnected = isConnected && isProtonSelected,
                 mozillaSettings = settings.mozillaSettings,
+                aetherSettings = settings.aetherSettings,
+                onUpdateAetherSettings = { updated ->
+                    preferencesStore.setAetherSettings(updated)
+                    if (isConnected && vpnState.activeMethodId == AetherEngine.ID) pendingSettingsRestart = true
+                },
                 onTorSettingsChanged = {
                     if (isConnected && vpnState.activeMethodId == "tor") pendingSettingsRestart = true
                 },

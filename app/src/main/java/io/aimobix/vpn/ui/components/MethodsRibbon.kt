@@ -251,6 +251,7 @@ fun MethodsRibbon(
                                 when (method.id) {
             "proton" -> ProtonGlassBadge(size = 40.dp)
             "mozilla" -> MozillaGlassBadge(size = 40.dp)
+            "aether" -> GlobeGlassBadge(size = 40.dp)
             else -> LanternGlassBadge(size = 40.dp)
         }
                                 // STRICT single-language method name ONLY (zero subtitles/tags/badges)

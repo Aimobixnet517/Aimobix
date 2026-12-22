@@ -70,7 +70,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.aimobix.vpn.ui.components.SniSettingsContent
 import io.aimobix.vpn.AimobixApp
 import io.aimobix.vpn.BuildConfig
 import io.aimobix.vpn.R
@@ -168,7 +167,6 @@ fun SettingsScreen(
     var secSplit by remember { mutableStateOf(false) }
     var secAdBlock by remember { mutableStateOf(false) }
     var secDns by remember { mutableStateOf(false) }
-    var secSni by remember { mutableStateOf(false) }
     var secLogs by remember { mutableStateOf(false) }
 
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
@@ -654,15 +652,6 @@ fun SettingsScreen(
                     )
                 }
             }
-        }
-
-        AccordionSettingsCard(
-            title = if (settings.language == AppLanguage.FA) "ضدفیلتر SNI" else "SNI protection",
-            summary = "",
-            expanded = secSni,
-            onToggle = { secSni = !secSni },
-        ) {
-            SniSettingsContent(isFa = settings.language == AppLanguage.FA)
         }
 
         // 4. Global DNS & Auto MTU (Collapsed by default)

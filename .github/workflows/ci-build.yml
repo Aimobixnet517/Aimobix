@@ -707,6 +707,32 @@ jobs:
             app/libs/iptproxy-shaded.aar
           key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/extract-tor-geoip.py', 'scripts/shade-iptproxy-aar.py') }}
 
+      - name: Restore cached Aether engine
+        id: aether-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: app/build/generated/aimobix-aether
+          key: aether-engine-${{ hashFiles('scripts/prepare-aether-engine.sh') }}
+
+      - name: Set up Rust for the Aether engine
+        if: steps.aether-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Build Aether engine (Rust, cargo-ndk)
+        if: steps.aether-cache.outputs.cache-hit != 'true'
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/30.0.16248370
+        run: bash scripts/prepare-aether-engine.sh
+
+      - name: Save Aether engine
+        if: steps.aether-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: app/build/generated/aimobix-aether
+          key: aether-engine-${{ hashFiles('scripts/prepare-aether-engine.sh') }}
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -846,7 +872,7 @@ jobs:
               assert all(z.getinfo(n).compress_type == 0 for n in names if n == 'resources.arsc')
               mos = [n for n in names if n.startswith('lib/') and n.endswith('libmozgo.so')]
               for abi in [x for x in want.split(',') if x]:
-                  for lib in ('libciadpi.so', 'libtor.so'):
+                  for lib in ('libciadpi.so', 'libtor.so', 'libaether.so'):
                       assert f'lib/{abi}/{lib}' in names, f'{path}: lib/{abi}/{lib} missing'
               assert mos, f'{path}: libmozgo.so missing from APK (shade did not ship): {sorted(n for n in names if n.endswith(".so"))[:12]}'
               for n in mos:

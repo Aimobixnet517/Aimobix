@@ -64,7 +64,7 @@ object SniShield {
     fun load(context: Context): Settings {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return Settings(
-            enabled = prefs.getBoolean("enabled", true),
+            enabled = prefs.getBoolean("enabled", false), // off for now (user request, 2026-12-22)
             sni = cleanSni(prefs.getString("sni", "").orEmpty()) ?: SUGGESTIONS.first().sni,
             strategy = Strategy.of(prefs.getString("strategy", null)),
         )

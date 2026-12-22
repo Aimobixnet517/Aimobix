@@ -1,0 +1,59 @@
+name: Aether core daily bump
+
+# The Aether engine ships inside the APK, so "update the core every day" means:
+# every day, notice that QW-AI-Code/Aether moved, rewrite the pin in
+# scripts/prepare-aether-engine.sh, and open a PR. CI then rebuilds libaether.so
+# from the new source; merging the PR is what actually updates the core.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read current pin
+        id: pin
+        run: |
+          ref=$(sed -n 's/^AETHER_APP_REF=\([0-9a-f]\{40\}\)$/\1/p' scripts/prepare-aether-engine.sh)
+          if [ -z "$ref" ]; then echo "::error::AETHER_APP_REF not found in scripts/prepare-aether-engine.sh"; exit 1; fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch upstream head
+        id: up
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api repos/QW-AI-Code/Aether/commits/main -q .sha)
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "pin=${{ steps.pin.outputs.ref }} -> upstream $head"
+
+      - name: Open bump PR when upstream moved
+        if: steps.up.outputs.head != steps.pin.outputs.ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_SHA: ${{ steps.up.outputs.head }}
+          OLD_SHA: ${{ steps.pin.outputs.ref }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          sed -i "s/^AETHER_APP_REF=${OLD_SHA}$/AETHER_APP_REF=${NEW_SHA}/" scripts/prepare-aether-engine.sh
+          grep -q "^AETHER_APP_REF=${NEW_SHA}$" scripts/prepare-aether-engine.sh || {
+            echo "::error::failed to rewrite the pin"; exit 1;
+          }
+          branch="auto/aether-core-${NEW_SHA}"
+          git checkout -B "$branch"
+          git add scripts/prepare-aether-engine.sh
+          git commit -m "chore(aether): bump engine core to ${NEW_SHA}"
+          git push --force -u origin "$branch"
+          gh pr create --head "$branch" --base "${{ github.ref_name }}" \
+            --title "chore(aether): bump engine core to ${NEW_SHA:0:12}" \
+            --body "Daily automated pin bump: \`QW-AI-Code/Aether\` \`main\` moved from ${OLD_SHA} to ${NEW_SHA}. CI rebuilds \`libaether.so\` from the new source. Merge to update the bundled Aether engine." \
+            || echo "PR already exists for this revision; branch updated."

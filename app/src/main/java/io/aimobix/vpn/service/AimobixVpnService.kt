@@ -90,13 +90,17 @@ class AimobixVpnService : VpnService() {
         ConnectTrace.record("Service.onCreate()")
     }
 
+    /** The chosen method's own name, in the app language — never a hard-coded one. */
+    private fun methodName(methodId: String): String = runCatching {
+        MethodRegistry.descriptorFor(methodId)
+            .localizedName(preferencesStore.reloadFromDisk().language)
+    }.getOrDefault("VPN")
+
     private fun connectingNotificationText(methodId: String): String =
-        if (methodId == ProtonEngine.ID) getString(R.string.vpn_notification_connecting_proton)
-        else getString(R.string.vpn_notification_connecting)
+        getString(R.string.vpn_notification_connecting, methodName(methodId))
 
     private fun connectedNotificationText(methodId: String): String =
-        if (methodId == ProtonEngine.ID) getString(R.string.vpn_notification_connected_proton)
-        else getString(R.string.vpn_notification_connected)
+        getString(R.string.vpn_notification_connected, methodName(methodId))
 
     private fun currentPolicy(): GlobalVpnPolicy {
         val settings = preferencesStore.reloadFromDisk()
@@ -344,7 +348,12 @@ class AimobixVpnService : VpnService() {
             session.publishIfCurrent { VpnStateBus.setConnecting(methodId, "Starting engine…") }
             try {
                 session.executeWithDeadline(
-                    timeoutMs = if (methodId == "tor") 900_000L else SpeedConfigProfile.CONNECT_TIMEOUT_MS,
+                    timeoutMs = when (methodId) {
+                        "tor" -> 900_000L
+                        // Aether scans gateways and walks a protocol ladder before its tunnel serves.
+                        "aether" -> 480_000L
+                        else -> SpeedConfigProfile.CONNECT_TIMEOUT_MS
+                    },
                     onDeadline = {
                         val last = ConnectTrace.lastStep.value.ifBlank { "startup" }
                         val msg = "Connection timed out at: $last"
