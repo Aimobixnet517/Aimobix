@@ -734,7 +734,9 @@ jobs:
           echo "rustc: $(rustc --version 2>/dev/null || echo none) | cargo: $(cargo --version 2>/dev/null || echo none)"
           if ! bash scripts/prepare-aether-engine.sh 2>&1 | tee /tmp/aether-build.log; then
             tail -n 60 /tmp/aether-build.log
-            echo "::error title=Aether engine build failed::$(grep -E 'error(\[|:)|ERROR|failed' /tmp/aether-build.log | tail -n 25 | tr '\n' '|' | tr -d '\r' | cut -c1-3500)"
+            # Always surface the tail: a grep that matches nothing used to leave the
+            # annotation empty and the real compiler error invisible.
+            echo "::error title=Aether engine build failed::$(tail -n 40 /tmp/aether-build.log | tr '\n' '|' | tr -d '\r' | cut -c1-3500)"
             exit 1
           fi
 
