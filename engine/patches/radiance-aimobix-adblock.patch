@@ -1,0 +1,143 @@
+diff --git a/backend/aimobix_adblock.go b/backend/aimobix_adblock.go
+new file mode 100644
+index 0000000..2a4bf53
+--- /dev/null
++++ b/backend/aimobix_adblock.go
+@@ -0,0 +1,36 @@
++package backend
++
++import (
++    "net"
++    "net/url"
++    "os"
++    "path/filepath"
++    "strconv"
++    "strings"
++
++    C "github.com/getlantern/common"
++)
++
++// withAimobixAdBlock reads only the app-private loopback rule-set locator.
++// A versioned tag forces sing-box to fetch a refreshed list instead of reusing
++// the previous remote rule-set cache. No remote endpoint can be injected here.
++func withAimobixAdBlock(existing C.AdBlockRules, basePath string) C.AdBlockRules {
++    filtered := make(C.AdBlockRules, 0, len(existing)+1)
++    for _, rule := range existing {
++        if !strings.HasPrefix(rule.Tag, "aimobix_adblock") {
++            filtered = append(filtered, rule)
++        }
++    }
++    if basePath == "" { return filtered }
++    data, err := os.ReadFile(filepath.Join(basePath, "aimobix-adblock-url"))
++    if err != nil || len(data) > 256 { return filtered }
++    u, err := url.Parse(strings.TrimSpace(string(data)))
++    if err != nil || u.Scheme != "http" || u.User != nil || u.Hostname() != "127.0.0.1" || u.Path != "/adblock.json" || u.Fragment != "" { return filtered }
++    port, err := strconv.Atoi(u.Port())
++    if err != nil || port < 1 || port > 65535 || net.JoinHostPort("127.0.0.1", u.Port()) != u.Host { return filtered }
++    q := u.Query()
++    version := q.Get("v")
++    if len(q) != 1 || len(q["v"]) != 1 || len(version) == 0 || len(version) > 20 { return filtered }
++    if _, err := strconv.ParseUint(version, 10, 64); err != nil { return filtered }
++    return append(filtered, C.RuleSet{Tag: "aimobix_adblock_" + version, URL: u.String(), Format: "source", DownloadDetour: "direct"})
++}
+diff --git a/backend/aimobix_adblock_test.go b/backend/aimobix_adblock_test.go
+new file mode 100644
+index 0000000..88976d4
+--- /dev/null
++++ b/backend/aimobix_adblock_test.go
+@@ -0,0 +1,27 @@
++package backend
++
++import (
++    "os"
++    "path/filepath"
++    "testing"
++
++    C "github.com/getlantern/common"
++)
++
++func TestAimobixAdBlockLoopbackOnly(t *testing.T) {
++    dir := t.TempDir()
++    file := filepath.Join(dir, "aimobix-adblock-url")
++    upstream := C.AdBlockRules{{Tag: "upstream"}, {Tag: "aimobix_adblock_old"}}
++    tests := []struct{ input string; count int }{
++        {"http://127.0.0.1:41957/adblock.json?v=123", 2},
++        {"http://example.org:41957/adblock.json?v=123", 1},
++        {"http://127.0.0.1:41957/elsewhere?v=123", 1},
++        {"http://127.0.0.1:41957/adblock.json?v=one", 1},
++        {"http://127.0.0.1:41957/adblock.json?v=1&v=2", 1},
++    }
++    for _, tt := range tests {
++        if err := os.WriteFile(file, []byte(tt.input), 0600); err != nil { t.Fatal(err) }
++        got := withAimobixAdBlock(upstream, dir)
++        if len(got) != tt.count || got[0].Tag != "upstream" { t.Fatalf("%q: %#v", tt.input, got) }
++    }
++}
+diff --git a/backend/radiance.go b/backend/radiance.go
+index 76f33df..def807c 100644
+--- a/backend/radiance.go
++++ b/backend/radiance.go
+@@ -2265,6 +2265,9 @@ func (r *LocalBackend) getBoxOptions() vpn.BoxOptions {
+ 			bOptions.AdBlock = cfg.AdBlock
+ 		}
+ 	}
++	if settings.GetBool(settings.AdBlockKey) {
++		bOptions.AdBlock = withAimobixAdBlock(bOptions.AdBlock, bOptions.BasePath)
++	}
+ 	managedServers := r.srvManager.AllServers()
+ 	appendManagedServerOptions(&bOptions, managedServers)
+ 	bOptions.LanternServerTags = lanternServerTags(cfg, managedServers)
+diff --git a/vpn/aimobix_rule_order_test.go b/vpn/aimobix_rule_order_test.go
+new file mode 100644
+index 0000000..383161e
+--- /dev/null
++++ b/vpn/aimobix_rule_order_test.go
+@@ -0,0 +1,25 @@
++package vpn
++
++import (
++    "slices"
++    "testing"
++
++    C "github.com/sagernet/sing-box/constant"
++    O "github.com/sagernet/sing-box/option"
++)
++
++func TestAimobixAdBlockPrecedesSplitTunnel(t *testing.T) {
++    if len(splitTunnelRoutingRules()) == 0 { t.Skip("no VPN split rules in this build") }
++    cfg := testConfig(t)
++    if len(cfg.AdBlock) == 0 { t.Fatal("test config has no ad block rules") }
++    opts, _, err := buildOptions(BoxOptions{BasePath: t.TempDir(), Options: cfg.Options, AdBlock: cfg.AdBlock})
++    if err != nil { t.Fatal(err) }
++    ad := slices.IndexFunc(opts.Route.Rules, func(r O.Rule) bool {
++        return r.Type == C.RuleTypeDefault && r.DefaultOptions.RuleAction.Action == C.RuleActionTypeReject &&
++            slices.Contains(r.DefaultOptions.RawDefaultRule.RuleSet, cfg.AdBlock[0].Tag)
++    })
++    split := slices.IndexFunc(opts.Route.Rules, func(r O.Rule) bool {
++        return r.Type == C.RuleTypeDefault && slices.Contains(r.DefaultOptions.RawDefaultRule.RuleSet, splitTunnelTag)
++    })
++    if ad < 0 || split < 0 || ad >= split { t.Fatalf("ad rule %d, split rule %d", ad, split) }
++}
+diff --git a/vpn/boxoptions.go b/vpn/boxoptions.go
+index bf3afad..c70417e 100644
+--- a/vpn/boxoptions.go
++++ b/vpn/boxoptions.go
+@@ -370,6 +370,9 @@ func buildOptions(bOptions BoxOptions) (O.Options, string, error) {
+ 	slog.Log(nil, log.LevelTrace, "Starting buildOptions", "path", bOptions.BasePath)
+ 
+ 	opts := baseOpts(bOptions.BasePath)
++	// Keep DNS interception and local-network safety rules first, but check
++	// ads before split-tunnel and smart-routing direct rules can bypass them.
++	adBlockInsertIndex := len(opts.Route.Rules) - len(splitTunnelRoutingRules())
+ 	slog.Debug("Base options initialized")
+ 
+ 	// add smart routing and ad block rules
+@@ -387,7 +390,7 @@ func buildOptions(bOptions BoxOptions) (O.Options, string, error) {
+ 	if len(adBlockRules) > 0 {
+ 		slog.Info("Adding ad-block rules")
+ 		rule, rulesets := bOptions.AdBlock.ToOptions()
+-		opts.Route.Rules = append(opts.Route.Rules, rule)
++		opts.Route.Rules = slices.Insert(opts.Route.Rules, adBlockInsertIndex, rule)
+ 		opts.Route.RuleSet = append(opts.Route.RuleSet, rulesets...)
+ 	} else if len(bOptions.AdBlock) > 0 && len(adBlockRules) == 0 {
+ 		slog.Warn("No valid ad-block rules found after normalization, skipping ad-block configuration")

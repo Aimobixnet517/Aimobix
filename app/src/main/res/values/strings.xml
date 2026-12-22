@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aimobix</string>
+    <string name="vpn_notification_channel">Aimobix</string>
+    <string name="vpn_notification_connecting">Connecting via Lantern…</string>
+    <string name="vpn_notification_connected">Protected via Lantern</string>
+    <string name="vpn_notification_connecting_proton">Connecting via Proton VPN…</string>
+    <string name="vpn_notification_connected_proton">Protected via Proton VPN</string>
+    <string name="vpn_action_disconnect">Disconnect</string>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="proton_configs"
+        path="proton/" />
+    <files-path
+        name="aimobix_logs"
+        path="logs/" />
+</paths>

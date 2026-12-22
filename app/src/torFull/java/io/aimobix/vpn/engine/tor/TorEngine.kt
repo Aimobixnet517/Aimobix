@@ -1,0 +1,334 @@
+package io.aimobix.vpn.engine.tor
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.net.VpnService
+import android.os.IBinder
+import android.os.Parcel
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import io.aimobix.vpn.engine.core.MethodCapabilities
+import io.aimobix.vpn.engine.core.VpnMethodEngine
+import io.aimobix.vpn.model.GlobalVpnPolicy
+import io.aimobix.vpn.model.VpnMethodDescriptor
+import io.aimobix.vpn.mozilla.Tun2Socks
+import io.aimobix.vpn.service.VpnStateBus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.torproject.jni.TorService
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Embedded Tor + PTs + hev TUN. UDP other than the mapped DNS service cannot be carried by Tor. */
+class TorEngine : VpnMethodEngine {
+    override val descriptor = VpnMethodDescriptor(
+        id = ID, nameFa = "تور", nameEn = "Tor", engineTag = "Tor",
+        supportsConfigs = false, supportsMethodSettings = true, isAvailable = true,
+    )
+    override val capabilities = MethodCapabilities(
+        supportsCustomAdBlockList = false, supportsEncryptedDns = false,
+        supportsIpv6Dns = false, supportsSplitTunnel = true, supportsAutoMtu = false,
+        supportsCustomIpDns = false,
+    )
+    override val isCoreBundled = true
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pingJob: Job? = null
+    private var vpn: ParcelFileDescriptor? = null
+    private var tunConfig: File? = null
+    private var tor: TorService? = null
+    private var pendingService: CompletableDeferred<TorService>? = null
+    private var binding: ServiceConnection? = null
+    private var bound = false
+    private var transportBinding: ServiceConnection? = null
+    private var transportBound = false
+    private var transportBinder: IBinder? = null
+    private var transportPending: CompletableDeferred<IBinder>? = null
+    private val running = AtomicBoolean(false)
+    @Volatile private var selectedMode = ""
+    @Volatile private var activeSocksPort = 0
+    @Volatile private var shutdownUnconfirmed = false
+
+    override suspend fun start(vpnService: VpnService, createBuilder: () -> VpnService.Builder, policy: GlobalVpnPolicy) = withContext(Dispatchers.IO) {
+        check(!shutdownUnconfirmed) { "Previous Tor shutdown was not confirmed; restart the app" }
+        check(!running.get() && vpn == null && !bound) { "Tor is already running or stopping" }
+        val context = vpnService.applicationContext
+        val settings = TorSettingsStore.load(context)
+        val modes = if (settings.mode == TorSettingsStore.AUTO) listOf("obfs4", "snowflake", "webtunnel", "meek", "dnstt") else listOf(settings.mode)
+        val catalog = TorBridgeCatalog.load(context)
+        var lastError: Throwable? = null
+        var socksPort = 0
+        TorProgress.reset()
+        for (mode in modes) {
+            try {
+                TorProgress.update(mode, 0, "starting")
+                io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET, "Tor trying transport: $mode")
+                val bridges = when (mode) {
+                    TorSettingsStore.DIRECT -> emptyList()
+                    TorSettingsStore.CUSTOM -> TorBridgeLines.parse(settings.bridgeLines)
+                    else -> TorBridgeRanking.order(context, catalog.byTransport[mode].orEmpty()).take(60).also { require(it.isNotEmpty()) { "No $mode bridges available" } }
+                }
+                val ports = startTransports(context, bridges)
+                val section = if (mode == TorSettingsStore.DIRECT) TorClientConfig.directConfig()
+                    else TorClientConfig.bridgeConfig(bridges.joinToString("\n") { it.torrc }, ports)
+                writeTorConfig(context, section, settings.exitCountry)
+                VpnStateBus.updateDetail("Tor · $mode · 0%")
+                val service = bindTor(context)
+                tor = service
+                socksPort = awaitCircuit(service, mode, if (settings.mode == TorSettingsStore.AUTO) 48_000L else 160_000L)
+                // Bootstrap alone does not prove the candidate can pass HTTPS.
+                // A failed probe must advance auto mode to the next transport.
+                TorSocksProbe.exitIp(socksPort, 20_000)
+                selectedMode = mode
+                break
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                lastError = error
+                socksPort = 0
+                TorProgress.fail(mode, error.message.orEmpty())
+                io.aimobix.vpn.service.AppLog.warn(io.aimobix.vpn.model.LogCategory.NET, "Tor $mode failed: ${error.message}")
+                stopTorAndTransports(context)
+                check(!shutdownUnconfirmed) { "Tor native shutdown could not be confirmed; restart the app" }
+            }
+        }
+        check(socksPort in 1..65535) { "Tor could not establish a circuit: ${lastError?.message.orEmpty()}" }
+        // App UID is excluded so Tor and pluggable transport sockets cannot loop into their own TUN.
+        // That also means this app's own traffic is outside the Tor VPN.
+        val config = File(context.noBackupFilesDir, "aimobix-tor-hev.yml")
+        config.writeText(tunnelConfig(socksPort), Charsets.UTF_8)
+        tunConfig = config
+        val builder = createBuilder().setSession("Aimobix")
+            .setMtu(1400).addAddress("172.19.0.1", 30).addRoute("0.0.0.0", 0)
+            .addDnsServer("172.19.0.2").addAddress("fdfe:dcba:9876::1", 126).addRoute("::", 0)
+        builder.addDisallowedApplication(context.packageName)
+        for (pkg in policy.effectiveExcludedPackages(context.packageName)) runCatching { builder.addDisallowedApplication(pkg) }
+        if (android.os.Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
+        val descriptor = builder.establish() ?: error("VPN permission revoked")
+        // Own the descriptor before entering JNI; a thrown native call leaves state uncertain.
+        vpn = descriptor
+        val started = try { Tun2Socks.start(config.absolutePath, descriptor) } catch (failure: Throwable) {
+            shutdownUnconfirmed = true
+            throw failure
+        }
+        check(started) { "Tor TUN bridge did not start" }
+        delay(250)
+        check(Tun2Socks.running) { "Tor TUN bridge stopped during startup" }
+        // A real HTTPS request over Tor SOCKS; this is not proof of device-wide no-leak routing.
+        // The check endpoint confirms the current listener exits via Tor, not merely
+        // that some unrelated local SOCKS proxy accepted the request.
+        TorSocksProbe.exitIp(socksPort, 20_000)
+        val latency = TorSocksProbe.measure(socksPort, 20_000)
+        VpnStateBus.updatePingMs(latency)
+        activeSocksPort = socksPort
+        running.set(true)
+        TorProgress.update(selectedMode, 100, "connected")
+        pingJob = scope.launch {
+            while (isActive && running.get()) {
+                delay(30_000)
+                val measured = runCatching { TorSocksProbe.measure(socksPort, 20_000) }.getOrNull()
+                VpnStateBus.updatePingMs(measured ?: -1L)
+            }
+        }
+    }
+
+    private suspend fun startTransports(context: Context, bridges: List<TorBridgeLines.Bridge>): Map<String, Int> {
+        if (bridges.none { it.transport != null }) return emptyMap()
+        val pending = CompletableDeferred<IBinder>()
+        transportPending = pending
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                transportBinder = binder
+                pending.complete(binder)
+            }
+            override fun onServiceDisconnected(name: ComponentName) {
+                transportBinder = null
+                pending.completeExceptionally(IllegalStateException("Tor transport process disconnected"))
+            }
+            override fun onBindingDied(name: ComponentName) = onServiceDisconnected(name)
+            override fun onNullBinding(name: ComponentName) = onServiceDisconnected(name)
+        }
+        transportBinding = connection
+        withContext(Dispatchers.Main.immediate) {
+            transportBound = context.bindService(Intent(context, TorTransportService::class.java), connection, Context.BIND_AUTO_CREATE)
+        }
+        check(transportBound) { "Could not bind Tor transport process" }
+        val binder = withTimeoutOrNull(15_000) { pending.await() } ?: error("Tor transport process timed out")
+        val request = Parcel.obtain()
+        val response = Parcel.obtain()
+        try {
+            request.writeInterfaceToken(TorTransportService.DESCRIPTOR)
+            request.writeString(bridges.joinToString("\n") { it.torrc })
+            check(binder.transact(TorTransportService.START, request, response, 0)) { "Tor transport process refused request" }
+            response.readException()
+            val count = response.readInt()
+            require(count in 0..10) { "Invalid transport response" }
+            return buildMap {
+                repeat(count) { put(requireNotNull(response.readString()), response.readInt()) }
+            }
+        } finally { request.recycle(); response.recycle() }
+    }
+
+    private suspend fun stopTransportProcess(context: Context) {
+        val wasBound = transportBound
+        val binder = transportBinder ?: if (wasBound) runCatching {
+            withTimeoutOrNull(5_000) { transportPending?.await() }
+        }.getOrNull() else null
+        if (binder != null && binder.isBinderAlive) {
+            val request = Parcel.obtain()
+            val response = Parcel.obtain()
+            try {
+                request.writeInterfaceToken(TorTransportService.DESCRIPTOR)
+                check(binder.transact(TorTransportService.STOP, request, response, 0)) { "Tor transport stop failed" }
+                response.readException()
+            } catch (e: Exception) {
+                // A dead process cannot retain listeners; an alive one must stop cleanly.
+                if (binder.isBinderAlive) shutdownUnconfirmed = true
+            } finally { request.recycle(); response.recycle() }
+        } else if (wasBound && binder == null) {
+            shutdownUnconfirmed = true
+        }
+        val connection = transportBinding
+        if (wasBound && connection != null) withContext(Dispatchers.Main.immediate) { context.unbindService(connection) }
+        transportBound = false
+        transportBinding = null
+        transportBinder = null
+        transportPending = null
+    }
+
+    private fun writeTorConfig(context: Context, section: List<String>, exitCountry: String) {
+        val exitSettings = if (exitCountry.isEmpty()) emptyList() else {
+            require(exitCountry in java.util.Locale.getISOCountries()) { "Invalid Tor exit country" }
+            val dir = File(context.noBackupFilesDir, "tor-geoip").apply { mkdirs() }
+            for (name in listOf("geoip", "geoip6")) {
+                val destination = File(dir, name)
+                // The bundled databases are pinned to the Tor engine build. Refresh the
+                // on-disk copy after app updates, but never do this on the UI thread.
+                val version = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+                val marker = File(dir, "$name.version")
+                if (!destination.isFile || marker.takeIf { it.isFile }?.readText() != version.toString()) {
+                    val tmp = File(dir, "$name.tmp")
+                    context.assets.open("tor-geoip/$name").use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                    check(tmp.renameTo(destination)) { "Could not install Tor GeoIP database" }
+                    marker.writeText(version.toString())
+                }
+            }
+            listOf("GeoIPFile ${File(dir, "geoip").absolutePath}",
+                "GeoIPv6File ${File(dir, "geoip6").absolutePath}", "ExitNodes {${exitCountry.lowercase(java.util.Locale.ROOT)}}")
+        }
+        val target = TorService.getTorrc(context)
+        val tmp = File(target.parentFile, "torrc.aimobix.tmp")
+        tmp.writeText((listOf("ClientOnly 1", "AvoidDiskWrites 1") + exitSettings + section).joinToString("\n", postfix = "\n"), Charsets.UTF_8)
+        check(tmp.renameTo(target)) { "Could not install Tor configuration" }
+    }
+
+    private suspend fun bindTor(context: Context): TorService {
+        val pending = CompletableDeferred<TorService>()
+        pendingService = pending
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                val service = (binder as? TorService.LocalBinder)?.service
+                if (service == null) pending.completeExceptionally(IllegalStateException("Tor service binder unavailable"))
+                else { tor = service; pending.complete(service) }
+            }
+            override fun onServiceDisconnected(name: ComponentName) { running.set(false) }
+            override fun onBindingDied(name: ComponentName) { running.set(false); pending.completeExceptionally(IllegalStateException("Tor binding died")) }
+            override fun onNullBinding(name: ComponentName) { pending.completeExceptionally(IllegalStateException("Tor binding unavailable")) }
+        }
+        binding = connection
+        withContext(Dispatchers.Main.immediate) {
+            bound = context.bindService(Intent(context, TorService::class.java), connection, Context.BIND_AUTO_CREATE)
+        }
+        check(bound) { "Could not bind Tor service" }
+        return withTimeoutOrNull(15_000) { pending.await() } ?: error("Tor service binding timed out")
+    }
+
+    private suspend fun awaitCircuit(service: TorService, mode: String, timeoutMs: Long): Int = withTimeoutOrNull(timeoutMs) {
+        while (true) {
+            val phase = service.getInfo("status/bootstrap-phase").orEmpty()
+            val percent = Regex("(?:^|\\s)PROGRESS=(\\d{1,3})(?:\\s|$)").find(phase)?.groupValues?.get(1)?.toIntOrNull()
+            if (percent != null) {
+                val actual = percent.coerceIn(0, 100)
+                TorProgress.update(mode, actual, "bootstrapping")
+                VpnStateBus.updateDetail("Tor · $mode · $actual%")
+            }
+            val established = service.getInfo("status/circuit-established")?.trim()?.trim('"') == "1"
+            val port = if (established) TorClientConfig.loopbackSocksPort(service.getInfo("net/listeners/socks")) else null
+            if (port != null) return@withTimeoutOrNull port
+            delay(500)
+        }
+        @Suppress("UNREACHABLE_CODE") 0
+    } ?: error("Tor circuit bootstrap timed out")
+
+    override suspend fun stop() = withContext(NonCancellable + Dispatchers.IO) {
+        running.set(false)
+        activeSocksPort = 0
+        pingJob?.cancelAndJoin()
+        pingJob = null
+        if (vpn != null && !shutdownUnconfirmed) {
+            val stopped = runCatching { Tun2Socks.stop() }.getOrDefault(false)
+            if (!stopped) shutdownUnconfirmed = true
+            else { vpn?.close(); vpn = null; tunConfig?.delete(); tunConfig = null }
+        }
+        val context = io.aimobix.vpn.AimobixApp.appContextOrNull
+        if (context != null) stopTorAndTransports(context)
+        check(!shutdownUnconfirmed) { "Tor TUN shutdown could not be confirmed; restart app" }
+    }
+
+    private suspend fun stopTorAndTransports(context: Context) {
+        val wasBound = bound
+        val service = tor ?: if (bound) runCatching { withTimeoutOrNull(5_000) { pendingService?.await() } }.getOrNull() else null
+        val conn = binding
+        if (bound && conn != null) withContext(Dispatchers.Main.immediate) { context.unbindService(conn) }
+        bound = false; binding = null; pendingService = null
+        if (service != null) service.awaitNativeExit() else if (wasBound) shutdownUnconfirmed = true
+        tor = null
+        stopTransportProcess(context)
+    }
+
+    suspend fun readExitIp(): Result<io.aimobix.vpn.model.IpInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val port = activeSocksPort
+            check(running.get() && port in 1..65535) { "Tor is not connected" }
+            TorSocksProbe.exitIp(port)
+        }
+    }
+
+    override suspend fun refreshConfig() = Unit
+    override fun isRunning(): Boolean = running.get() && runCatching { Tun2Socks.running }.getOrDefault(false)
+    override fun currentLocation(): String = if (running.get()) "Tor · $selectedMode" else ""
+
+    companion object {
+        const val ID = "tor"
+        private fun tunnelConfig(port: Int) = """
+            tunnel:
+              mtu: 1400
+            socks5:
+              address: '127.0.0.1'
+              port: $port
+              udp: 'udp'
+            mapdns:
+              address: 172.19.0.2
+              port: 53
+              network: 198.18.0.0
+              netmask: 255.254.0.0
+              cache-size: 10000
+            misc:
+              connect-timeout: 15000
+              tcp-read-write-timeout: 300000
+              udp-read-write-timeout: 30000
+              max-session-count: 3000
+        """.trimIndent() + "\n"
+    }
+}

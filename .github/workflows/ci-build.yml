@@ -1,0 +1,918 @@
+name: Build Aimobix APK
+
+on:
+  push:
+    branches: [main, "arena/**"]
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "engine/**"
+      - "hev-socks5-tunnel/**"
+      - "scripts/build-lantern-aar.sh"
+      - "scripts/fetch-openvpn-deps.sh"
+      - ".github/workflows/ci-build.yml"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_lantern_aar:
+        description: "Build real liblantern.aar from getlantern/lantern before Gradle build"
+        type: boolean
+        default: true
+      publish_release:
+        description: "Publish this build as Aimobix 1.0.0"
+        type: boolean
+        default: false
+
+# Pinned armanlife/arman-vpn-client commit whose Go core (core/mobile) is bound
+# with gomobile into app/libs/core.aar for the Mozilla method.
+env:
+  ARMAN_VPN_SHA: "d42be7573ae36d512dd178b54b61304174a53c3e"
+
+permissions:
+  contents: write
+
+jobs:
+  android-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - name: Checkout Aimobix
+        uses: actions/checkout@v4
+
+      - name: Check Mozilla JNI bridge contract
+        run: python3 tests/test_mozilla_jni_contract.py
+
+      - name: Free disk space on hosted runner
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/share/swift /opt/hostedtoolcache/CodeQL || true
+          df -h .
+
+      - name: Check persistent release signing secrets
+        id: signing
+        env:
+          HAS_KS: ${{ (secrets.ANDROID_KEYSTORE_BASE64 || secrets.AIMOBIX_KEYSTORE_BASE64) != '' }}
+          HAS_KS_PWD: ${{ (secrets.ANDROID_KEYSTORE_PASSWORD || secrets.AIMOBIX_KEYSTORE_PASSWORD) != '' }}
+          HAS_ALIAS: ${{ (secrets.ANDROID_KEY_ALIAS || secrets.AIMOBIX_KEY_ALIAS) != '' }}
+          HAS_KEY_PWD: ${{ (secrets.ANDROID_KEY_PASSWORD || secrets.AIMOBIX_KEY_PASSWORD) != '' }}
+          SRC_ANDROID: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: |
+          echo "::notice title=Signing Secrets::KEYSTORE_BASE64=${HAS_KS}, KEYSTORE_PASSWORD=${HAS_KS_PWD}, KEY_ALIAS=${HAS_ALIAS}, KEY_PASSWORD=${HAS_KEY_PWD}, source=$( [[ "${SRC_ANDROID}" == "true" ]] && echo ANDROID_ || echo AIMOBIX_ )"
+          if [[ "${HAS_KS}" == "true" && "${HAS_KS_PWD}" == "true" && "${HAS_ALIAS}" == "true" && "${HAS_KEY_PWD}" == "true" ]]; then
+            echo "configured=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358 ndk;30.0.16248370 cmake;3.22.1"
+
+      - name: Restore cached OpenVPN3 dependencies
+        id: ovpn-deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/openvpn-deps
+          key: openvpn-deps-${{ hashFiles('scripts/fetch-openvpn-deps.sh') }}
+
+      - name: Fetch pinned OpenVPN3 dependencies (OpenVPN methods)
+        run: |
+          chmod +x scripts/fetch-openvpn-deps.sh
+          ./scripts/fetch-openvpn-deps.sh
+
+      - name: Save OpenVPN3 dependencies cache
+        if: steps.ovpn-deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/openvpn-deps
+          key: openvpn-deps-${{ hashFiles('scripts/fetch-openvpn-deps.sh') }}
+
+      - name: Restore cached liblantern.aar
+        id: lantern-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: app/libs/liblantern.aar
+          key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'engine/patches/radiance-aimobix-adblock.patch', 'scripts/build-lantern-aar.sh') }}
+
+      - name: Set up Go
+        if: ${{ steps.lantern-cache.outputs.cache-hit != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_lantern_aar) }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Build liblantern.aar from getlantern/lantern
+        id: build-aar
+        if: ${{ steps.lantern-cache.outputs.cache-hit != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_lantern_aar) }}
+        run: |
+          chmod +x scripts/build-lantern-aar.sh
+          ./scripts/build-lantern-aar.sh
+
+      - name: Save liblantern.aar to cache
+        if: ${{ steps.lantern-cache.outputs.cache-hit != 'true' && steps.build-aar.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: app/libs/liblantern.aar
+          key: liblantern-aar-${{ hashFiles('engine/lantern-manifest.json', 'engine/patches/radiance-aimobix-adblock.patch', 'scripts/build-lantern-aar.sh') }}
+
+      - name: Restore cached Mozilla core AAR (arman-vpn gomobile bind)
+        id: mozilla-core-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: app/libs/core.aar
+          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}-${{ hashFiles('.github/workflows/ci-build.yml', 'engine/patches/mozilla-aimobix-adblock.patch') }}
+
+      - name: Set up Go (Mozilla core)
+        if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+
+      - name: Build core.aar from arman-vpn (gomobile bind)
+        if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          PHASE=start
+          fail() {
+            LOG_TAIL="$(tail -n 60 /tmp/corebuild.log 2>/dev/null | tr '\n' '\001' | sed 's/\001/%0A/g')"
+            echo "::error::core.aar build failed during phase: ${PHASE}%0A${LOG_TAIL}"
+            exit 1
+          }
+          trap fail ERR
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          {
+            PHASE=clone
+            git clone https://github.com/armanlife/arman-vpn-client /tmp/arman-vpn
+            git -C /tmp/arman-vpn checkout --detach "${ARMAN_VPN_SHA}"
+            git -C /tmp/arman-vpn apply --check "${GITHUB_WORKSPACE}/engine/patches/mozilla-aimobix-adblock.patch"
+            git -C /tmp/arman-vpn apply "${GITHUB_WORKSPACE}/engine/patches/mozilla-aimobix-adblock.patch"
+            export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+            if [[ -z "${ANDROID_NDK_HOME:-}" && -d "${ANDROID_HOME}/ndk/28.2.13676358" ]]; then
+              export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/28.2.13676358"
+            fi
+            PHASE=go-install
+            GOMOBILE_VERSION="v0.0.0-20260908204917-8b95e45f8d3e"
+            go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
+            PHASE=gomobile-bind
+            cd /tmp/arman-vpn/core
+            # Bound classes land in package `mobile` (liblantern.aar uses lantern.io.*,
+            # so no clash there); the gomobile SUPPORT classes are always package `go`
+            # in every gomobile aar — the shade step renames ours to `mz` below.
+            "$(go env GOPATH)/bin/gomobile" bind -target=android -androidapi 24 -trimpath -o core.aar ./mobile
+            ls -lh core.aar
+          } > /tmp/corebuild.log 2>&1
+
+      - name: Shade core.aar (libgojni -> libmozgo, go.** -> mz.** vs liblantern)
+        if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd /tmp/arman-vpn/core
+          python3 - <<'PY'
+          import os, sys, zipfile, struct, traceback
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          def summary(msg):
+              if summary_path:
+                  with open(summary_path, "a") as f:
+                      f.write(msg + "\n")
+          def elf_gnu_hash(name):
+              h = 5381
+              for c in name:
+                  h = ((h * 33) + c) & 0xFFFFFFFF
+              return h
+
+          def elf_sysv_hash(name):
+              h = 0
+              for c in name:
+                  h = (h << 4) + c
+                  g = h & 0xF0000000
+                  if g:
+                      h ^= g >> 24
+                  h &= ~g
+                  h &= 0xFFFFFFFF
+              return h
+
+          def elf_parse(data):
+              # little-endian NDK .so (ELF32/ELF64): locate PT_DYNAMIC, dynsym,
+              # strtab and both hash tables; vaddr -> file offset via PT_LOAD.
+              assert data[:4] == b'\x7fELF' and data[5] == 1, 'not a little-endian ELF'
+              is64 = data[4] == 2
+              if is64:
+                  e_phoff, = struct.unpack_from('<Q', data, 32)
+                  e_shoff, = struct.unpack_from('<Q', data, 40)
+                  e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHHHH', data, 54)
+              else:
+                  e_phoff, = struct.unpack_from('<I', data, 28)
+                  e_shoff, = struct.unpack_from('<I', data, 32)
+                  e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHHHH', data, 42)
+              loads, dyn = [], None
+              for i in range(e_phnum):
+                  off = e_phoff + i * e_phentsize
+                  if is64:
+                      p_type, p_flags, p_offset, p_vaddr, _, p_filesz, _, _ = struct.unpack_from('<IIQQQQQQ', data, off)
+                  else:
+                      p_type, p_offset, p_vaddr, _, p_filesz, _, _, _ = struct.unpack_from('<IIIIIIII', data, off)
+                  if p_type == 1:
+                      loads.append((p_vaddr, p_offset, p_filesz))
+                  elif p_type == 2:
+                      dyn = (p_offset, p_filesz)
+              assert dyn, 'no PT_DYNAMIC'
+
+              def v2o(v):
+                  for va, fo, fs in loads:
+                      if va <= v < va + fs:
+                          return fo + (v - va)
+                  raise ValueError('vaddr not in PT_LOAD: %x' % v)
+
+              tags = {}
+              o, end = dyn[0], dyn[0] + dyn[1]
+              while o < end:
+                  if is64:
+                      tag, val = struct.unpack_from('<QQ', data, o)
+                  else:
+                      tag, val = struct.unpack_from('<II', data, o)
+                  if tag == 0:
+                      break
+                  tags.setdefault(tag, val)
+                  o += 16 if is64 else 8
+              nsyms = None
+              shoff_limit = min(e_shoff + max(e_shnum, 0) * e_shentsize, len(data))
+              for i in range(e_shnum):
+                  soff = e_shoff + i * e_shentsize
+                  if soff + e_shentsize > shoff_limit:
+                      break
+                  if is64:
+                      _, sh_type, _, _, sh_offset, sh_size, _, _, _, sh_entsize = struct.unpack_from('<IIQQQQIIQQ', data, soff)
+                  else:
+                      _, sh_type, _, _, sh_offset, sh_size, _, _, _, sh_entsize = struct.unpack_from('<IIIIIIIIII', data, soff)
+                  if sh_type == 11 and sh_entsize:
+                      nsyms = sh_size // sh_entsize
+              if not nsyms:
+                  # no usable section headers: SysV nchain == dynsym count
+                  if 4 in tags:
+                      nsyms = struct.unpack_from('<I', data, v2o(tags[4]) + 4)[0]
+              assert nsyms, 'cannot determine dynsym count'
+              return is64, v2o, tags, nsyms
+
+          def elf_names(data, is64, v2o, tags, nsyms):
+              strtab = v2o(tags[5])
+              symtab = v2o(tags[6])
+              syment = tags.get(11, 24 if is64 else 16)
+              out = []
+              for i in range(nsyms):
+                  st_name, = struct.unpack_from('<I', data, symtab + i * syment)
+                  e = data.index(0, strtab + st_name)
+                  out.append(bytes(data[strtab + st_name:e]))
+              return out
+
+          def elf_convert_hash_tables(path):
+              # GNU hash chains are implicit in .dynsym ORDER (same-bucket symbols
+              # must sit in one contiguous run), so a renamed symbol whose bucket
+              # changed can never be represented there — dlsym would keep missing
+              # it even with rebuilt chain bytes. SysV DT_HASH has explicit
+              # next-index chains and no ordering constraint, so: write a SysV
+              # table over the .gnu.hash region and flip the DT_GNU_HASH dynamic
+              # entry to DT_HASH (same vaddr). bionic then takes its
+              # needs_sysv_lookup() path; a pre-existing DT_HASH is rebuilt too.
+              data = bytearray(open(path, 'rb').read())
+              is64, v2o, tags, nsyms = elf_parse(data)
+              names = elf_names(data, is64, v2o, tags, nsyms)
+              if 0x6FFFFEF5 in tags:
+                  g = v2o(tags[0x6FFFFEF5])
+                  nbuckets, symoffset, bloom_size, bloom_shift = struct.unpack_from('<IIII', data, g)
+                  word = 8 if is64 else 4
+                  gnu_size = 16 + bloom_size * word + nbuckets * 4 + (nsyms - symoffset) * 4
+                  nbucket = (gnu_size - 8) // 4 - nsyms
+                  if nbucket < 1:
+                      return ['%s: .gnu.hash region too small for SysV table (%d bytes, %d syms)' % (path, gnu_size, nsyms)]
+                  buckets = [0] * nbucket
+                  chains = [0] * nsyms
+                  for i in range(1, nsyms):
+                      h = elf_sysv_hash(names[i])
+                      b = h % nbucket
+                      chains[i] = buckets[b]
+                      buckets[b] = i
+                  struct.pack_into('<II', data, g, nbucket, nsyms)
+                  for i, v in enumerate(buckets):
+                      struct.pack_into('<I', data, g + 8 + i * 4, v)
+                  for i, v in enumerate(chains):
+                      struct.pack_into('<I', data, g + 8 + nbucket * 4 + i * 4, v)
+                  # flip DT_GNU_HASH -> DT_HASH (d_un keeps pointing at the table)
+                  if is64:
+                      e_phoff, = struct.unpack_from('<Q', data, 32)
+                      e_phentsize, e_phnum = struct.unpack_from('<HH', data, 54)
+                  else:
+                      e_phoff, = struct.unpack_from('<I', data, 28)
+                      e_phentsize, e_phnum = struct.unpack_from('<HH', data, 42)
+                  flipped = False
+                  for i in range(e_phnum):
+                      off = e_phoff + i * e_phentsize
+                      if is64:
+                          p_type, _, p_offset, _, _, p_filesz, _, _ = struct.unpack_from('<IIQQQQQQ', data, off)
+                      else:
+                          p_type, p_offset, _, _, p_filesz, _, _, _ = struct.unpack_from('<IIIIIIII', data, off)
+                      if p_type != 2:
+                          continue
+                      o, end = p_offset, p_offset + p_filesz
+                      while o < end:
+                          tag, val = struct.unpack_from('<QQ' if is64 else '<II', data, o)
+                          if tag == 0:
+                              break
+                          if tag == 0x6FFFFEF5:
+                              struct.pack_into('<Q' if is64 else '<I', data, o, 4)
+                              flipped = True
+                              break
+                          o += 16 if is64 else 8
+                  if not flipped:
+                      return ['%s: DT_GNU_HASH dynamic entry not found to flip' % path]
+              if 4 in tags:
+                  # rebuild a pre-existing SysV table in place (covers libs that
+                  # shipped with both styles; its vaddr differs from the converted
+                  # region and both must be valid).
+                  if tags[4] != tags.get(0x6FFFFEF5, tags[4]):
+                      ho = v2o(tags[4])
+                      nbucket, nchain = struct.unpack_from('<II', data, ho)
+                      buckets = [0] * nbucket
+                      chains = [0] * nchain
+                      for i in range(1, nsyms):
+                          h = elf_sysv_hash(names[i])
+                          b = h % nbucket
+                          chains[i] = buckets[b]
+                          buckets[b] = i
+                      for i, v in enumerate(buckets):
+                          struct.pack_into('<I', data, ho + 8 + i * 4, v)
+                      for i, v in enumerate(chains):
+                          struct.pack_into('<I', data, ho + 8 + nbucket * 4 + i * 4, v)
+              open(path, 'wb').write(data)
+              return []
+
+          def elf_dlsym(path, target):
+              data = open(path, 'rb').read()
+              is64, v2o, tags, nsyms = elf_parse(bytearray(data))
+              names = elf_names(bytearray(data), is64, v2o, tags, nsyms)
+              if 0x6FFFFEF5 in tags:
+                  g = v2o(tags[0x6FFFFEF5])
+                  nbuckets, symoffset, bloom_size, bloom_shift = struct.unpack_from('<IIII', data, g)
+                  word = 8 if is64 else 4
+                  bloom_off = g + 16
+                  buckets_off = bloom_off + bloom_size * word
+                  chains_off = buckets_off + nbuckets * 4
+                  h = elf_gnu_hash(target)
+                  wb = (h // (word * 8)) % bloom_size
+                  w, = struct.unpack_from('<Q' if is64 else '<I', data, bloom_off + wb * word)
+                  mask = (1 << (h % (word * 8))) | (1 << ((h >> bloom_shift) % (word * 8)))
+                  if w & mask == mask:
+                      i, = struct.unpack_from('<I', data, buckets_off + (h % nbuckets) * 4)
+                      while i != 0 and i >= symoffset:
+                          hc, = struct.unpack_from('<I', data, chains_off + (i - symoffset) * 4)
+                          if (hc | 1) == (h | 1) and names[i] == target:
+                              return True
+                          if hc & 1:
+                              break
+                          i += 1
+              if 4 in tags:
+                  ho = v2o(tags[4])
+                  nbucket, nchain = struct.unpack_from('<II', data, ho)
+                  b_off = ho + 8
+                  c_off = b_off + nbucket * 4
+                  i, = struct.unpack_from('<I', data, b_off + (elf_sysv_hash(target) % nbucket) * 4)
+                  while i != 0:
+                      if names[i] == target:
+                          return True
+                      i, = struct.unpack_from('<I', data, c_off + i * 4)
+                  return False
+              return False
+
+          def elf_verify(path):
+              # every DEFINED dynsym must resolve via the rebuilt tables, and the
+              # old unshaded JNI name must be gone.
+              problems = []
+              data = open(path, 'rb').read()
+              is64, v2o, tags, nsyms = elf_parse(bytearray(data))
+              symtab = v2o(tags[6])
+              syment = tags.get(11, 24 if is64 else 16)
+              names = elf_names(bytearray(data), is64, v2o, tags, nsyms)
+              miss = []
+              for i in range(nsyms):
+                  shndx, = struct.unpack_from('<H', data, symtab + i * syment + (6 if is64 else 14))
+                  if shndx == 0 or not names[i]:
+                      continue  # undefined import: not this object's to resolve
+                  if not elf_dlsym(path, names[i]):
+                      miss.append(names[i].decode('latin1'))
+              if miss:
+                  problems.append('%s: dlsym miss after hash rebuild: %s' % (path, miss[:8]))
+              if elf_dlsym(path, b'Java_go_Seq_init'):
+                  problems.append('%s: old Java_go_Seq_init still resolvable' % path)
+              if b'Java_mz_Seq_init' in names and not elf_dlsym(path, b'Java_mz_Seq_init'):
+                  problems.append('%s: Java_mz_Seq_init NOT resolvable after hash conversion' % path)
+              return problems
+
+          try:
+              problems = []
+              aar = "core.aar"
+              with zipfile.ZipFile(aar) as z:
+                  names = z.namelist()
+              summary("### core.aar layout (%d entries)\n```\n%s\n```" % (len(names), "\n".join(names[:80])))
+              tmp = "core_shaded"
+              with zipfile.ZipFile(aar) as z:
+                  z.extractall(tmp)
+
+              # Consumer rules usually live at the AAR root, not in classes.jar.
+              # Keep the relocated runtime when R8 processes a release build.
+              for rules_name in ("proguard.txt", "consumer-rules.pro"):
+                  rules = os.path.join(tmp, rules_name)
+                  if os.path.isfile(rules):
+                      with open(rules, "rb") as f:
+                          data = f.read()
+                      with open(rules, "wb") as f:
+                          f.write(data.replace(b" go.**", b" mz.**"))
+
+              # 1) Native libs: gomobile writes them under jni/<abi>/ (AGP normalizes
+              #    to lib/ at merge time, which is why both aars collided there).
+              renamed_abis = []
+              for base in ("jni", "lib"):
+                  d = os.path.join(tmp, base)
+                  if not os.path.isdir(d):
+                      continue
+                  for abi in sorted(os.listdir(d)):
+                      src = os.path.join(d, abi, "libgojni.so")
+                      if os.path.exists(src):
+                          os.rename(src, os.path.join(d, abi, "libmozgo.so"))
+                          renamed_abis.append(base + "/" + abi)
+
+              # 2) classes.jar: package `go` (gobind support class go.Seq) is
+              #    identical in every gomobile aar -> rename ours to `mz`;
+              #    rewrite descriptors, loadLibrary("gojni"), and the proguard rule.
+              cj = os.path.join(tmp, "classes.jar")
+              with zipfile.ZipFile(cj) as z:
+                  entries = [(n, z.read(n)) for n in z.namelist()]
+              gojni_classes, renamed_classes = [], []
+              out_entries = []
+              for name, data in entries:
+                  if name.startswith("go/"):
+                      name = "mz/" + name[3:]
+                      renamed_classes.append(name)
+                  if name.endswith(".class"):
+                      if b"gojni" in data:
+                          gojni_classes.append(name)
+                          data = data.replace(b"gojni", b"mozgo")
+                      # whole package: go/Seq, go/Universe, go/Universe$proxy...
+                      data = data.replace(b"go/", b"mz/")
+                      if b"gojni" in data:
+                          problems.append("class %s still references gojni after shade" % name)
+                      if b"go/" in data:
+                          problems.append("class %s still references go/ after shade" % name)
+                  elif name == "proguard.txt":
+                      data = data.replace(b" go.**", b" mz.**")
+                      if b"class mz." not in data:
+                          problems.append("proguard.txt has no mz keep rule after shade")
+                  out_entries.append((name, data))
+              seq_cls = [(n, d) for n, d in out_entries if n == "mz/Seq.class"]
+              if not seq_cls:
+                  problems.append("mz/Seq.class missing after shade")
+              elif b"mozgo" not in seq_cls[0][1]:
+                  problems.append("mz/Seq.class does not call loadLibrary(mozgo)")
+              with zipfile.ZipFile(cj, "w", zipfile.ZIP_DEFLATED) as z:
+                  for name, data in out_entries:
+                      z.writestr(name, data)
+
+              # 3) Patch the .so's JNI-facing strings to the new names
+              #    (same-length byte swaps keep ELF structures valid).
+              so_patched = 0
+              for base in ("jni", "lib"):
+                  d = os.path.join(tmp, base)
+                  if not os.path.isdir(d):
+                      continue
+                  for abi in sorted(os.listdir(d)):
+                      sp = os.path.join(d, abi, "libmozgo.so")
+                      if not os.path.exists(sp):
+                          continue
+                      with open(sp, "rb") as f:
+                          b = f.read()
+                      if b"Java_go_Seq_init" not in b:
+                          problems.append("PRE: %s has no Java_go_Seq_init (gomobile export layout changed?)" % sp)
+                      nb = b.replace(b"Java_go_", b"Java_mz_")
+                      nb = nb.replace(b"go/", b"mz/")
+                      nb = nb.replace(b"gojni", b"mozgo")
+                      if b"Java_mz_Seq_init" not in nb:
+                          problems.append("POST: %s lost Java_mz_Seq_init after shade" % sp)
+                      if b"Java_go_" in nb:
+                          problems.append("POST: %s still exports Java_go_*" % sp)
+                      if b"Java_mz_Universe__1init" not in nb:
+                          problems.append("POST: %s lost Java_mz_Universe__1init after shade" % sp)
+                      with open(sp, "wb") as f:
+                          f.write(nb)
+                      problems.extend(elf_convert_hash_tables(sp))
+                      problems.extend(elf_verify(sp))
+                      so_patched += 1
+
+              # 4) Repackage
+              with zipfile.ZipFile(aar, "w", zipfile.ZIP_DEFLATED) as z:
+                  for root, _, files in os.walk(tmp):
+                      for f in files:
+                          fp = os.path.join(root, f)
+                          z.write(fp, os.path.relpath(fp, tmp))
+
+              report = "shaded: abis=%s so_patched=%d gojni_classes=%s renamed_go_classes=%d" % (
+                  renamed_abis, so_patched, gojni_classes, len(renamed_classes))
+              summary(report)
+              print("::notice::" + report)
+              if len(renamed_abis) < 3:
+                  problems.append("native libs renamed in <3 abis: %s (so entries: %s)" % (renamed_abis, [n for n in names if n.endswith(".so")][:8]))
+              if not gojni_classes:
+                  problems.append("no class referenced loadLibrary gojni; classes=%s" % [n for n, _ in entries if n.endswith(".class")][:60])
+              if so_patched < 3:
+                  problems.append("patched only %d .so files" % so_patched)
+              if problems:
+                  msg = "; ".join(problems)
+                  summary("PROBLEMS: " + msg)
+                  print("::error::shade core.aar checks failed%0A" + msg.replace("\n", "%0A"))
+                  sys.exit(1)
+          except SystemExit:
+              raise
+          except Exception:
+              tb = traceback.format_exc()
+              summary("```traceback\n%s\n```" % tb)
+              print("::error::shade core.aar failed%0A" + tb.replace("\n", "%0A"))
+              sys.exit(1)
+          PY
+          cp core.aar "${GITHUB_WORKSPACE}/app/libs/core.aar"
+          ls -lh "${GITHUB_WORKSPACE}/app/libs/core.aar"
+
+      - name: Save Mozilla core AAR cache
+        if: steps.mozilla-core-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: app/libs/core.aar
+          key: mozilla-core-aar-${{ env.ARMAN_VPN_SHA }}-${{ hashFiles('.github/workflows/ci-build.yml', 'engine/patches/mozilla-aimobix-adblock.patch') }}
+
+      - name: Inspect liblantern.aar native dependencies, 16KB alignment & hardening (pure ELF)
+        run: |
+          ls -lh app/libs/
+          python3 - <<'PY'
+          import struct, sys, zipfile
+
+          PT_LOAD, PT_GNU_RELRO = 1, 0x6474E552
+          SHT_DYNAMIC, SHT_DYNSYM = 6, 11
+          DT_NEEDED, DT_BIND_NOW, DT_FLAGS, DT_FLAGS_1 = 1, 24, 30, 0x6FFFFFFB
+          DF_BIND_NOW, DF_1_NOW = 0x8, 0x1
+
+          def cstr(blob, off):
+              end = blob.index(b"\0", off)
+              return blob[off:end].decode("utf-8", errors="replace")
+
+          def inspect_elf(data):
+              assert data[:4] == b"\x7fELF" and data[5] == 1, "not little-endian ELF"
+              is64 = data[4] == 2
+              if is64:
+                  phoff, shoff = struct.unpack_from("<QQ", data, 32)
+                  phentsize, phnum, shentsize, shnum = struct.unpack_from("<HHHH", data, 54)
+              else:
+                  phoff, shoff = struct.unpack_from("<II", data, 28)
+                  phentsize, phnum, shentsize, shnum = struct.unpack_from("<HHHH", data, 42)
+              load_aligns = set()
+              relro = False
+              for i in range(phnum):
+                  base = phoff + i * phentsize
+                  p_type = struct.unpack_from("<I", data, base)[0]
+                  if p_type == PT_LOAD:
+                      p_align = struct.unpack_from("<Q", data, base + 48)[0] if is64 else struct.unpack_from("<I", data, base + 28)[0]
+                      load_aligns.add(hex(p_align))
+                  elif p_type == PT_GNU_RELRO:
+                      memsz = struct.unpack_from("<Q", data, base + 40)[0] if is64 else struct.unpack_from("<I", data, base + 20)[0]
+                      if memsz > 0:
+                          relro = True
+              sections = []
+              for i in range(shnum):
+                  base = shoff + i * shentsize
+                  if is64:
+                      _, kind, _, _, offset, size, link, _, _, entsize = struct.unpack_from("<IIQQQQIIQQ", data, base)
+                  else:
+                      _, kind, _, _, offset, size, link, _, _, entsize = struct.unpack_from("<IIIIIIIIII", data, base)
+                  sections.append((kind, offset, size, link, entsize))
+              def strtab(link):
+                  _, off, sz, _, _ = sections[link]
+                  return data[off:off + sz]
+              needed, bind_now, has_jni, opts_syms, has_canary = [], False, False, 0, False
+              for kind, offset, size, link, entsize in sections:
+                  if kind == SHT_DYNSYM and entsize:
+                      names = strtab(link)
+                      for b in range(offset, offset + size, entsize):
+                          nm = cstr(names, struct.unpack_from("<I", data, b)[0])
+                          if nm == "JNI_OnLoad":
+                              has_jni = True
+                          if "lantern_io_utils_Opts" in nm:
+                              opts_syms += 1
+                          if nm == "__stack_chk_fail":
+                              has_canary = True
+                  elif kind == SHT_DYNAMIC and entsize:
+                      names = strtab(link)
+                      fmt = "<qQ" if is64 else "<iI"
+                      for b in range(offset, offset + size, entsize):
+                          tag, val = struct.unpack_from(fmt, data, b)
+                          if tag == DT_NEEDED:
+                              needed.append(cstr(names, val))
+                          elif tag == DT_BIND_NOW:
+                              bind_now = True
+                          elif tag == DT_FLAGS and (val & DF_BIND_NOW):
+                              bind_now = True
+                          elif tag == DT_FLAGS_1 and (val & DF_1_NOW):
+                              bind_now = True
+              return needed, sorted(load_aligns), relro, bind_now, has_jni, opts_syms, has_canary
+
+          with zipfile.ZipFile("app/libs/liblantern.aar") as z:
+              sos = sorted(n for n in z.namelist() if n.endswith("libgojni.so"))
+              assert sos, "No libgojni.so inside liblantern.aar!"
+              for name in sos:
+                  abi = name.split("/")[1]
+                  needed, aligns, relro, bind_now, has_jni, opts_syms, canary = inspect_elf(z.read(name))
+                  msg = (
+                      f"NEEDED={','.join(needed)} | LOAD={','.join(aligns)} | "
+                      f"RELRO={relro} | BIND_NOW={bind_now} | CANARY={canary} | "
+                      f"JNI_OnLoad={has_jni} | Opts={opts_syms}"
+                  )
+                  print(f"::notice title=ELF {abi}::{msg}")
+                  if "libc++_shared.so" in needed:
+                      print(f"::error title=ELF {abi}::libgojni.so links dynamically against libc++_shared.so!")
+                      sys.exit(1)
+                  if not (has_jni and opts_syms > 0):
+                      print(f"::error title=ELF {abi}::Missing JNI_OnLoad or Opts symbols!")
+                      sys.exit(1)
+          PY
+
+      - name: Decode persistent release keystore (if configured)
+        if: ${{ steps.signing.outputs.configured == 'true' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.AIMOBIX_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.AIMOBIX_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.AIMOBIX_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.AIMOBIX_KEY_PASSWORD }}
+        run: |
+          if ! printf '%s' "${KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/aimobix-release.jks"; then
+            echo "::error title=Keystore::Failed to base64-decode release keystore secret"
+            exit 1
+          fi
+          if ! keytool -list -v -keystore "${RUNNER_TEMP}/aimobix-release.jks" -storepass:env KEYSTORE_PASSWORD -alias "${KEY_ALIAS}" > /tmp/ks_info.txt 2>&1; then
+            echo "::error title=Keystore::keytool failed to open keystore/alias (check keystore format, password, or alias)"
+            exit 1
+          fi
+          SHA256_FP=$(grep -m1 'SHA256:' /tmp/ks_info.txt | sed 's/^[[:space:]]*//' || true)
+          VALIDITY=$(grep -m1 'Valid from:' /tmp/ks_info.txt | sed 's/^[[:space:]]*//' || true)
+          rm -f /tmp/ks_info.txt
+          echo "::notice title=Keystore Validated::${SHA256_FP} | ${VALIDITY}"
+          {
+            echo "AIMOBIX_KEYSTORE_PATH=${RUNNER_TEMP}/aimobix-release.jks"
+            echo "AIMOBIX_KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}"
+            echo "AIMOBIX_KEY_ALIAS=${KEY_ALIAS}"
+            echo "AIMOBIX_KEY_PASSWORD=${KEY_PASSWORD}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Restore cached pinned Tor and pluggable transports
+        id: tor-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            app/build/generated/aimobix-tor
+            app/libs/iptproxy-shaded.aar
+          key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/extract-tor-geoip.py', 'scripts/shade-iptproxy-aar.py') }}
+
+      - name: Set up Go for Tor transports
+        if: steps.tor-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Build pinned Tor and pluggable transports
+        if: steps.tor-cache.outputs.cache-hit != 'true'
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/30.0.16248370
+        run: bash scripts/prepare-tor-engine.sh
+
+      - name: Save pinned Tor and pluggable transports
+        if: steps.tor-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            app/build/generated/aimobix-tor
+            app/libs/iptproxy-shaded.aar
+          key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/extract-tor-geoip.py', 'scripts/shade-iptproxy-aar.py') }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Run unit tests & build lean per-ABI Aimobix APKs
+        env:
+          AIMOBIX_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          echo "::notice title=Version Code::AIMOBIX_VERSION_CODE=${AIMOBIX_VERSION_CODE}"
+          : > /tmp/gradle.log
+          FAILED=0
+          if AIMOBIX_VERSION_CODE="${{ github.run_number }}" gradle --no-daemon --stacktrace testDebugUnitTest assembleRelease -PtargetAbi=arm64-v8a 2>&1 | tee -a /tmp/gradle.log; then
+            cp app/build/outputs/apk/release/app-release.apk /tmp/stage-arm64-v8a.apk
+          else
+            FAILED=1
+          fi
+          if [ "${FAILED}" -eq 0 ]; then
+            if AIMOBIX_VERSION_CODE="${{ github.run_number }}" gradle --no-daemon --stacktrace assembleRelease -PtargetAbi=armeabi-v7a 2>&1 | tee -a /tmp/gradle.log; then
+              cp app/build/outputs/apk/release/app-release.apk /tmp/stage-armeabi-v7a.apk
+            else
+              FAILED=1
+            fi
+          fi
+          if [ "${FAILED}" -eq 0 ]; then
+            if AIMOBIX_VERSION_CODE="${{ github.run_number }}" gradle --no-daemon --stacktrace assembleRelease 2>&1 | tee -a /tmp/gradle.log; then
+              cp app/build/outputs/apk/release/app-release.apk /tmp/stage-universal.apk
+            else
+              FAILED=1
+            fi
+          fi
+          if [ "${FAILED}" -ne 0 ]; then
+            python3 - <<'PY'
+          import glob, re, xml.etree.ElementTree as ET
+          for xf in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              root = ET.parse(xf).getroot()
+              for tc in root.findall("testcase"):
+                  for fail in tc.findall("failure"):
+                      msg = f"{tc.attrib.get('classname')}.{tc.attrib.get('name')}: {fail.attrib.get('message', '')}"
+                      print(f"::error title=JUnit::{msg.replace('%','%25').replace(chr(10),' ')[:350]}")
+          text = open("/tmp/gradle.log", encoding="utf-8", errors="replace").read()
+          lines = text.splitlines()
+          # CMake diagnostics live in indented continuation lines; capture the whole
+          # error block so annotations carry the actual cause, not just the wrapper.
+          cmake_block = []
+          for i, l in enumerate(lines):
+              if "CMake Error" in l:
+                  cmake_block.extend(lines[i:i + 5])
+          err_lines = [
+              l.strip() for l in lines
+              if re.match(r'^e:\s', l.strip())
+              or any(k in l for k in ["Caused by:", "Received status code", "Read timed out", "ConnectException", "UnknownHostException", "Unresolved reference", "overrides nothing", "is not abstract", "Execution failed", "Manifest merger", "Could not get resource"])
+          ] + [l.strip() for l in cmake_block if l.strip()]
+          if not err_lines:
+              err_lines = [l.strip() for l in lines if any(k in l for k in ["Could not resolve", "ERROR:", "FAILURE:"])]
+          dedup = list(dict.fromkeys(err_lines))
+          # Group unique files that failed so we never miss root-cause file past annotation cap
+          files = list(dict.fromkeys(
+              re.findall(r'app/src/[^:\s]+\.kt', "\n".join(dedup))
+          ))
+          summary = f"total_err_lines={len(dedup)} | files={','.join(f.split('/')[-1] for f in files[:20])}"
+          print(f"::error title=Gradle Summary::{summary[:380]}")
+          # Emit up to 8 chunks, keeping non-DefaultNetworkMonitor errors visible too
+          interesting = [l for l in dedup if "DefaultNetworkMonitor.kt" not in l and "LanternPlatformAdapter.kt" not in l]
+          # CMake error detail first so it is never dropped by the annotation caps.
+          cmake_lines = [l for l in dedup if "CMake" in l or "cmake" in l]
+          sample = list(dict.fromkeys(cmake_lines + interesting[:12] + dedup[:8] + dedup[-6:]))
+          chunk, cur = [], 0
+          for s in sample:
+              short = s.replace("file:///home/runner/work/Aimobix/Aimobix/", "").replace("%", "%25").replace("\r", "")[:180]
+              if chunk and cur + len(short) > 360:
+                  print(f"::error title=Gradle::{' || '.join(chunk)}")
+                  chunk, cur = [], 0
+              chunk.append(short)
+              cur += len(short) + 4
+          if chunk:
+              print(f"::error title=Gradle::{' || '.join(chunk)}")
+          if not dedup:
+              print(f"::error title=Gradle Tail::{' || '.join(l.strip()[:80] for l in lines[-6:])}")
+          PY
+            exit 1
+          fi
+
+      - name: Package arm64-v8a, armeabi-v7a & universal APKs and verify metadata, native ABIs & signature
+        env:
+          AIMOBIX_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-apks
+          cp engine/lantern-manifest.json dist-apks/
+          BUILD_TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/36.0.0"
+
+          package_one() {
+            local SRC="$1" NAME="$2" WANT="$3" FORBID="$4"
+            local OUT="dist-apks/${NAME}"
+            if [[ ! -f "${SRC}" ]]; then
+              echo "::error title=APK::Missing ${SRC}"
+              ls -la /tmp/stage-*.apk 2>/dev/null || true
+              exit 1
+            fi
+            cp "${SRC}" "${OUT}"
+            unzip -tq "${OUT}" >/dev/null
+            local BADGING ABIS
+            BADGING=$("${BUILD_TOOLS}/aapt2" dump badging "${OUT}")
+            ABIS=$(echo "${BADGING}" | grep '^native-code:' || true)
+            local IFS=','
+            local w
+            for w in ${WANT}; do
+              if [[ -n "${w}" && "${ABIS}" != *"${w}"* ]]; then
+                echo "::error title=APK ABI::${NAME} must contain ${w}, got ${ABIS}"
+                exit 1
+              fi
+            done
+            if [[ -n "${FORBID}" && "${ABIS}" == *"${FORBID}"* ]]; then
+              echo "::error title=APK ABI::${NAME} must not contain ${FORBID}, got ${ABIS}"
+              exit 1
+            fi
+            if echo "${BADGING}" | grep -q 'testOnly=true'; then
+              echo "::error title=APK Manifest::${NAME} unexpected testOnly"
+              exit 1
+            fi
+            "${BUILD_TOOLS}/zipalign" -c 4 "${OUT}"
+            "${BUILD_TOOLS}/apksigner" verify --verbose --min-sdk-version 21 --max-sdk-version 36 --print-certs "${OUT}" >/dev/null
+            python3 - "${OUT}" "${WANT}" "${FORBID}" <<'PYAPK'
+          import sys, zipfile
+          path, want, forbid = sys.argv[1], sys.argv[2], sys.argv[3]
+          with zipfile.ZipFile(path) as z:
+              names = set(z.namelist())
+              assert 'AndroidManifest.xml' in names
+              libabis = {n.split('/')[1] for n in names if n.startswith('lib/') and n.endswith('.so')}
+              for w in [x for x in want.split(',') if x]:
+                  assert w in libabis, f'{path}: missing lib for {w}: {libabis}'
+              for f_ in [x for x in forbid.split(',') if x]:
+                  assert f_ not in libabis, f'{path}: unexpected lib for {f_}: {libabis}'
+              assert all(z.getinfo(n).compress_type == 0 for n in names if n == 'resources.arsc')
+              mos = [n for n in names if n.startswith('lib/') and n.endswith('libmozgo.so')]
+              assert mos, f'{path}: libmozgo.so missing from APK (shade did not ship): {sorted(n for n in names if n.endswith(".so"))[:12]}'
+              for n in mos:
+                  b = z.read(n)
+                  assert b'Java_mz_Seq_init' in b, f'{path}:{n}: Java_mz_Seq_init missing (device would crash)'
+                  assert b'Java_go_' not in b, f'{path}:{n}: unshaded go JNI symbol present'
+                  assert b'Java_mz_Universe__1init' in b, f'{path}:{n}: Universe JNI init missing'
+              bridges = [n for n in names if n.startswith('lib/') and n.endswith('/libhev-socks5-tunnel.so')]
+              assert bridges, f'{path}: Mozilla TUN bridge is missing'
+              for n in bridges:
+                  bridge = z.read(n)
+                  assert b'io/aimobix/vpn/mozilla/Tun2Socks' in bridge, f'{path}:{n}: wrong JNI class'
+                  for method in (b'TProxyStartService', b'TProxyStopService', b'TProxyIsRunning', b'TProxyGetStats'):
+                      assert method in bridge, f'{path}:{n}: missing JNI method {method!r}'
+              dex = b''.join(z.read(n) for n in names if n.startswith('classes') and n.endswith('.dex'))
+              assert b'Lio/aimobix/vpn/mozilla/Tun2Socks;' in dex, f'{path}: bridge class missing from dex'
+              assert b'mozgo' in dex, f'{path}: classes.dex lacks loadLibrary("mozgo")'
+              assert b'Lmz/Seq;' in dex, f'{path}: classes.dex lacks mz/Seq'
+          print(f'::notice title=APK::verified {path.split("/")[-1]} ABIs={sorted(libabis)} mozgo-symbol=OK')
+          PYAPK
+            echo "::notice title=APK::${NAME} ($(ls -lh "${OUT}" | awk '{print $5}')) ${ABIS}"
+          }
+
+          Vc="${AIMOBIX_VERSION_CODE}"
+          package_one "/tmp/stage-arm64-v8a.apk"    "Aimobix-arm64-v8a.apk"   "arm64-v8a"          "armeabi-v7a"
+          package_one "/tmp/stage-armeabi-v7a.apk"  "Aimobix-armeabi-v7a.apk" "armeabi-v7a"        "arm64-v8a"
+          package_one "/tmp/stage-universal.apk"    "Aimobix-universal.apk"   "arm64-v8a,armeabi-v7a" ""
+
+          (cd dist-apks && sha256sum *.apk lantern-manifest.json > SHA256SUMS.txt)
+          cat dist-apks/SHA256SUMS.txt
+
+      - name: Publish arm64-v8a, armeabi-v7a & universal APKs on Draft Release v1.0.0-draft
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          Vc="${{ github.run_number }}"
+          TAG="v1.0.0-draft-${Vc}"
+          ARM64="Aimobix-arm64-v8a.apk"
+          V7A="Aimobix-armeabi-v7a.apk"
+          UNIVERSAL="Aimobix-universal.apk"
+          NOTES="Aimobix 1.0.0 — Draft Vc${Vc} (arm64-v8a / armeabi-v7a / universal)"
+          # Each build has its own draft; never remove an existing release.
+          gh release create "${TAG}" \
+            "dist-apks/${ARM64}" "dist-apks/${V7A}" "dist-apks/${UNIVERSAL}" \
+            dist-apks/SHA256SUMS.txt \
+            --draft --prerelease --target "${GITHUB_SHA}" \
+            --title "Draft Vc${Vc}" --notes "${NOTES}"
+          echo "::notice title=Draft Release::Published ${ARM64}, ${V7A}, ${UNIVERSAL}"
+
+      - name: Publish requested public release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create v1.0.0 \
+            dist-apks/Aimobix-arm64-v8a.apk \
+            dist-apks/Aimobix-armeabi-v7a.apk \
+            dist-apks/Aimobix-universal.apk \
+            dist-apks/SHA256SUMS.txt \
+            --target "${GITHUB_SHA}" --title "Aimobix 1.0.0" --notes ""
+
+      - name: Upload Aimobix APKs (arm64-v8a, armeabi-v7a, universal)
+        uses: actions/upload-artifact@v4
+        with:
+          name: aimobix-v1.0.0-draft-apks
+          path: |
+            dist-apks/*.apk
+            dist-apks/SHA256SUMS.txt
+          retention-days: 14
