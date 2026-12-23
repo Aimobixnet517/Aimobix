@@ -128,8 +128,22 @@ git -C "${WORK}/psiphon" checkout --quiet "${PSIPHON_COMMIT}" 2>/dev/null \
     || echo "WARN: pinned psiphon commit is gone; using ${PSIPHON_BRANCH} as it stands"
 for pair in "arm64-v8a:arm64:" "armeabi-v7a:arm:7"; do
     abi="${pair%%:*}"; rest="${pair#*:}"; goarch="${rest%%:*}"; goarm="${rest#*:}"
-    echo "==> [psiphon] go build for ${abi} (GOOS=android GOARCH=${goarch})"
-    build_env=(CGO_ENABLED=0 GOOS=android GOARCH="${goarch}" GOFLAGS=-mod=vendor)
+    # android/arm cannot link internally ("requires external (cgo) linking"),
+    # so cgo is ON with the NDK clang for every ABI — one uniform path. The
+    # external link is also where the 16 KB page-size alignment is forced:
+    # CGO_LDFLAGS reaches the same -Wl,-z,max-page-size recipe the lantern and
+    # tor builds use, so every PT_LOAD ships 0x4000 on all three ABIs.
+    case "${goarch}" in
+        arm64) cc_name="aarch64-linux-android${API}-clang" ;;
+        arm)   cc_name="armv7a-linux-androideabi${API}-clang" ;;
+        *)     echo "ERROR: unknown GOARCH ${goarch}" >&2; exit 1 ;;
+    esac
+    cc="${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/${cc_name}"
+    [[ -x "${cc}" ]] || { echo "ERROR: NDK clang not found: ${cc}" >&2; exit 1; }
+    echo "==> [psiphon] go build for ${abi} (GOOS=android GOARCH=${goarch} cgo=1)"
+    build_env=(CGO_ENABLED=1 GOOS=android GOARCH="${goarch}" GOFLAGS=-mod=vendor
+               CC="${cc}"
+               CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384")
     [[ -n "${goarm}" ]] && build_env+=("GOARM=${goarm}")
     # GOOS=android matters beyond the target: the android linker emits 16 KB
     # PT_LOAD alignment, which 16 KB-page devices (every Android 16 phone) require
