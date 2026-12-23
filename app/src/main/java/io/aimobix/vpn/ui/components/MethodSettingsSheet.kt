@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.aether.AetherEngine
+import io.aimobix.vpn.engine.aether.EchTest
 import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.proton.ProtonEngine
 import io.aimobix.vpn.engine.proton.ProtonUiState
@@ -901,7 +902,7 @@ fun MethodSettingsSheet(
                                 color = AimobixColors.TextSecondary,
                             )
                         }
-                    } else if (activeMethod.id == AetherEngine.ID) {
+                    } else if (activeMethod.id == AetherEngine.ID || activeMethod.id == AutoEngine.ID) {
                         // Every toggle maps 1:1 onto an engine flag (see AetherArgs);
                         // saved locally, applied on the next connect.
                         val isFa = language == AppLanguage.FA
@@ -924,8 +925,11 @@ fun MethodSettingsSheet(
                             )
                         }
                         var echDomainDraft by remember { mutableStateOf(aetherSettings.echDomain) }
+                        var echDnsDraft by remember { mutableStateOf(aetherSettings.echDns) }
+                        var echTesting by remember { mutableStateOf(false) }
+                        var echTestResults by remember { mutableStateOf(emptyList<Pair<String, EchTest.Result>>()) }
                         var quick by remember { mutableStateOf(aetherSettings.quickReconnect) }
-                        var sniDraft by remember { mutableStateOf(aetherSettings.masqueSni) }
+
 
                         fun saveAether(showToast: Boolean = false) {
                             onUpdateAetherSettings(
@@ -938,7 +942,7 @@ fun MethodSettingsSheet(
                                     ech = echMode != "off",
                                     echDomain = if (echMode == "domain") echDomainDraft.trim() else "",
                                     quickReconnect = quick,
-                                    masqueSni = sniDraft.trim(),
+                                    echDns = if (echMode == "off") "" else echDnsDraft.trim(),
                                 ),
                             )
                             if (showToast) {
@@ -1106,11 +1110,86 @@ fun MethodSettingsSheet(
                                             .padding(horizontal = 12.dp, vertical = 9.dp),
                                     )
                                 }
+                                if (echMode != "off") {
+                                    // Resolver the engine asks for the key: the udp://1.1.1.1
+                                    // default is blocked on Iranian networks — presets below
+                                    // carry reachable DoH endpoints, each with a live test.
+                                    BasicTextField(
+                                        value = echDnsDraft,
+                                        onValueChange = {
+                                            echDnsDraft = it
+                                            saveAether()
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
+                                        cursorBrush = SolidColor(AimobixColors.AmberGold),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color.White.copy(alpha = 0.07f))
+                                            .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        EchTest.PRESETS.forEach { (label, domain, dns) ->
+                                            MethodChip(
+                                                label = label,
+                                                selected = echMode == "domain" && echDomainDraft == domain && echDnsDraft == dns,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    echMode = "domain"
+                                                    echDomainDraft = domain
+                                                    echDnsDraft = dns
+                                                    saveAether()
+                                                },
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        MethodChip(
+                                            label = when {
+                                                echTesting -> if (isFa) "در حال آزمون…" else "Testing…"
+                                                else -> if (isFa) "آزمون ECH" else "Test ECH"
+                                            },
+                                            selected = false,
+                                            onClick = {
+                                                if (!echTesting) {
+                                                    echTesting = true
+                                                    echTestResults = emptyList()
+                                                    scope.launch {
+                                                        echTestResults = EchTest.PRESETS.map { (label, domain, dns) ->
+                                                            label to EchTest.test(domain, dns)
+                                                        }
+                                                        echTesting = false
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                    echTestResults.forEach { (label, r) ->
+                                        Text(
+                                            text = (if (r.ok) "✓ " else "✗ ") + label + " · " +
+                                                (if (r.ok) "${r.ms}ms" else r.detail.take(38)),
+                                            fontSize = 10.sp,
+                                            color = if (r.ok) AimobixColors.ConnectedGreen else AimobixColors.TextSecondary,
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = if (isFa) {
-                                        "پیشنهادی: خاموش. روشن‌کردن ECH روی بعضی شبکه‌ها اتصال را قطع می‌کند؛ خودکار کلید را از رزلور می‌پرسد و دامنه کلید را به همان سایت می‌بندد."
+                                        "پیشنهادی: خاموش. اگر روشن کردید: رزلور پیش‌فرض موتور (۱٫۱٫۱٫۱) در ایران مسدود است و کلید ECH نمی‌رسد؛ " +
+                                            "پیشنهادهای بالا رزلورهای DoH جایگزین‌اند و دکمهٔ «آزمون ECH» همین الان رزلور را امتحان می‌کند."
                                     } else {
-                                        "Recommended: Off. Enabling ECH can cut the connection on some networks; Auto asks the resolver for the key, Domain pins it to that site."
+                                        "Recommended: Off. If you enable it: the engine's default resolver (1.1.1.1) is blocked in " +
+                                            "Iran so the ECH key never arrives; the presets above ship reachable DoH resolvers and " +
+                                            "\"Test ECH\" checks the resolver right now."
                                     },
                                     fontSize = 10.sp,
                                     color = AimobixColors.TextSecondary,
@@ -1126,41 +1205,7 @@ fun MethodSettingsSheet(
                                 )
                             }
 
-                            Column(modifier = cardMod(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = if (isFa) "نام‌های MASQUE (SNI)" else "MASQUE server names (SNI)",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AimobixColors.AmberGold,
-                                )
-                                BasicTextField(
-                                    value = sniDraft,
-                                    onValueChange = {
-                                        sniDraft = it
-                                        saveAether()
-                                    },
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
-                                    cursorBrush = SolidColor(AimobixColors.AmberGold),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White.copy(alpha = 0.07f))
-                                        .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                )
-                                Text(
-                                    text = if (isFa) "با ویرگول؛ خالی = فهرست پیش‌فرض موتور" else "Comma-separated; blank = the engine's own list",
-                                    fontSize = 10.sp,
-                                    color = AimobixColors.TextSecondary,
-                                )
-                                ActionPill(
-                                    label = if (isFa) "ذخیره" else "Save",
-                                    color = AimobixColors.ConnectedGreen,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onClick = { saveAether(showToast = true) },
-                                )
-                            }
+
                         }
                     } else {
                         Text(

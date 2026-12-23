@@ -305,6 +305,12 @@ data class AetherSettings(
      * otherwise the domain named with `--ech-domain`.
      */
     val echDomain: String = "",
+    /**
+     * Resolver `--ech auto` asks for the key (`--ech-dns`): blank = the engine's
+     * udp://1.1.1.1 default, which Iranian networks usually block — the presets
+     * ship reachable DoH endpoints for that reason.
+     */
+    val echDns: String = "",
 )
 
 /**

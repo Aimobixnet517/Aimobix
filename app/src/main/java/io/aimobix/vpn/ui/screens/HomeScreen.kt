@@ -56,7 +56,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.rememberCoroutineScope
+import io.aimobix.vpn.engine.AutoEngine
 import io.aimobix.vpn.engine.aether.AetherEngine
+import io.aimobix.vpn.engine.aether.ExitCountryProbe
+import io.aimobix.vpn.model.AetherSettings
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import io.aimobix.vpn.engine.proton.ProtonUiState
 import io.aimobix.vpn.engine.tor.TorCountries
 import io.aimobix.vpn.mozilla.MozillaEngine
@@ -101,6 +110,8 @@ fun HomeScreen(
     activeMethod: VpnMethodDescriptor,
     /** Aether's exit-country policy ("" = automatic), shown and changed from the home screen. */
     aetherExitCountry: String = "",
+    /** Full Aether settings — the country probes test with exactly these (network + flags). */
+    aetherSettings: AetherSettings = AetherSettings(),
     onSelectAetherExit: (String) -> Unit = {},
     aetherExitMode: String = "warp",
     onSelectAetherExitMode: (String) -> Unit = {},
@@ -418,10 +429,26 @@ fun HomeScreen(
             // (WARP direct, Psiphon or Tor), then the country. The engine enforces the
             // country through the tunnel on every connect; an unsatisfiable one reverts
             // to Automatic after the connect instead of blocking forever.
-            if (activeMethod.id == AetherEngine.ID) {
+            if (activeMethod.id == AetherEngine.ID || activeMethod.id == AutoEngine.ID) {
                 Spacer(modifier = Modifier.height(10.dp))
                 var exitOpen by remember { mutableStateOf(false) }
                 val fa = language == AppLanguage.FA
+                val context = LocalContext.current
+                val probeScope = rememberCoroutineScope()
+                // Absent = never tested, null value = probe running, Pair(ok, ms) = result.
+                val countryTests = remember { mutableStateMapOf<String, Pair<Boolean, Long>?>() }
+                var testAllRunning by remember { mutableStateOf(false) }
+                var testAllDone by remember { mutableStateOf(0) }
+                var testAllTotal by remember { mutableStateOf(0) }
+                fun runCountryTest(code: String, mainPort: Int, chainPort: Int) {
+                    if (testAllRunning) return
+                    if (countryTests.containsKey(code) && countryTests[code] == null) return
+                    countryTests[code] = null
+                    probeScope.launch {
+                        val r = ExitCountryProbe.probe(context, aetherSettings, code, mainPort, chainPort)
+                        countryTests[code] = (r.outcome == ExitCountryProbe.Outcome.AVAILABLE) to r.ms
+                    }
+                }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = if (fa) "روش خروجی" else "Exit transport",
@@ -486,27 +513,126 @@ fun HomeScreen(
                                 .padding(vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            val context = LocalContext.current
                             val rows = remember(context) { listOf("" to null) + TorCountries.list(context) }
+                            // Test every country on THIS network with the user's own settings;
+                            // small batches so the probes do not stampede the radio.
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = if (testAllRunning) {
+                                        (if (fa) "در حال تست… " else "Testing… ") + testAllDone + "/" + testAllTotal
+                                    } else {
+                                        if (fa) "🧪 تست همه" else "🧪 Test all"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (testAllRunning) AimobixColors.AmberGold else AimobixColors.TextPrimary,
+                                    modifier = Modifier
+                                        .clickable {
+                                            if (!testAllRunning) {
+                                                val targets = rows.map { it.first }.filter { it.isNotEmpty() }
+                                                if (targets.isNotEmpty()) {
+                                                    testAllRunning = true
+                                                    testAllDone = 0
+                                                    testAllTotal = targets.size
+                                                    targets.forEach { countryTests[it] = null }
+                                                    probeScope.launch {
+                                                        try {
+                                                            targets.mapIndexed { i, code -> i to code }
+                                                                .chunked(3)
+                                                                .forEach { chunk ->
+                                                                    coroutineScope {
+                                                                        chunk.map { (i, code) ->
+                                                                            async {
+                                                                                val r = ExitCountryProbe.probe(
+                                                                                    context, aetherSettings, code,
+                                                                                    1871 + i, 1971 + i,
+                                                                                )
+                                                                                countryTests[code] =
+                                                                                    (r.outcome == ExitCountryProbe.Outcome.AVAILABLE) to r.ms
+                                                                            }
+                                                                        }.awaitAll()
+                                                                    }
+                                                                    testAllDone += chunk.size
+                                                                }
+                                                        } finally {
+                                                            testAllRunning = false
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                                if (!testAllRunning && countryTests.isNotEmpty()) {
+                                    Text(
+                                        text = if (fa) "پاک کردن" else "Clear",
+                                        fontSize = 11.sp,
+                                        color = AimobixColors.TextSecondary,
+                                        modifier = Modifier
+                                            .clickable { countryTests.clear() }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
                             rows.forEach { (code, _) ->
                                 val name = if (code.isEmpty()) {
                                     if (fa) "🌐 خودکار (هر کشوری)" else "🌐 Automatic (any country)"
                                 } else {
                                     TorCountries.label(code, fa)
                                 }
-                                Text(
-                                    text = (if (aetherExitCountry == code) "●  " else "○  ") + name,
-                                    fontSize = 13.sp,
-                                    color = AimobixColors.TextPrimary,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSelectAetherExit(code)
-                                            exitOpen = false
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = (if (aetherExitCountry == code) "●  " else "○  ") + name,
+                                        fontSize = 13.sp,
+                                        color = AimobixColors.TextPrimary,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSelectAetherExit(code)
+                                                exitOpen = false
+                                            }
+                                            .padding(start = 18.dp, top = 8.dp, bottom = 8.dp),
+                                    )
+                                    if (code.isNotEmpty()) {
+                                        val st = countryTests[code]
+                                        val tested = countryTests.containsKey(code)
+                                        val label = when {
+                                            !tested -> if (fa) "تست" else "Test"
+                                            st == null -> "…"
+                                            st.first -> "✓ " + st.second + "ms"
+                                            else -> "✗"
                                         }
-                                        .padding(horizontal = 18.dp, vertical = 8.dp),
-                                )
+                                        val tint = when {
+                                            !tested -> AimobixColors.TextSecondary
+                                            st == null -> AimobixColors.AmberGold
+                                            st.first -> AimobixColors.ConnectedGreen
+                                            else -> AimobixColors.TextSecondary
+                                        }
+                                        Text(
+                                            text = label,
+                                            fontSize = 11.sp,
+                                            color = tint,
+                                            modifier = Modifier
+                                                .padding(end = 14.dp)
+                                                .clickable {
+                                                    if (!testAllRunning && !(tested && st == null)) {
+                                                        runCountryTest(code, 1870, 1970)
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

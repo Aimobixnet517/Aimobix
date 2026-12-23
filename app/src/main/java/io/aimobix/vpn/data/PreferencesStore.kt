@@ -77,6 +77,7 @@ class PreferencesStore(context: Context) {
             exitLoc = prefs.getString(KEY_AET_EXIT, "").orEmpty(),
             exitMode = prefs.getString(KEY_AET_EXIT_MODE, "warp").orEmpty().ifBlank { "warp" },
             echDomain = prefs.getString(KEY_AET_ECH_DOMAIN, "").orEmpty(),
+            echDns = prefs.getString(KEY_AET_ECH_DNS, "").orEmpty(),
         )
         return AppSettings(
             language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),
@@ -90,7 +91,12 @@ class PreferencesStore(context: Context) {
             aetherSettings = aether,
             autoRefreshIp = prefs.getBoolean(KEY_AUTO_IP, true),
             dailyEngineSync = prefs.getBoolean(KEY_DAILY_SYNC, true),
-            selectedMethodId = prefs.getString(KEY_METHOD_ID, "lantern") ?: "lantern",
+            // Full auto is the default now; the two historical defaults (and a stored
+            // pre-auto choice) migrate to it, deliberate Tor/Proton/Mozilla stays.
+            selectedMethodId = when (val stored = prefs.getString(KEY_METHOD_ID, null)) {
+                null, "", "lantern", "aether" -> "auto"
+                else -> stored
+            },
             themeId = prefs.getString(KEY_THEME_ID, "amber") ?: "amber",
             customThemeMono = prefs.getBoolean(KEY_THEME_CUSTOM_MONO, false),
             customThemePrimaryArgb = prefs.getInt(KEY_THEME_CUSTOM_PRIMARY, 0xFFFF6D00.toInt()),
@@ -203,6 +209,7 @@ class PreferencesStore(context: Context) {
             .putString(KEY_AET_EXIT, aether.exitLoc.trim())
             .putString(KEY_AET_EXIT_MODE, aether.exitMode)
             .putString(KEY_AET_ECH_DOMAIN, aether.echDomain.trim())
+            .putString(KEY_AET_ECH_DNS, aether.echDns.trim())
             .apply()
         _settings.value = readSettings()
         AppLog.info(LogCategory.AETHER, "Aether settings saved (proto=${aether.protocol} scan=${aether.scanMode} noize=${aether.noize} fragment=${aether.fragment})")
@@ -360,6 +367,7 @@ class PreferencesStore(context: Context) {
         private const val KEY_AET_EXIT = "aet_exit"
         private const val KEY_AET_EXIT_MODE = "aet_exit_mode"
         private const val KEY_AET_ECH_DOMAIN = "aet_ech_domain"
+        private const val KEY_AET_ECH_DNS = "aet_ech_dns"
         private const val KEY_AUTO_IP = "auto_ip"
         private const val KEY_DAILY_SYNC = "daily_sync"
         private const val KEY_METHOD_ID = "selected_method"

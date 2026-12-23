@@ -281,6 +281,17 @@ fun AimobixRoot(
                         }
                     }
                     exit ?: IpInfo(errorMessage = "Aether exit IP is not available yet")
+                } else if (vpnState.phase == ConnectionPhase.CONNECTED && vpnState.activeMethodId == io.aimobix.vpn.engine.AutoEngine.ID) {
+                    // Full auto: ask whichever engine actually won the walk.
+                    val engine = MethodRegistry.engineFor(io.aimobix.vpn.engine.AutoEngine.ID) as? io.aimobix.vpn.engine.AutoEngine
+                    var exit: IpInfo? = null
+                    repeat(8) { attempt ->
+                        if (exit == null) {
+                            exit = engine?.readExitIp(context)?.getOrNull()
+                            if (exit == null && attempt < 7) delay(2_000)
+                        }
+                    }
+                    exit ?: IpInfo(errorMessage = "exit IP is not available yet")
                 } else if (mozillaConnected) {
                     val engine = MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine
                     var exit: IpInfo? = null
@@ -541,6 +552,7 @@ fun AimobixRoot(
                             else null,
                             activeMethod = activeMethod,
                             aetherExitCountry = settings.aetherSettings.exitLoc,
+                            aetherSettings = settings.aetherSettings,
                             onSelectAetherExit = { code ->
                                 preferencesStore.setAetherSettings(settings.aetherSettings.copy(exitLoc = code))
                                 if (isConnected && vpnState.activeMethodId == AetherEngine.ID) pendingSettingsRestart = true

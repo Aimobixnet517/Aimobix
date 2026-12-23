@@ -47,6 +47,35 @@ class AetherArgsTest {
     }
 
     @Test
+    fun `bind and chain ports are chosen by the caller when 1819 is busy`() {
+        val args = AetherArgs.build(
+            AetherSettings(exitMode = "tor"),
+            AetherArgs.ladder("auto")[0],
+            bindPort = 1829,
+            chainPort = 1830,
+        )
+        assertEquals(listOf("--bind", "127.0.0.1:1829"), args.take(2))
+        val i = args.indexOf("--tor-bind")
+        assertTrue("--tor-bind" in args)
+        assertEquals(listOf("--tor-bind", "127.0.0.1:1830"), args.subList(i, i + 2))
+    }
+
+    @Test
+    fun `ech carries its resolver so a blocked default cannot kill the connect`() {
+        val args = AetherArgs.build(
+            AetherSettings(ech = true, echDomain = "cloudflare-ech.com", echDns = "https://dns.google/dns-query"),
+            AetherArgs.ladder("auto")[0],
+        )
+        val e = args.indexOf("--ech")
+        assertEquals(listOf("--ech", "auto"), args.subList(e, e + 2))
+        val d = args.indexOf("--ech-domain")
+        assertEquals(listOf("--ech-domain", "cloudflare-ech.com"), args.subList(d, d + 2))
+        val n = args.indexOf("--ech-dns")
+        assertTrue("--ech-dns" in args)
+        assertEquals(listOf("--ech-dns", "https://dns.google/dns-query"), args.subList(n, n + 2))
+    }
+
+    @Test
     fun `settings map 1 to 1 onto engine flags`() {
         val settings = AetherSettings(
             protocol = "auto",

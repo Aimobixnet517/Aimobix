@@ -136,6 +136,44 @@ class AetherEngine : VpnMethodEngine {
         return proc
     }
 
+    /**
+     * Kills any live process running this app's engine binaries. Android exposes no
+     * port-to-pid map to apps, but /proc/<pid>/cmdline of our OWN uid is readable: a
+     * leaked libaether.so / libpsiphon-tunnel-core.so (including grandchildren the
+     * engine forked) shows its full binary path, which no other app shares.
+     */
+    private fun killStaleEngines(context: Context) {
+        val needles = listOf(
+            File(context.applicationInfo.nativeLibraryDir, ENGINE_BINARY).absolutePath,
+            File(context.applicationInfo.nativeLibraryDir, PSIPHON_BINARY).absolutePath,
+        )
+        val self = android.os.Process.myPid()
+        File("/proc").listFiles().orEmpty().forEach { dir ->
+            if (!dir.name.all { it in '0'..'9' }) return@forEach
+            val pid = dir.name.toIntOrNull() ?: return@forEach
+            if (pid == self) return@forEach
+            val cmdline = runCatching { File(dir, "cmdline").readBytes() }.getOrNull() ?: return@forEach
+            val text = String(cmdline, Charsets.UTF_8).replace(0.toChar(), ' ')
+            if (needles.none { text.contains(it) }) return@forEach
+            AppLog.warn(LogCategory.AETHER, "killing stale engine pid=$pid (${text.take(120)})")
+            // android.os.Process works from API 1 (ProcessHandle needs API 26, our
+            // minSdk is 24) and SIGKILL is exactly right for a stale engine — the
+            // port frees at once, or choosePort falls back to a neighbour.
+            runCatching { android.os.Process.killProcess(pid) }
+        }
+    }
+
+    /** First candidate that accepts a bind, else the first (the engine then says why). */
+    private fun choosePort(candidates: List<Int>): Int =
+        candidates.firstOrNull { portFree(it) } ?: candidates.first()
+
+    private fun portFree(port: Int): Boolean = runCatching {
+        java.net.ServerSocket().use { sock ->
+            sock.reuseAddress = true
+            sock.bind(java.net.InetSocketAddress(AetherArgs.SOCKS_HOST, port))
+        }
+    }.isSuccess
+
     /** Reads the engine's own words: the serving marker, fatal errors, a short tail. */
     private fun ingest(line: String) {
         // Every listener announces itself as "[+] … listening on 127.0.0.1:PORT" — the
@@ -450,9 +488,24 @@ class AetherEngine : VpnMethodEngine {
         latestPolicy = policy
         // Recovery path: never stack a second engine or bridge on a live TUN.
         stopInternals()
+        // A previous run's engine (or its psiphon helper) can outlive the service and
+        // keep 1819 bound — every new rung then dies with "Address already in use"
+        // (seen in the field: four rungs × three retries, all EADDRINUSE). Kill any
+        // process running OUR binaries first, then bind the first free port.
+        killStaleEngines(context)
 
         val settings: AetherSettings = policy.aetherSettings
-        activePort = AetherArgs.socksPort(settings.exitMode)
+        val bindPort = choosePort(AetherArgs.FALLBACK_PORTS)
+        val chainPort = when (settings.exitMode) {
+            "tor", "psiphon" -> choosePort(AetherArgs.FALLBACK_CHAIN_PORTS.getValue(settings.exitMode))
+            else -> null
+        }
+        activePort = chainPort ?: bindPort
+        if (bindPort != AetherArgs.SOCKS_PORT || (chainPort != null && chainPort != AetherArgs.socksPort(settings.exitMode))) {
+            val note = "local ports were busy → bind=$bindPort${chainPort?.let { " chain=$it" } ?: ""}"
+            AppLog.warn(LogCategory.AETHER, note)
+            VpnStateBus.updateDetail("Aether · $note")
+        }
         val dns = plainDns(policy)
 
         // The Psiphon helper ships as libpsiphon-tunnel-core.so (jniLibs only keeps lib*.so);
@@ -492,7 +545,7 @@ class AetherEngine : VpnMethodEngine {
                 // Rungs run on a fast turbo scan; the final rung gets the user's own (deeper)
                 // pass — the reference app's ladder-then-deep-scan shape.
                 val scanOverride = if (automatic && index != attempts.lastIndex) "turbo" else null
-                val args = AetherArgs.build(effective, protocol, dns, scanOverride)
+                val args = AetherArgs.build(effective, protocol, dns, scanOverride, bindPort, chainPort)
                 val budget = when {
                     attempts.size == 1 -> SINGLE_ATTEMPT_MS
                     // A chain pays both hops' warm-up (Psiphon alone allows 180 s to come up).
