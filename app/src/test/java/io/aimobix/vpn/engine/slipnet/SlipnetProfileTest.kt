@@ -2,7 +2,6 @@ package io.aimobix.vpn.engine.slipnet
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,9 +30,7 @@ class SlipnetProfileTest {
                 11 to "pubkey",
             ),
         )
-        val profile = SlipnetProfile.parse(raw, "gh-test", nowMs = 1_000L)
-        assertNotNull(profile)
-        profile!!
+        val profile = requireNotNull(SlipnetProfile.parse(raw, "gh-test", nowMs = 1_000L))
         assertEquals("vaydns_ssh", profile.tunnelType)
         assertEquals("Iran Freedom 01", profile.name)
         assertEquals("t.example.com", profile.domain)
@@ -53,16 +50,14 @@ class SlipnetProfileTest {
             .replace('+', '-')
             .replace('/', '_')
             .trimEnd('=')
-        val profile = SlipnetProfile.parse("slipnet://$urlSafe", "tg", 5L)
-        assertNotNull(profile)
-        assertEquals("dnstt", profile!!.tunnelType)
+        val profile = requireNotNull(SlipnetProfile.parse("slipnet://$urlSafe", "tg", 5L))
+        assertEquals("dnstt", profile.tunnelType)
         assertEquals("d.example.com", profile.domain)
     }
 
     @Test fun encryptedUrisStayOpaqueButSupported() {
-        val profile = SlipnetProfile.parse("slipnet-enc://AbC-dEf_123", "tg", 7L)
-        assertNotNull(profile)
-        assertEquals(SlipnetProfile.TYPE_ENC, profile!!.tunnelType)
+        val profile = requireNotNull(SlipnetProfile.parse("slipnet-enc://AbC-dEf_123", "tg", 7L))
+        assertEquals(SlipnetProfile.TYPE_ENC, profile.tunnelType)
         assertTrue(profile.isEncrypted)
         assertTrue(profile.isSupportedByCli)
         assertEquals("", profile.domain)
@@ -72,9 +67,10 @@ class SlipnetProfileTest {
         // The upstream CLI answers "Use the SlipNet app" for these; Aimobix must
         // refuse them before spawning the tunnel instead of failing mid-handshake.
         listOf("ss", "slipstream_ssh", "snowflake", "naive").forEach { unsupported ->
-            val profile = SlipnetProfile.parse(uri(mapOf(1 to unsupported, 3 to "x.example")), "tg", 1L)
-            assertNotNull(profile)
-            assertFalse("$unsupported should not be CLI-supported", profile!!.isSupportedByCli)
+            val profile = requireNotNull(
+                SlipnetProfile.parse(uri(mapOf(1 to unsupported, 3 to "x.example")), "tg", 1L),
+            )
+            assertFalse("$unsupported should not be CLI-supported", profile.isSupportedByCli)
         }
     }
 
@@ -84,21 +80,31 @@ class SlipnetProfileTest {
             "ssh", "direct_ssh", "socks5", "direct_socks", "vless", "doh",
         )
         cliTypes.forEach { type ->
-            val profile = SlipnetProfile.parse(uri(mapOf(1 to type, 3 to "h.example")), "gh", 1L)
-            assertTrue("$type must be supported", profile!!.isSupportedByCli)
+            val profile = requireNotNull(
+                SlipnetProfile.parse(uri(mapOf(1 to type, 3 to "h.example")), "gh", 1L),
+            )
+            assertTrue("$type must be supported", profile.isSupportedByCli)
         }
     }
 
-    @Test fun ignoresForeignSchemesAndGarbage() {
+    @Test fun ignoresForeignSchemes() {
         assertNull(SlipnetProfile.parse("vless://uuid@host:443", "tg", 1L))
         assertNull(SlipnetProfile.parse("https://example.com", "tg", 1L))
-        assertNull(SlipnetProfile.parse("slipnet://not-base64-at-all!!", "tg", 1L))
+        assertNull(SlipnetProfile.parse("", "tg", 1L))
+    }
+
+    @Test fun undecodablePayloadFallsBackToOpaqueInsteadOfDropping() {
+        // A newer schema than this build knows must still be handed to the CLI,
+        // which understands it; dropping it would silently shrink the list.
+        val profile = requireNotNull(SlipnetProfile.parse("slipnet://not-base64-at-all!!", "tg", 1L))
+        assertEquals(SlipnetProfile.TYPE_ENC, profile.tunnelType)
+        assertTrue(profile.isSupportedByCli)
     }
 
     @Test fun idIsStableAndUriDerived() {
         val raw = uri(mapOf(1 to "dnstt", 3 to "stable.example.com"))
-        val first = SlipnetProfile.parse(raw, "a", 1L)!!
-        val second = SlipnetProfile.parse(raw, "b", 999L)!!
+        val first = requireNotNull(SlipnetProfile.parse(raw, "a", 1L))
+        val second = requireNotNull(SlipnetProfile.parse(raw, "b", 999L))
         assertEquals(first.id, second.id)
         assertEquals(SlipnetProfile.idOf(raw), first.id)
         assertEquals(12, first.id.length)
@@ -106,9 +112,8 @@ class SlipnetProfileTest {
     }
 
     @Test fun missingOptionalFieldsStayBlankInsteadOfCrashing() {
-        val profile = SlipnetProfile.parse(uri(mapOf(1 to "doh")), "gh", 3L)
-        assertNotNull(profile)
-        assertEquals("", profile!!.name)
+        val profile = requireNotNull(SlipnetProfile.parse(uri(mapOf(1 to "doh")), "gh", 3L))
+        assertEquals("", profile.name)
         assertEquals("", profile.domain)
         assertEquals(0, profile.port)
         assertEquals("", profile.cc)
