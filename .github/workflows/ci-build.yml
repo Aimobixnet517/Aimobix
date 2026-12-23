@@ -164,6 +164,15 @@ jobs:
             go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
             PHASE=gomobile-bind
             cd /tmp/arman-vpn/core
+            # gomobile links libgojni.so (renamed libmozgo below) with the NDK
+            # clang but WITHOUT page-size flags: it shipped PT_LOAD p_align=0x1000
+            # and every 16KB-page device (Android 15/16) refused the whole APK at
+            # install — "App not installed as package appears to be invalid", only
+            # visible on the phone (CI's ELF audit flagged libmozgo.so=0x1000).
+            # CGO_LDFLAGS is appended to each cgo external link — the same recipe
+            # prepare-aether-engine.sh uses for the psiphon helper and
+            # build-lantern-aar.sh for liblantern.
+            export CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
             # Bound classes land in package `mobile` (liblantern.aar uses lantern.io.*,
             # so no clash there); the gomobile SUPPORT classes are always package `go`
             # in every gomobile aar — the shade step renames ours to `mz` below.
@@ -923,7 +932,9 @@ jobs:
               # be invalid" on the phone, so the numbers ride in an annotation.
               import struct as _st
               aligns = {}
-              for n in sorted(x for x in names if x.startswith('lib/arm64-v8a/') and x.endswith('.so')):
+              # every packaged ABI (the arm64-only scan used to hide a 4 KB
+              # lib/armeabi-v7a/*.so behind an empty v7a report)
+              for n in sorted(x for x in names if x.startswith('lib/') and '/' in x[4:] and x.endswith('.so')):
                   b = z.read(n)
                   if b[:4] != b'\x7fELF':
                       aligns[n.rsplit('/', 1)[-1]] = 'not-elf'
