@@ -416,7 +416,7 @@ internal fun SlipnetSettingsPanel(language: AppLanguage, onChanged: () -> Unit) 
                 text = if (fa) {
                     "پیش‌فرض ۵۱۲ طبق راهنمای رسمی SlipNet؛ در صورت مشکل مقادیر دیگر را امتحان کنید."
                 } else {
-                    "Defaults to 512 per SlipNet's official guidance; try the others if a profile misbehaves.",
+                    "Defaults to 512 per SlipNet's official guidance; try the others if a profile misbehaves."
                 },
                 fontSize = 9.5.sp,
                 color = AimobixColors.TextSecondary,

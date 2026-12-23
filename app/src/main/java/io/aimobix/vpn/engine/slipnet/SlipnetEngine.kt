@@ -312,7 +312,7 @@ class SlipnetEngine : VpnMethodEngine {
     override suspend fun selectServerConfig(tag: String, protocolFilter: String?) {
         val context = AimobixApp.appContextOrNull ?: return
         val settings = SlipnetStore.loadSettings(context)
-        val id = if (tag.isBlank() || tag == AUTO_SERVER_TAG) "" else tag
+        val id = if (tag.isBlank() || tag == VpnMethodEngine.AUTO_SERVER_TAG) "" else tag
         if (id != settings.selectedProfileId) {
             SlipnetStore.saveSettings(context, settings.copy(selectedProfileId = id))
             publishSnapshot(context)
@@ -320,8 +320,8 @@ class SlipnetEngine : VpnMethodEngine {
     }
 
     override fun selectedServerTag(): String {
-        val context = AimobixApp.appContextOrNull ?: return AUTO_SERVER_TAG
-        return SlipnetStore.loadSettings(context).selectedProfileId.ifBlank { AUTO_SERVER_TAG }
+        val context = AimobixApp.appContextOrNull ?: return VpnMethodEngine.AUTO_SERVER_TAG
+        return SlipnetStore.loadSettings(context).selectedProfileId.ifBlank { VpnMethodEngine.AUTO_SERVER_TAG }
     }
 
     override fun isRunning(): Boolean = running.get() && runCatching { Tun2Socks.running }.getOrDefault(false)
@@ -390,7 +390,7 @@ class SlipnetEngine : VpnMethodEngine {
         val items = SlipnetStore.loadProfiles(context).map { toItem(it, selected) }
         VpnStateBus.updateServerConfigs(
             items,
-            selected.ifBlank { AUTO_SERVER_TAG },
+            selected.ifBlank { VpnMethodEngine.AUTO_SERVER_TAG },
             methodId = ID,
         )
         return items
