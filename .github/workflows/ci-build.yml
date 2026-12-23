@@ -937,7 +937,7 @@ jobs:
               for n in sorted(x for x in names if x.startswith('lib/') and '/' in x[4:] and x.endswith('.so')):
                   b = z.read(n)
                   if b[:4] != b'\x7fELF':
-                      aligns[n.rsplit('/', 1)[-1]] = 'not-elf'
+                      aligns[n[4:]] = 'not-elf'   # key: <abi>/<name> so ABIs never collide
                       continue
                   is64 = b[4] == 2
                   phoff = _st.unpack_from('<Q', b, 32)[0] if is64 else _st.unpack_from('<I', b, 28)[0]
@@ -948,9 +948,14 @@ jobs:
                       if _st.unpack_from('<I', b, base)[0] == 1:  # PT_LOAD
                           a = _st.unpack_from('<Q', b, base + 48)[0] if is64 else _st.unpack_from('<I', b, base + 28)[0]
                           worst = a if worst is None else min(worst, a)
-                  aligns[n.rsplit('/', 1)[-1]] = hex(worst or 0)
+                  aligns[n[4:]] = hex(worst or 0)   # key: <abi>/<name> so ABIs never collide
               print(f'::notice title=ELF-align arm64::{path.split("/")[-1]} ' + ' '.join(f'{k}={v}' for k, v in aligns.items()))
-              bad = {k: v for k, v in aligns.items() if v.startswith('0x') and int(v, 16) < 0x4000}
+              # Google's 16 KB mandate covers 64-bit ABIs only — a 32-bit
+              # armeabi-v7a lib at 0x1000 never installs on a 16 KB device
+              # (those are arm64/x86_64 only), so only those dirs can fail install.
+              bad = {k: v for k, v in aligns.items()
+                     if (k.startswith('arm64-v8a/') or k.startswith('x86_64/'))
+                     and v.startswith('0x') and int(v, 16) < 0x4000}
               if bad:
                   print(f'::warning title=ELF-align arm64::{path.split("/")[-1]} below 16KB (16KB-page devices reject at install): {bad}')
           print(f'::notice title=APK::verified {path.split("/")[-1]} ABIs={sorted(libabis)} mozgo-symbol=OK')
@@ -1012,13 +1017,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
-          gh release create v1.0.0 \
-            dist-apks/Aimobix-arm64-v8a.apk \
-            dist-apks/Aimobix-armeabi-v7a.apk \
-            dist-apks/Aimobix-universal.apk \
-            dist-apks/SHA256SUMS.txt \
-            --target "${GITHUB_SHA}" --title "Aimobix 1.0.0" --notes ""
+            set -euo pipefail
+            # idempotent: v1.0.0 usually already exists (an earlier publish) —
+            # gh release create would fail and leave the stale APKs in place.
+            gh release delete v1.0.0 --yes || true
+            gh release create v1.0.0 \
+              dist-apks/Aimobix-arm64-v8a.apk \
+              dist-apks/Aimobix-armeabi-v7a.apk \
+              dist-apks/Aimobix-universal.apk \
+              dist-apks/SHA256SUMS.txt \
+              --target "${GITHUB_SHA}" --title "Aimobix 1.0.0" --notes ""
 
       - name: Upload Aimobix APKs (arm64-v8a, armeabi-v7a, universal)
         uses: actions/upload-artifact@v4
