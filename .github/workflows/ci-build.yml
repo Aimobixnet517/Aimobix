@@ -693,7 +693,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: app/build/generated/aimobix-slipnet/jni
-          key: slipnet-cli-v2.5.6-${{ runner.os }}
+          key: slipnet-cli-v2.5.6-envkey1-${{ runner.os }}
 
       - name: Set up Go for SlipNet CLI
         if: steps.slipnet-cache.outputs.cache-hit != 'true'
@@ -735,6 +735,13 @@ jobs:
             >>"$LOG" 2>&1 \
             || fail "submodule update failed: $(tail -3 "$LOG" | tr '\n' ' ')"
           cd cli
+          # Aimobix modification (AGPL): runtime config key via SLIPNET_CONFIG_KEY.
+          # See scripts/slipnet-cli/key_stub.go — the app passes the user-entered
+          # key to the CLI's environment, so slipnet-enc:// profiles work without
+          # rebuilding. When the secret exists the CLI also carries the key at
+          # build time (the env key takes precedence over it, by design).
+          cp "${GITHUB_WORKSPACE}/scripts/slipnet-cli/key_stub.go" key_stub.go \
+            || fail "key_stub.go replacement is missing from the repository"
           go version >>"$LOG" 2>&1 || fail "go is unavailable"
           head -3 go.mod >>"$LOG" 2>&1
           # cli/embed_resolvers.go has //go:embed resolvers.txt, which upstream's
@@ -770,7 +777,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: app/build/generated/aimobix-slipnet/jni
-          key: slipnet-cli-v2.5.6-${{ runner.os }}
+          key: slipnet-cli-v2.5.6-envkey1-${{ runner.os }}
 
       - name: Set up Go for Tor transports
         if: steps.tor-cache.outputs.cache-hit != 'true'

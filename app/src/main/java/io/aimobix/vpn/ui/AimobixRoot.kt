@@ -138,6 +138,8 @@ fun AimobixRoot(
     val testingConfigsByMethod by VpnStateBus.testingConfigsByMethod.collectAsState()
     val isTestingConfigs = testingConfigsByMethod[settings.selectedMethodId] == true
     val testingServerTagsByMethod by VpnStateBus.testingServerTagsByMethod.collectAsState()
+    // «تست و انتخاب خودکار» state — for the SlipNet settings panel and configs sheet.
+    var slipnetAutoTesting by remember { mutableStateOf(false) }
     val testingServerTags = testingServerTagsByMethod[settings.selectedMethodId].orEmpty()
     val selectedConfigTagsByMethod by VpnStateBus.selectedConfigTagsByMethod.collectAsState()
     val selectedConfigTag = selectedConfigTagsByMethod[settings.selectedMethodId] ?: LanternServers.AUTO_TAG
@@ -697,6 +699,22 @@ fun AimobixRoot(
                 copy = copy,
                 isProtonMode = isProtonSelected,
                 isMozillaMode = activeMethod.id == MozillaEngine.ID,
+                isSlipnetMode = settings.selectedMethodId == SlipnetEngine.ID,
+                slipnetAutoRunning = slipnetAutoTesting,
+                onSlipnetAuto = if (settings.selectedMethodId == SlipnetEngine.ID) ({
+                    if (!slipnetAutoTesting) {
+                        slipnetAutoTesting = true
+                        scope.launch {
+                            val engine = MethodRegistry.engineFor(SlipnetEngine.ID) as? SlipnetEngine
+                            if (engine != null) {
+                                val message = engine.autoSelectProfile()
+                                AimobixVpnService.refreshServers(context, SlipnetEngine.ID, fetchRemote = false)
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            }
+                            slipnetAutoTesting = false
+                        }
+                    }
+                }) else null,
                 activeConfigTag = if (
                     isProtonSelected && vpnState.phase == ConnectionPhase.CONNECTED &&
                         vpnState.activeMethodId == ProtonEngine.ID
@@ -842,6 +860,24 @@ fun AimobixRoot(
                         pendingSettingsRestart = true
                     }
                 },
+                onSlipnetAutoTest = {
+                    if (!slipnetAutoTesting) {
+                        slipnetAutoTesting = true
+                        scope.launch {
+                            val engine = MethodRegistry.engineFor(SlipnetEngine.ID) as? SlipnetEngine
+                            if (engine == null) {
+                                slipnetAutoTesting = false
+                                return@launch
+                            }
+                            val message = engine.autoSelectProfile()
+                            // Make the new selection visible on the shared sheet list.
+                            AimobixVpnService.refreshServers(context, SlipnetEngine.ID, fetchRemote = false)
+                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            slipnetAutoTesting = false
+                        }
+                    }
+                },
+                slipnetAutoTesting = slipnetAutoTesting,
                 onTorReconnect = {
                     pendingSettingsRestart = false
                     methodSettingsOpen = false

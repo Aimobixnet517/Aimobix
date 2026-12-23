@@ -104,6 +104,9 @@ fun LanternConfigsSheet(
     copy: AimobixCopy,
     isProtonMode: Boolean = false,
     isMozillaMode: Boolean = false,
+    isSlipnetMode: Boolean = false,
+    slipnetAutoRunning: Boolean = false,
+    onSlipnetAuto: (() -> Unit)? = null,
     activeConfigTag: String = "",
     onSelectConfig: (String) -> Unit,
     onSelectAutoConfig: ((String) -> Unit)? = null,
@@ -125,6 +128,8 @@ fun LanternConfigsSheet(
     val lanternRowPositions = remember { mutableStateMapOf<String, Int>() }
 
     var searchQuery by remember { mutableStateOf("") }
+    // SlipNet channel filter: all / plain (works keyless) / encrypted (needs the key).
+    var slipnetFilter by remember { mutableStateOf("all") }
     // Keep the Auto tab/protocol choice in sync across sheet closes and process restarts.
     var protoFilter by remember(isProtonMode) {
         mutableStateOf(if (isProtonMode) ProtonStore.getSelectedProtocolFilter() else "all")
@@ -148,6 +153,28 @@ fun LanternConfigsSheet(
     val lanternGroups = remember(allGroups) { allGroups.filter { it.isLanternGroup } }
     val nonLanternNodes = remember(allGroups) {
         allGroups.filterNot { it.isLanternGroup }.flatMap { it.servers }
+    }
+    // SlipNet tab filter: all / plain / enc (matched on the badge the engine publishes)
+    val slipnetFiltered = remember(nonLanternNodes, isSlipnetMode, slipnetFilter, searchQuery) {
+        if (!isSlipnetMode) return@remember nonLanternNodes
+        val q = searchQuery.trim().lowercase()
+        nonLanternNodes.filter { item ->
+            val isEnc = item.protocolBadge.contains("ENC", ignoreCase = true)
+            val tabOk = when (slipnetFilter) {
+                "plain" -> !isEnc
+                "enc" -> isEnc
+                else -> true
+            }
+            val searchOk = q.isEmpty() ||
+                item.country.lowercase().contains(q) ||
+                item.countryCode.lowercase().contains(q) ||
+                item.city.lowercase().contains(q) ||
+                item.serverName.lowercase().contains(q) ||
+                item.tag.lowercase().contains(q) ||
+                item.serverHost.lowercase().contains(q) ||
+                item.protocolBadge.lowercase().contains(q)
+            tabOk && searchOk
+        }
     }
 
     // Proton filtered flat list (every country & every protocol clearly visible!)
@@ -386,6 +413,126 @@ fun LanternConfigsSheet(
                                 tint = AimobixColors.TextPrimary,
                                 modifier = Modifier.size(15.dp),
                             )
+                        }
+                    }
+                }
+
+                if (isSlipnetMode) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    // Search bar (same shape as the Proton sheet)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.07f))
+                            .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "جستجو در کانفیگ‌ها…",
+                                fontSize = 11.5.sp,
+                                color = AimobixColors.TextSecondary.copy(alpha = 0.72f),
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
+                            cursorBrush = SolidColor(AimobixColors.AmberGold),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(7.dp))
+                    // Channel filter tabs: همه / ساده (بدون کلید) / رمزنگاری‌شده (نیازمند کلید)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val encCount = configs.count { it.protocolBadge.contains("ENC", ignoreCase = true) }
+                            val plainCount = configs.size - encCount
+                            ProtocolFilterChip(
+                                label = "همه (${configs.size})",
+                                selected = slipnetFilter == "all",
+                                accent = AimobixColors.AmberGold,
+                                onClick = { slipnetFilter = "all" },
+                            )
+                            ProtocolFilterChip(
+                                label = "ساده ($plainCount)",
+                                selected = slipnetFilter == "plain",
+                                accent = AimobixColors.ConnectedGreen,
+                                onClick = { slipnetFilter = "plain" },
+                            )
+                            ProtocolFilterChip(
+                                label = "رمزنگاری‌شده ENC ($encCount)",
+                                selected = slipnetFilter == "enc",
+                                accent = Color(0xFFA78BFA),
+                                onClick = { slipnetFilter = "enc" },
+                            )
+                        }
+                    }
+
+                    // «خودکار» — test every config and pick the first that answers.
+                    if (onSlipnetAuto != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (slipnetAutoRunning) {
+                                        AimobixColors.AmberGold.copy(alpha = 0.16f)
+                                    } else {
+                                        Color(0xFF0E7490).copy(alpha = 0.35f)
+                                    },
+                                )
+                                .border(
+                                    0.9.dp,
+                                    if (slipnetAutoRunning) {
+                                        AimobixColors.AmberGold.copy(alpha = 0.65f)
+                                    } else {
+                                        Color(0xFF22D3EE).copy(alpha = 0.70f)
+                                    },
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .clickable(enabled = !slipnetAutoRunning) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSlipnetAuto()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            Text(
+                                text = if (slipnetAutoRunning) "⏳" else "⚡",
+                                fontSize = 15.sp,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (slipnetAutoRunning) "در حال تست خودکار کانفیگ‌ها…" else "تست و انتخاب خودکار",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AimobixColors.TextPrimary,
+                                )
+                                Text(
+                                    text = if (slipnetAutoRunning) {
+                                        "کانفیگ‌ها یک‌به‌یک امتحان می‌شوند؛ اولین تونلی که بالا بیاید انتخاب می‌شود"
+                                    } else {
+                                        "همه را امتحان می‌کند و بهترین/سریع‌ترین را خودش انتخاب می‌کند"
+                                    },
+                                    fontSize = 9.5.sp,
+                                    color = AimobixColors.TextSecondary,
+                                )
+                            }
                         }
                     }
                 }
@@ -974,6 +1121,21 @@ fun LanternConfigsSheet(
                                 color = AimobixColors.TextSecondary,
                             )
                         }
+                    } else if (isSlipnetMode && slipnetFiltered.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (searchQuery.isNotBlank()) "نتیجه‌ای برای «${searchQuery}» نبود"
+                                else if (slipnetFilter == "enc") "هیچ کانفیگ رمزنگاری‌شده‌ای در کش نیست — بروزرسانی بزنید"
+                                else "هیچ کانفیگ ساده‌ای در کش نیست — بروزرسانی بزنید",
+                                fontSize = 12.sp,
+                                color = AimobixColors.TextSecondary,
+                            )
+                        }
                     } else {
                         LazyColumn(
                             modifier = Modifier
@@ -1003,11 +1165,12 @@ fun LanternConfigsSheet(
 
                             // A sheet without Lantern groups still lists other engines'
                             // profiles as ordinary independently selectable rows.
-                            if (nonLanternNodes.isNotEmpty()) {
+                            val visibleNonLantern = if (isSlipnetMode) slipnetFiltered else nonLanternNodes
+                            if (visibleNonLantern.isNotEmpty()) {
                                 if (lanternGroups.isNotEmpty()) {
                                     item(key = "other_header") {
                                         Text(
-                                            text = "${copy.configsOtherSection} (${nonLanternNodes.size})",
+                                            text = "${copy.configsOtherSection} (${visibleNonLantern.size})",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = AimobixColors.AmberGold.copy(alpha = 0.88f),
@@ -1015,7 +1178,7 @@ fun LanternConfigsSheet(
                                         )
                                     }
                                 }
-                                items(nonLanternNodes, key = { "other_${it.tag}" }) { node ->
+                                items(visibleNonLantern, key = { "other_${it.tag}" }) { node ->
                                     val title = when {
                                         node.city.isNotBlank() && node.country.isNotBlank() -> "${node.city}, ${node.country}"
                                         node.country.isNotBlank() -> node.country

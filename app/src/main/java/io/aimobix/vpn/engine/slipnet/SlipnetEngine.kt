@@ -30,6 +30,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
@@ -117,35 +120,11 @@ class SlipnetEngine : VpnMethodEngine {
         val port = settings.localPort.takeIf { it in 1..65535 }
             ?: ServerSocket(0).use { it.localPort }
         val log = File(context.cacheDir, "slipnet.log")
-        val args = buildList {
-            add(binary.absolutePath)
-            add("--port"); add("$port")
-            add("--host"); add("127.0.0.1")
-            if (settings.dnsOverride.isNotBlank()) {
-                add("--dns"); add(settings.dnsOverride)
-            }
-            if (settings.directMode) add("--direct")
-            if (settings.maxQuerySize in 1..65535) {
-                add("--max-query-size"); add("${settings.maxQuerySize}")
-            }
-            if (settings.resolverMode in setOf("fast", "reliable")) {
-                add("--resolver-mode"); add(settings.resolverMode)
-            }
-            if (settings.spreadCount in 1..5) {
-                add("--spread-count"); add("${settings.spreadCount}")
-            }
-            if (settings.utls.isNotBlank()) {
-                add("--utls"); add(settings.utls)
-            }
-            add(uri)
-        }
+        val args = buildCliArgs(binary.absolutePath, settings, uri, port)
 
         userStop = false
         VpnStateBus.updateDetail("SlipNet · starting…")
-        val child = ProcessBuilder(args)
-            .redirectErrorStream(true)
-            .redirectOutput(log)
-            .start()
+        val child = cliProcessBuilder(args, log, settings).start()
         process = child
         try {
             // DNS-tunnel handshakes can take a while; the CLI exits fast on a bad
@@ -203,6 +182,14 @@ class SlipnetEngine : VpnMethodEngine {
                 it.name.ifBlank { it.tunnelType.uppercase(Locale.US) }
             } ?: "config"
             running.set(true)
+            // Telegram preview pages are unreachable on a filtered line — but the
+            // tunnel we just brought up carries them fine (the app rides the CLI's
+            // SOCKS listener). Refresh the profile list through it in the background
+            // so the cached list stays fed even where t.me is blocked.
+            scope.launch(Dispatchers.IO) {
+                runCatching { SlipnetSources.syncTelegram(context.applicationContext) }
+                    .onFailure { AppLog.warn(LogCategory.SLIPNET, "Telegram sync via tunnel failed: ${it.message}") }
+            }
             VpnStateBus.updatePingMs(
                 runCatching { TorSocksProbe.measure(port, 20_000) }.getOrDefault(-1L),
             )
@@ -293,18 +280,32 @@ class SlipnetEngine : VpnMethodEngine {
     override suspend fun testServerConfigs(protocolFilter: String) = withContext(Dispatchers.IO) {
         val context = AimobixApp.appContextOrNull ?: return@withContext
         val selected = SlipnetStore.loadSettings(context).selectedProfileId
-        SlipnetStore.loadProfiles(context).forEach { profile ->
-            val item = toItem(profile, selected).copy(isTesting = true)
-            VpnStateBus.updateServerConfig(ID, item)
-            val result = probeProfile(profile)
-            VpnStateBus.updateServerConfig(
-                ID,
-                toItem(profile, selected).copy(
-                    delayMs = result.first,
-                    consecutiveFailures = result.second,
-                    isTesting = false,
-                ),
-            )
+        val profiles = SlipnetStore.loadProfiles(context)
+        val gate = kotlinx.coroutines.sync.Semaphore(16)
+        // Mark everyone as testing first so the sheet can show progress.
+        profiles.forEach { profile ->
+            VpnStateBus.updateServerConfig(ID, toItem(profile, selected).copy(isTesting = true))
+        }
+        // Bounded parallelism: a few hundred cached profiles must not probe serially.
+        coroutineScope {
+            profiles.map { profile ->
+                async {
+                    gate.acquire()
+                    val result = try {
+                        probeProfile(profile, 3_000)
+                    } finally {
+                        gate.release()
+                    }
+                    VpnStateBus.updateServerConfig(
+                        ID,
+                        toItem(profile, selected).copy(
+                            delayMs = result.first,
+                            consecutiveFailures = result.second,
+                            isTesting = false,
+                        ),
+                    )
+                }
+            }.forEach { it.await() }
         }
     }
 
@@ -332,6 +333,189 @@ class SlipnetEngine : VpnMethodEngine {
         if (id != settings.selectedProfileId) {
             SlipnetStore.saveSettings(context, settings.copy(selectedProfileId = id))
             publishSnapshot(context)
+        }
+    }
+
+    /**
+     * «تست و انتخاب خودکار»: probes every cached profile (TCP, bounded-parallel),
+     * then asks the top few candidates to actually come up — spawn the CLI, wait
+     * for its SOCKS listener, tear it down — and selects the first that connects.
+     * Falls back to the fastest TCP responder (clearly reported as such) when no
+     * CLI handshake succeeds. Safe to call only while the method is stopped.
+     */
+    suspend fun autoSelectProfile(): String = withContext(Dispatchers.IO) {
+        val context = AimobixApp.appContextOrNull
+            ?: return@withContext "App context is unavailable"
+        if (isRunning()) {
+            return@withContext "ابتدا اتصال فعلی را قطع کنید؛ تست خودکار همزمان با اتصال انجام نمی‌شود"
+        }
+        val settings = SlipnetStore.loadSettings(context)
+        val keySet = settings.configKey.length == 64
+        val profiles = SlipnetStore.loadProfiles(context)
+        if (profiles.isEmpty()) {
+            return@withContext "هیچ کانفیگی موجود نیست؛ ابتدا «بروزرسانی روزانه» را بزنید"
+        }
+        // ENC profiles are undecryptable without a key: skip them unless one is set.
+        val usable = profiles.filter { it.isSupportedByCli && (!it.isEncrypted || keySet) }
+        if (usable.isEmpty()) {
+            return@withContext "هیچ کانفیگ قابل آزمایش نیست — کانفیگ‌های رمزنگاری‌شده بدون کلید " +
+                "قابل استفاده نیستند؛ کلید را در تنظیمات وارد کنید یا کانفیگ ساده بخواهید"
+        }
+        val label: (SlipnetProfile) -> String = { p ->
+            (p.name.ifBlank { p.domain.ifBlank { p.tunnelType } }).take(48)
+        }
+        // Plain profiles can be TCP-probed; ENC payloads carry no readable host, so they
+        // go straight to a CLI handshake attempt (freshness first).
+        val plain = usable.filterNot { it.isEncrypted }
+        val enc = if (keySet) usable.filter { it.isEncrypted }.sortedByDescending { it.lastSeenMs } else emptyList()
+        val gate = kotlinx.coroutines.sync.Semaphore(16)
+        val online = if (plain.isEmpty()) {
+            emptyList()
+        } else {
+            val scored = coroutineScope {
+                plain.map { profile ->
+                    async {
+                        gate.acquire()
+                        try {
+                            profile to probeProfile(profile, 3_000)
+                        } finally {
+                            gate.release()
+                        }
+                    }
+                }.awaitAll()
+            }
+            scored.filter { it.second.first > 0 }.sortedBy { it.second.first }
+        }
+        if (online.isEmpty() && enc.isEmpty()) {
+            return@withContext "هیچ‌یک از ${usable.size} کانفیگ پاسخ TCP نداد — احتمالاً همه مرده‌اند؛ بروزرسانی بزنید"
+        }
+        val binary = File(context.applicationInfo.nativeLibraryDir, "libslipnet.so")
+        if (binary.isFile) {
+            // Fastest plain talkers first; fresh ENC configs appended (they cannot be TCP-probed).
+            val handshakeCandidates: List<Pair<SlipnetProfile, Int>> =
+                online.take(2).map { it.first to it.second.first } + enc.take(2).map { it to 0 }
+            for ((candidate, _) in handshakeCandidates) {
+                if (handshakeOnce(context, binary, candidate, settings)) {
+                    SlipnetStore.saveSettings(context, settings.copy(selectedProfileId = candidate.id))
+                    publishSnapshot(context)
+                    return@withContext "وصل شدنی پیدا و انتخاب شد: ${label(candidate)}"
+                }
+            }
+        }
+        if (online.isEmpty()) {
+            return@withContext "هیچ کانفیگی با تونل کامل بالا نیامد — اتصال را دوباره تلاش کنید یا بروزرسانی بزنید"
+        }
+        val (best, probe) = online.first()
+        SlipnetStore.saveSettings(context, settings.copy(selectedProfileId = best.id))
+        publishSnapshot(context)
+        "سریع‌ترین پاسخ‌دهنده انتخاب شد: ${label(best)} (${probe.first}ms) — تونل کامل هنگام اتصال تأیید می‌شود"
+    }
+
+    /** Spawns the CLI on a free port and waits up to [timeoutMs] for the SOCKS listener. */
+    private suspend fun handshakeOnce(
+        context: android.content.Context,
+        binary: File,
+        profile: SlipnetProfile,
+        settings: SlipnetStore.Settings,
+        timeoutMs: Long = 12_000,
+    ): Boolean {
+        val port = ServerSocket(0).use { it.localPort }
+        val args = buildCliArgs(binary.absolutePath, settings, profile.uri, port)
+        val log = File(context.cacheDir, "slipnet-autotest.log")
+        val child = cliProcessBuilder(args, log, settings).start()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        return try {
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (!child.isAlive) return false
+                val up = runCatching {
+                    Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }
+                }.isSuccess
+                if (up) return true
+                delay(200)
+            }
+            false
+        } finally {
+            runCatching { child.destroy() }
+            val exited = runCatching { child.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) }
+                .getOrDefault(true)
+            if (!exited) runCatching { child.destroyForcibly() }
+        }
+    }
+
+    /**
+     * Result of the resolver scan (mirrors the upstream app's "Scan resolvers"
+     * screen): which of the built-in DNS resolver pool actually answers the
+     * tunnel domain for the selected profile.
+     */
+    data class ScanResult(val ok: Boolean, val message: String, val resolvers: List<String>)
+
+    /**
+     * Runs the CLI's `scan` subcommand against [uri] (or the stored selection when
+     * blank) with `--verify` (pubkey e2e from the profile, when present) and the
+     * built-in resolver list. Writes results to a temp file (`--output` also keeps
+     * the CLI non-interactive), then returns the working resolvers.
+     */
+    suspend fun scanResolvers(uri: String = ""): ScanResult = withContext(Dispatchers.IO) {
+        val context = AimobixApp.appContextOrNull
+            ?: return@withContext ScanResult(false, "App context is unavailable", emptyList())
+        val settings = SlipnetStore.loadSettings(context)
+        val binary = File(context.applicationInfo.nativeLibraryDir, "libslipnet.so")
+        if (!binary.isFile) {
+            return@withContext ScanResult(false, "The SlipNet component is not included in this build", emptyList())
+        }
+        val target = uri.trim().ifBlank {
+            val profiles = SlipnetStore.loadProfiles(context)
+            (profiles.firstOrNull { it.id == settings.selectedProfileId }
+                ?: profiles.firstOrNull { it.isSupportedByCli })?.uri.orEmpty()
+        }
+        if (!target.startsWith("slipnet://") && !target.startsWith("slipnet-enc://")) {
+            return@withContext ScanResult(false, "هیچ کانفیگ معتبری انتخاب نشده — ابتدا یک کانفیگ انتخاب کنید", emptyList())
+        }
+        val outFile = File(context.noBackupFilesDir, "slipnet_scan.txt")
+        outFile.delete()
+        val log = File(context.cacheDir, "slipnet-scan.log")
+        val args = buildList {
+            add(binary.absolutePath)
+            add("scan")
+            add("--config"); add(target)
+            add("--verify")
+            add("--timeout"); add("1500")
+            add("--concurrency"); add("200")
+            add("--e2e-timeout"); add("8000")
+            add("--output"); add(outFile.absolutePath)
+        }
+        val child = cliProcessBuilder(args, log, settings).start()
+        val deadline = SystemClock.elapsedRealtime() + 240_000L
+        var exited = false
+        try {
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (!child.isAlive) {
+                    exited = true
+                    break
+                }
+                delay(400)
+            }
+        } finally {
+            if (!exited && child.isAlive) {
+                runCatching { child.destroy() }
+                val drained = runCatching { child.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(true)
+                if (!drained) runCatching { child.destroyForcibly() }
+            }
+        }
+        val resolvers = runCatching {
+            outFile.takeIf { it.isFile }?.readLines()
+                ?.map { it.trim() }
+                ?.filter { it.matches(Regex("^[0-9.]+(:\\d+)?$|^[0-9a-fA-F:]+$")) }
+                ?.distinct()
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        if (resolvers.isNotEmpty()) {
+            ScanResult(true, "${resolvers.size} رزولوور کارآمد پیدا شد", resolvers)
+        } else if (!exited) {
+            ScanResult(false, "مهلت اسکن تمام شد — دوباره تلاش کنید", emptyList())
+        } else {
+            val tail = tailOf(log).takeLast(160)
+            ScanResult(false, "رزولوور کارآمدی پیدا نشد${if (tail.isNotBlank()) " — $tail" else ""}", emptyList())
         }
     }
 
@@ -384,15 +568,84 @@ class SlipnetEngine : VpnMethodEngine {
         }
     }
 
+    private fun cliProcessBuilder(
+        args: List<String>,
+        log: File,
+        settings: SlipnetStore.Settings,
+    ): ProcessBuilder =
+        ProcessBuilder(args).redirectErrorStream(true).redirectOutput(log).apply {
+            // Runtime config key (see scripts/slipnet-cli/key_stub.go): the CLI
+            // reads SLIPNET_CONFIG_KEY from its environment, so slipnet-enc://
+            // profiles decrypt without rebuilding the CLI.
+            if (settings.configKey.length == 64) {
+                environment()["SLIPNET_CONFIG_KEY"] = settings.configKey
+            }
+        }
+
+    private fun buildCliArgs(
+        binaryPath: String,
+        settings: SlipnetStore.Settings,
+        uri: String,
+        port: Int,
+    ): List<String> = buildList {
+        add(binaryPath)
+        add("--port"); add("$port")
+        add("--host"); add("127.0.0.1")
+        if (settings.dnsOverride.isNotBlank()) {
+            add("--dns"); add(settings.dnsOverride)
+        }
+        if (settings.directMode) add("--direct")
+            if (settings.maxQuerySize in 50..65535) {
+                add("--max-query-size"); add("${settings.maxQuerySize}")
+            }
+            if (settings.maxQnameLen in 10..255) {
+                add("--max-qname-len"); add("${settings.maxQnameLen}")
+            }
+        if (settings.resolverMode in setOf("fast", "reliable")) {
+            add("--resolver-mode"); add(settings.resolverMode)
+        }
+        if (settings.spreadCount in 1..5) {
+            add("--spread-count"); add("${settings.spreadCount}")
+        }
+        if (settings.utls.isNotBlank()) {
+            add("--utls"); add(settings.utls)
+        }
+        if (settings.vaydnsRecordType.isNotBlank()) {
+            add("--vaydns-record-type"); add(settings.vaydnsRecordType)
+        }
+        if (settings.vaydnsRps > 0.0) {
+            add("--vaydns-rps"); add(settings.vaydnsRps.toString())
+        }
+        if (settings.vaydnsDnsttCompat) {
+            add("--vaydns-dnstt-compat")
+        }
+        if (settings.vaydnsIdleTimeout > 0) {
+            add("--vaydns-idle-timeout"); add("${settings.vaydnsIdleTimeout}")
+        }
+        if (settings.vaydnsKeepalive > 0) {
+            add("--vaydns-keepalive"); add("${settings.vaydnsKeepalive}")
+        }
+        if (settings.vaydnsUdpTimeout > 0) {
+            add("--vaydns-udp-timeout"); add("${settings.vaydnsUdpTimeout}")
+        }
+        if (settings.vaydnsMaxLabels in 1..63) {
+            add("--vaydns-max-labels"); add("${settings.vaydnsMaxLabels}")
+        }
+        if (settings.vaydnsClientIdSize in 1..64) {
+            add("--vaydns-client-id-size"); add("${settings.vaydnsClientIdSize}")
+        }
+        add(uri)
+    }
+
     /** @return (delayMs, consecutiveFailures) — 0/1 when the profile cannot be probed. */
-    private fun probeProfile(profile: SlipnetProfile): Pair<Int, Int> {
+    private fun probeProfile(profile: SlipnetProfile, timeoutMs: Int = 4_000): Pair<Int, Int> {
         if (profile.domain.isBlank()) return 0 to 1
         val target = profile.port.takeIf { it in 1..65535 } ?: 443
         val started = SystemClock.elapsedRealtime()
         return try {
             Socket().use { socket ->
-                socket.soTimeout = 4_000
-                socket.connect(InetSocketAddress(profile.domain, target), 4_000)
+                socket.soTimeout = timeoutMs
+                socket.connect(InetSocketAddress(profile.domain, target), timeoutMs)
                 val delay = (SystemClock.elapsedRealtime() - started).toInt().coerceAtLeast(1)
                 delay to 0
             }

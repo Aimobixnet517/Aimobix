@@ -40,6 +40,31 @@ internal object SlipnetStore {
         /** Daily [SlipnetUpdateWorker] refresh of the source list. */
         val autoUpdateSources: Boolean = true,
         val lastSyncMs: Long = 0,
+        /**
+         * Optional 64-hex AES key for slipnet-enc:// profiles (passed to the CLI
+         * as SLIPNET_CONFIG_KEY at spawn time — see scripts/slipnet-cli/key_stub.go).
+         * Blank = build-key only (keyless build ⇒ ENC profiles cannot be decrypted).
+         */
+        val configKey: String = "",
+        // ---- Advanced CLI overrides (mirror the app's advanced screen) ----
+        /** `--max-qname-len` for DNSTT/VayDNS; 0 = profile default. */
+        val maxQnameLen: Int = 0,
+        /** `--vaydns-record-type`; blank = profile default (txt). */
+        val vaydnsRecordType: String = "",
+        /** `--vaydns-rps`; 0 = profile default (disabled). */
+        val vaydnsRps: Double = 0.0,
+        /** `--vaydns-dnstt-compat`. */
+        val vaydnsDnsttCompat: Boolean = false,
+        /** `--vaydns-idle-timeout` ms; 0 = profile default. */
+        val vaydnsIdleTimeout: Int = 0,
+        /** `--vaydns-keepalive` s; 0 = profile default. */
+        val vaydnsKeepalive: Int = 0,
+        /** `--vaydns-udp-timeout` ms; 0 = profile default. */
+        val vaydnsUdpTimeout: Int = 0,
+        /** `--vaydns-max-labels`; 0 = profile default. */
+        val vaydnsMaxLabels: Int = 0,
+        /** `--vaydns-client-id-size`; 0 = profile default. */
+        val vaydnsClientIdSize: Int = 0,
     )
 
     fun loadSettings(context: Context): Settings {
@@ -57,6 +82,19 @@ internal object SlipnetStore {
             mtu = prefs.getInt("mtu", 512).coerceIn(128, 9000),
             autoUpdateSources = prefs.getBoolean("auto_update", true),
             lastSyncMs = prefs.getLong("last_sync", 0L),
+            configKey = prefs.getString("config_key", "").orEmpty()
+                .take(64).takeIf { it.length == 64 && it.all { ch -> ch.isDigit() || ch in 'a'..'f' || ch in 'A'..'F' } }
+                .orEmpty(),
+            maxQnameLen = prefs.getInt("max_qname", 0).coerceIn(0, 255),
+            vaydnsRecordType = prefs.getString("vay_record", "").orEmpty()
+                .filter { it.isLetterOrDigit() }.take(16),
+            vaydnsRps = prefs.getString("vay_rps", "0").orEmpty().toDoubleOrNull()?.coerceIn(0.0, 1000.0) ?: 0.0,
+            vaydnsDnsttCompat = prefs.getBoolean("vay_dnstt_compat", false),
+            vaydnsIdleTimeout = prefs.getInt("vay_idle", 0).coerceIn(0, 600000),
+            vaydnsKeepalive = prefs.getInt("vay_keepalive", 0).coerceIn(0, 3600),
+            vaydnsUdpTimeout = prefs.getInt("vay_udp", 0).coerceIn(0, 600000),
+            vaydnsMaxLabels = prefs.getInt("vay_labels", 0).coerceIn(0, 63),
+            vaydnsClientIdSize = prefs.getInt("vay_cid", 0).coerceIn(0, 64),
         )
     }
 
@@ -73,6 +111,16 @@ internal object SlipnetStore {
             .putInt("mtu", settings.mtu)
             .putBoolean("auto_update", settings.autoUpdateSources)
             .putLong("last_sync", settings.lastSyncMs)
+            .putString("config_key", settings.configKey)
+            .putInt("max_qname", settings.maxQnameLen)
+            .putString("vay_record", settings.vaydnsRecordType)
+            .putString("vay_rps", settings.vaydnsRps.toString())
+            .putBoolean("vay_dnstt_compat", settings.vaydnsDnsttCompat)
+            .putInt("vay_idle", settings.vaydnsIdleTimeout)
+            .putInt("vay_keepalive", settings.vaydnsKeepalive)
+            .putInt("vay_udp", settings.vaydnsUdpTimeout)
+            .putInt("vay_labels", settings.vaydnsMaxLabels)
+            .putInt("vay_cid", settings.vaydnsClientIdSize)
             .apply()
     }
 

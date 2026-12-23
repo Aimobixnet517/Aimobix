@@ -2,6 +2,7 @@ package io.aimobix.vpn.engine.slipnet
 
 import android.content.Context
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.tor.TorCountryControl
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.service.AppLog
 import kotlinx.coroutines.Dispatchers
@@ -45,8 +46,81 @@ internal object SlipnetSources {
             "gh-shen", "SHΞN Text-Config", "github",
             "https://raw.githubusercontent.com/shervinofpersia/SlipNet/main/%E2%98%ACSH%CE%9EN%E2%84%A2.txt",
         ),
+        // ---- GitHub mirrors of Telegram SlipNet channels. t.me is filtered in
+        // Iran; these collectors (bots that scrape the channels) carry the same
+        // content over raw.githubusercontent.com, which stays reachable. ----
+        Source(
+            "gh-test-slip", "test-slip (TG parse)", "github",
+            "https://raw.githubusercontent.com/Surfboardv2ray/test-slip/main/tg/config.txt",
+        ),
+        Source(
+            "gh-v2raycollector-azadnet", "V2rayCollector · AzadNet", "github",
+            "https://raw.githubusercontent.com/RaminTabriz/V2rayCollector/main/%F0%9F%93%A1%20telegram/AzadNet/%F0%9F%95%B8%EF%B8%8F%20Slipnet.txt",
+        ),
+        Source(
+            "gh-v2raycollector-v2rayngvpn", "V2rayCollector · v2rayngvpn", "github",
+            "https://raw.githubusercontent.com/RaminTabriz/V2rayCollector/main/%F0%9F%93%A1%20telegram/v2rayngvpn/%F0%9F%95%B8%EF%B8%8F%20Slipnet.txt",
+        ),
+        Source(
+            "gh-slipnet-sub-1", "SLIPNET_SUB 1", "github",
+            "https://raw.githubusercontent.com/mahdiboybird/SLIPNET_SUB/main/slipnet_no1.txt",
+        ),
+        Source(
+            "gh-slipnet-sub-2", "SLIPNET_SUB 2", "github",
+            "https://raw.githubusercontent.com/mahdiboybird/SLIPNET_SUB/main/slipnet_no2.txt",
+        ),
+        Source(
+            "gh-slipnet-sub-3", "SLIPNET_SUB 3", "github",
+            "https://raw.githubusercontent.com/mahdiboybird/SLIPNET_SUB/main/slipnet_no3.txt",
+        ),
+        Source(
+            "gh-slipnet-sub-4", "SLIPNET_SUB 4", "github",
+            "https://raw.githubusercontent.com/mahdiboybird/SLIPNET_SUB/main/slipnet_no4.txt",
+        ),
+        Source(
+            "gh-slipnet-sub-5", "SLIPNET_SUB 5", "github",
+            "https://raw.githubusercontent.com/mahdiboybird/SLIPNET_SUB/main/slipnet_no5.txt",
+        ),
+        Source(
+            "gh-slipnet-sub-6", "SLIPNET_SUB 6", "github",
+            "https://raw.githubusercontent.com/mahdiboybird/SLIPNET_SUB/main/slipnet_no6.txt",
+        ),
+        Source(
+            "gh-slipnet-sub-7", "SLIPNET_SUB 7", "github",
+            "https://raw.githubusercontent.com/mahdiboybird/SLIPNET_SUB/main/slipnet_no7.txt",
+        ),
+        Source(
+            "gh-slipnet-sub-8", "SLIPNET_SUB 8", "github",
+            "https://raw.githubusercontent.com/mahdiboybird/SLIPNET_SUB/main/slipnet_no8.txt",
+        ),
+        Source(
+            "gh-slipnet-sub-9", "SLIPNET_SUB 9", "github",
+            "https://raw.githubusercontent.com/mahdiboybird/SLIPNET_SUB/main/slipnet_no9.txt",
+        ),
+        Source(
+            "gh-slipnet-sub-10", "SLIPNET_SUB 10", "github",
+            "https://raw.githubusercontent.com/mahdiboybird/SLIPNET_SUB/main/slipnet_no10.txt",
+        ),
+        Source(
+            "gh-trust6401", "Trust6401 Collector", "github",
+            "https://raw.githubusercontent.com/Trust6401/slipnet-collector/main/SAZ%F0%9F%8F%B4%E2%80%8D%E2%98%A0%EF%B8%8F.TXT",
+        ),
+        Source(
+            "gh-radikal", "Free-v2ray-Configs", "github",
+            "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/protocols/slipnet-enc.txt",
+        ),
+        Source(
+            "gh-meshky", "Vify (Mr-Meshky)", "github",
+            "https://raw.githubusercontent.com/Mr-Meshky/vify/main/configs/slipnet-enc.txt",
+        ),
+        Source(
+            "gh-vpnclash-speedsvpn", "VpnClashFa · Speeds VPN (TG mirror)", "github",
+            "https://raw.githubusercontent.com/10ium/VpnClashFaCollector/main/src/telegram/Speeds_vpn1/messages.txt",
+        ),
         // ---- Telegram public previews: official channel first, then the config
-        // channels SlipNet's own announcement recommends ----
+        // channels SlipNet's own announcement recommends. These load directly
+        // when SlipNet or Tor is connected (the sync rides their SOCKS port) and
+        // fail cleanly otherwise — the GitHub collectors above mirror them. ----
         Source("tg-official", "@SlipNet_app", "telegram", "https://t.me/s/SlipNet_app"),
         Source("tg-btb", "@Break_The_Barriers", "telegram", "https://t.me/s/Break_The_Barriers"),
         Source("tg-wallweb", "@WallWeb", "telegram", "https://t.me/s/WallWeb"),
@@ -68,16 +142,24 @@ internal object SlipnetSources {
         .followRedirects(true)
         .build()
 
-    /** When SlipNet is up, route the sync through its own tunnel (app UID is excluded from the TUN). */
+    /**
+     * When a tunnel is up, route the sync through SOCKS — the TUN excludes the app
+     * UID, but the engines still run a local SOCKS listener the app can ride.
+     * SlipNet first (the source of truth while it's connected), then Tor (its TUN
+     * excludes the app too; its SOCKS port reaches t.me where the physical line is
+     * filtered). Falls back to direct when neither tunnel is up.
+     */
     private fun activeProxy(): Proxy? {
-        val engine = runCatching { MethodRegistry.engineFor(SlipnetEngine.ID) }.getOrNull() as? SlipnetEngine
-            ?: return null
-        val port = engine.activeSocksPort
-        return if (engine.isRunning() && port in 1..65535) {
-            Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
-        } else {
-            null
+        val slipnet = runCatching { MethodRegistry.engineFor(SlipnetEngine.ID) }.getOrNull() as? SlipnetEngine
+        if (slipnet != null && slipnet.isRunning() && slipnet.activeSocksPort in 1..65535) {
+            return Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", slipnet.activeSocksPort))
         }
+        val tor = runCatching { MethodRegistry.engineFor("tor") as? TorCountryControl }.getOrNull()
+        if (tor != null && tor.isTorConnected) {
+            tor.torSocksPort?.takeIf { it in 1..65535 }
+                ?.let { return Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", it)) }
+        }
+        return null
     }
 
     suspend fun syncAll(context: Context): SyncResult =
@@ -91,6 +173,14 @@ internal object SlipnetSources {
      */
     suspend fun syncGitHub(context: Context): SyncResult =
         sync(context, DEFAULT.filter { it.kind == "github" }, quick = true)
+
+    /**
+     * Telegram preview pages only — meant to run once the SlipNet (or Tor) tunnel
+     * is up, because the sync rides its SOCKS port. On a line where t.me is filtered
+     * this is the reliable way in: the fetch is tunneled, not blocked.
+     */
+    suspend fun syncTelegram(context: Context): SyncResult =
+        sync(context, DEFAULT.filter { it.kind == "telegram" }, quick = true)
 
     /**
      * Fetches the given sources, extracts slipnet:// / slipnet-enc:// URIs and merges

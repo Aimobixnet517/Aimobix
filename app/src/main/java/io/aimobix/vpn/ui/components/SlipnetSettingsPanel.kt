@@ -32,9 +32,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.slipnet.SlipnetEngine
 import io.aimobix.vpn.engine.slipnet.SlipnetProfile
 import io.aimobix.vpn.engine.slipnet.SlipnetSources
 import io.aimobix.vpn.engine.slipnet.SlipnetStore
@@ -53,7 +56,12 @@ import kotlinx.coroutines.withContext
  * mirroring both the upstream app's settings and the CLI flags.
  */
 @Composable
-internal fun SlipnetSettingsPanel(language: AppLanguage, onChanged: () -> Unit) {
+internal fun SlipnetSettingsPanel(
+    language: AppLanguage,
+    onChanged: () -> Unit,
+    onAutoTest: () -> Unit = {},
+    autoTesting: Boolean = false,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val fa = language == AppLanguage.FA
@@ -62,6 +70,10 @@ internal fun SlipnetSettingsPanel(language: AppLanguage, onChanged: () -> Unit) 
     var profiles by remember { mutableStateOf(SlipnetStore.loadProfiles(context)) }
     var syncing by remember { mutableStateOf(false) }
     var syncMessage by remember { mutableStateOf("") }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
+    var scanMessage by remember { mutableStateOf("") }
+    var scanResolvers by remember { mutableStateOf<List<String>>(emptyList()) }
 
     fun persist(next: SlipnetStore.Settings) {
         settings = next
@@ -196,13 +208,44 @@ internal fun SlipnetSettingsPanel(language: AppLanguage, onChanged: () -> Unit) 
 
         // ---------- Profile picker ----------
         SlipnetCard {
-            Text(
-                text = if (fa) "کانفیگ‌ها (پروفایل‌ها)" else "Configs (profiles)",
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = AimobixColors.TextPrimary,
-                modifier = Modifier.padding(bottom = 6.dp),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (fa) "کانفیگ‌ها (پروفایل‌ها)" else "Configs (profiles)",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AimobixColors.TextPrimary,
+                )
+                Text(
+                    text = if (autoTesting) (if (fa) "در حال تست…" else "testing…")
+                    else if (fa) "کانفیگ‌ها را تست و بهترین را انتخاب کن" else "auto-pick",
+                    fontSize = 9.sp,
+                    color = AimobixColors.TextSecondary,
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Button(
+                onClick = onAutoTest,
+                enabled = !autoTesting,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF0E7490),
+                    contentColor = Color.White,
+                    disabledContainerColor = Color.White.copy(alpha = 0.10f),
+                    disabledContentColor = AimobixColors.TextSecondary,
+                ),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(
+                    text = if (autoTesting) (if (fa) "⚡ در حال آزمایش کانفیگ‌ها…" else "⚡ testing configs…")
+                    else if (fa) "⚡ تست و انتخاب خودکار بهترین کانفیگ" else "⚡ Auto-test & pick the best config",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
             if (profiles.isEmpty()) {
                 Text(
                     text = if (fa) {
@@ -293,11 +336,11 @@ internal fun SlipnetSettingsPanel(language: AppLanguage, onChanged: () -> Unit) 
             if (profiles.any { it.isEncrypted }) {
                 Text(
                     text = if (fa) {
-                        "کانفیگ‌های رمزنگاری‌شده (ENC) به کلید رمز بیلد نیاز دارند؛ اگر نسخهٔ شما بدون کلید " +
-                            "ساخته شده باشد، این کانفیگ‌ها هنگام اتصال خطا می‌دهند و باید کانفیگ معمولی انتخاب کنید."
+                        "کانفیگ‌های رمزنگاری‌شده (ENC) فقط با کلید رمز کار می‌کنند — اگر بیلد شما بدون کلید " +
+                            "ساخته شده باشد، کلید را در «تنظیمات اتصال → کلید رمز» وارد کنید تا باز شوند."
                     } else {
-                        "Encrypted (ENC) configs need the build's decryption key; in a keyless build they " +
-                            "fail at connect, so pick a plain config instead."
+                        "Encrypted (ENC) configs only work with the key — in a keyless build, type the key " +
+                            "under «Connection settings → Config key» to unlock them."
                     },
                     fontSize = 9.5.sp,
                     color = AimobixColors.TextSecondary,
@@ -320,6 +363,91 @@ internal fun SlipnetSettingsPanel(language: AppLanguage, onChanged: () -> Unit) 
             }
         }
 
+        // ---------- Resolver scanner (CLI `scan --verify`) ----------
+        SlipnetCard {
+            Text(
+                text = if (fa) "اسکنر رزولوور DNS" else "DNS resolver scanner",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = AimobixColors.TextPrimary,
+            )
+            Text(
+                text = if (fa) {
+                    "سرورهای DNS که با تونل این کانفیگ درست کار می‌کنند را از روی لیست آماده اسکن می‌کند؛ " +
+                        "اگر کانفیگ «وصل می‌شود اما ترافیک رد نمی‌کند» این کار اولین راه‌حل است."
+                } else {
+                    "Probes the bundled resolver pool for the tunnel domain (with pubkey verification). " +
+                        "First aid when a config «connects but no traffic passes»."
+                },
+                fontSize = 9.5.sp,
+                color = AimobixColors.TextSecondary,
+            )
+            Button(
+                onClick = {
+                    if (!scanning) {
+                        scanning = true
+                        scanMessage = ""
+                        scanResolvers = emptyList()
+                        scope.launch {
+                            val engine = MethodRegistry.engineFor(SlipnetEngine.ID) as? SlipnetEngine
+                            val result = engine?.scanResolvers()
+                                ?: SlipnetEngine.ScanResult(false, "SlipNet engine is unavailable", emptyList())
+                            scanResolvers = result.resolvers
+                            scanMessage = result.message
+                            scanning = false
+                        }
+                    }
+                },
+                enabled = !scanning,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF334155),
+                    contentColor = Color.White,
+                    disabledContainerColor = Color.White.copy(alpha = 0.10f),
+                    disabledContentColor = AimobixColors.TextSecondary,
+                ),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(
+                    text = if (scanning) (if (fa) "⏳ در حال اسکن رزولوورها…" else "⏳ scanning resolvers…")
+                    else (if (fa) "🔍 اسکن رزولوورهای این کانفیگ" else "🔍 Scan resolvers for this config"),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            if (scanMessage.isNotBlank()) {
+                Text(
+                    text = scanMessage,
+                    fontSize = 10.sp,
+                    color = if (scanResolvers.isNotEmpty()) AimobixColors.ConnectedGreen else AimobixColors.AmberGold,
+                )
+            }
+            if (scanResolvers.isNotEmpty()) {
+                Text(
+                    text = scanResolvers.take(6).joinToString("  •  "),
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = AimobixColors.TextSecondary,
+                )
+                Button(
+                    onClick = { persist(settings.copy(dnsOverride = scanResolvers.first())) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF0E7490),
+                        contentColor = Color.White,
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(
+                        text = if (fa) "⚡ تنظیم «${scanResolvers.first()}» به‌عنوان DNS Override"
+                        else "⚡ Set ${scanResolvers.first()} as DNS override",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
         // ---------- Connection overrides (CLI flags) ----------
         SlipnetCard {
             Text(
@@ -327,6 +455,21 @@ internal fun SlipnetSettingsPanel(language: AppLanguage, onChanged: () -> Unit) 
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = AimobixColors.TextPrimary,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            SlipnetPasswordField(
+                label = if (fa) "کلید رمز کانفیگ‌های ENC (۶۴ هکس، اختیاری)" else "ENC config key (64 hex, optional)",
+                value = settings.configKey,
+                placeholder = "0123456789abcdef…",
+            ) { persist(settings.copy(configKey = it)) }
+            Text(
+                text = if (fa) {
+                    "اگر کلید رسمی SlipNet را دارید اینجا وارد کنید — کانفیگ‌های رمزنگاری‌شده با آن باز می‌شوند. خالی = بدون کلید."
+                } else {
+                    "Paste the 64-hex SlipNet key here to unlock encrypted configs. Blank = keyless."
+                },
+                fontSize = 9.5.sp,
+                color = AimobixColors.TextSecondary,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
             SlipnetToggle(
@@ -338,8 +481,17 @@ internal fun SlipnetSettingsPanel(language: AppLanguage, onChanged: () -> Unit) 
             SlipnetTextField(
                 label = if (fa) "DNS سفارشی (--dns)" else "Custom DNS (--dns)",
                 value = settings.dnsOverride,
-                placeholder = "1.1.1.1",
+                placeholder = "1.1.1.1 | 1.1.1.1:853 | https://dns.example/dns-query | tls://…",
             ) { persist(settings.copy(dnsOverride = it.trim())) }
+            Text(
+                text = if (fa) {
+                    "IP ‏، یا IP:پورت، یا DoH (https://…) یا DoT (tls://…). ساده‌ترین راه: «اسکنر رزولوور» پایین و «تنظیم به‌عنوان DNS Override»."
+                } else {
+                    "IP, IP:port, DoH (https://…) or DoT (tls://…). Easiest: run the resolver scanner below and tap «Set as DNS override»."
+                },
+                fontSize = 9.sp,
+                color = AimobixColors.TextSecondary,
+            )
 
             Text(
                 text = if (fa) "اندازهٔ کوئری DNS (--max-query-size)" else "DNS query size (--max-query-size)",
@@ -419,6 +571,99 @@ internal fun SlipnetSettingsPanel(language: AppLanguage, onChanged: () -> Unit) 
                 fontSize = 9.5.sp,
                 color = AimobixColors.TextSecondary,
             )
+
+            SlipnetTextField(
+                label = if (fa) "پورت SOCKS محلی (CLI --port؛ ۰ = خودکار)" else "Local SOCKS port (CLI --port; 0 = auto)",
+                value = settings.localPort.takeIf { it > 0 }?.toString().orEmpty(),
+                placeholder = if (fa) "خودکار" else "auto",
+            ) { persist(settings.copy(localPort = it.trim().toIntOrNull()?.coerceIn(0, 65535) ?: 0)) }
+
+            // ---------- Advanced: VayDNS / DNSTT low-level overrides ----------
+            Text(
+                text = if (fa) {
+                    if (showAdvanced) "▲ تنظیمات پیشرفته (VayDNS / DNSTT)" else "▼ تنظیمات پیشرفته (VayDNS / DNSTT)"
+                } else {
+                    if (showAdvanced) "▲ Advanced (VayDNS / DNSTT)" else "▼ Advanced (VayDNS / DNSTT)"
+                },
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AimobixColors.AmberGold,
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .clickable { showAdvanced = !showAdvanced }
+                    .padding(vertical = 4.dp),
+            )
+            if (showAdvanced) {
+                Text(
+                    text = if (fa) {
+                        "اینها مستقیماً به CLI داده می‌شوند؛ فقط اگر کانفیگ مشکل دارد تغییر دهید. «پیش‌فرض» یعنی همان چیزی که کانفیگ می‌گوید."
+                    } else {
+                        "Passed straight to the CLI — tweak only when a config misbehaves. Blank/zero = profile default."
+                    },
+                    fontSize = 9.sp,
+                    color = AimobixColors.TextSecondary,
+                )
+                SlipnetTextField(
+                    label = if (fa) "حداکثر طول Qname ‏(--max-qname-len)" else "Max QNAME length (--max-qname-len)",
+                    value = settings.maxQnameLen.takeIf { it > 0 }?.toString().orEmpty(),
+                    placeholder = if (fa) "پیش‌فرض (≥۱۰)" else "default (≥10)",
+                ) { persist(settings.copy(maxQnameLen = it.trim().toIntOrNull()?.coerceIn(10, 255) ?: 0)) }
+
+                Text(
+                    text = if (fa) "نوع رکورد VayDNS (--vaydns-record-type)" else "VayDNS record type (--vaydns-record-type)",
+                    fontSize = 11.sp,
+                    color = AimobixColors.TextSecondary,
+                )
+                SlipnetChipRow(
+                    options = listOf(
+                        "" to if (fa) "پیش‌فرض" else "Default",
+                        "txt" to "txt", "cname" to "cname", "null" to "null",
+                    ),
+                    selected = settings.vaydnsRecordType,
+                ) { persist(settings.copy(vaydnsRecordType = it)) }
+
+                SlipnetTextField(
+                    label = if (fa) "محدودیت RPS ‏(--vaydns-rps)" else "RPS limit (--vaydns-rps)",
+                    value = settings.vaydnsRps.takeIf { it > 0.0 }?.toString().orEmpty(),
+                    placeholder = "0",
+                ) { persist(settings.copy(vaydnsRps = it.trim().toDoubleOrNull()?.coerceIn(0.0, 1000.0) ?: 0.0)) }
+
+                SlipnetToggle(
+                    title = if (fa) "سازگاری DNSTT (--vaydns-dnstt-compat)" else "DNSTT compatibility (--vaydns-dnstt-compat)",
+                    subtitle = if (fa) "فرمت کوئری سازگار با DNSTT" else "Use DNSTT-compatible query format",
+                    checked = settings.vaydnsDnsttCompat,
+                ) { persist(settings.copy(vaydnsDnsttCompat = it)) }
+
+                SlipnetTextField(
+                    label = if (fa) "Idle timeout میلی‌ثانیه (--vaydns-idle-timeout)" else "Idle timeout ms (--vaydns-idle-timeout)",
+                    value = settings.vaydnsIdleTimeout.takeIf { it > 0 }?.toString().orEmpty(),
+                    placeholder = "0",
+                ) { persist(settings.copy(vaydnsIdleTimeout = it.trim().toIntOrNull()?.coerceIn(0, 600000) ?: 0)) }
+
+                SlipnetTextField(
+                    label = if (fa) "Keepalive ثانیه (--vaydns-keepalive)" else "Keepalive s (--vaydns-keepalive)",
+                    value = settings.vaydnsKeepalive.takeIf { it > 0 }?.toString().orEmpty(),
+                    placeholder = "0",
+                ) { persist(settings.copy(vaydnsKeepalive = it.trim().toIntOrNull()?.coerceIn(0, 3600) ?: 0)) }
+
+                SlipnetTextField(
+                    label = if (fa) "UDP timeout میلی‌ثانیه (--vaydns-udp-timeout)" else "UDP timeout ms (--vaydns-udp-timeout)",
+                    value = settings.vaydnsUdpTimeout.takeIf { it > 0 }?.toString().orEmpty(),
+                    placeholder = "0",
+                ) { persist(settings.copy(vaydnsUdpTimeout = it.trim().toIntOrNull()?.coerceIn(0, 600000) ?: 0)) }
+
+                SlipnetTextField(
+                    label = if (fa) "حداکثر تعداد برچسب (--vaydns-max-labels)" else "Max labels (--vaydns-max-labels)",
+                    value = settings.vaydnsMaxLabels.takeIf { it > 0 }?.toString().orEmpty(),
+                    placeholder = "0",
+                ) { persist(settings.copy(vaydnsMaxLabels = it.trim().toIntOrNull()?.coerceIn(0, 63) ?: 0)) }
+
+                SlipnetTextField(
+                    label = if (fa) "اندازه Client ID (--vaydns-client-id-size)" else "Client ID size (--vaydns-client-id-size)",
+                    value = settings.vaydnsClientIdSize.takeIf { it > 0 }?.toString().orEmpty(),
+                    placeholder = "0",
+                ) { persist(settings.copy(vaydnsClientIdSize = it.trim().toIntOrNull()?.coerceIn(0, 64) ?: 0)) }
+            }
         }
     }
 }
@@ -466,6 +711,46 @@ private fun SlipnetToggle(title: String, subtitle: String, checked: Boolean, onC
                 checkedTrackColor = AimobixColors.ConnectedGreen,
                 uncheckedTrackColor = Color.White.copy(alpha = 0.14f),
             ),
+        )
+    }
+}
+
+@Composable
+private fun SlipnetPasswordField(label: String, value: String, placeholder: String, onValueChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { raw ->
+            // Keep only hex chars; the key is 64 hex chars (32 bytes).
+            onValueChange(raw.filter { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }.take(64))
+        },
+        label = { Text(label, fontSize = 10.5.sp) },
+        placeholder = { Text(placeholder, fontSize = 11.sp, color = AimobixColors.TextSecondary) },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            autoCorrectEnabled = false,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+        textStyle = androidx.compose.ui.text.TextStyle(
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            color = AimobixColors.TextPrimary,
+        ),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Color(0xFF60A5FA),
+            unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
+            focusedTextColor = AimobixColors.TextPrimary,
+            unfocusedTextColor = AimobixColors.TextPrimary,
+            cursorColor = Color(0xFF60A5FA),
+        ),
+    )
+    if (value.isNotBlank() && value.length != 64) {
+        Text(
+            text = "کلید باید دقیقاً ۶۴ حرف هگز باشد (${value.length}/۶۴)",
+            fontSize = 9.5.sp,
+            color = AimobixColors.AmberGold,
+            modifier = Modifier.padding(top = 2.dp),
         )
     }
 }

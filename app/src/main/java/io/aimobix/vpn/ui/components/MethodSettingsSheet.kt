@@ -106,6 +106,8 @@ fun MethodSettingsSheet(
     onTorSettingsChanged: () -> Unit = {},
     onTorReconnect: () -> Unit = {},
     onSlipnetSettingsChanged: () -> Unit = {},
+    onSlipnetAutoTest: () -> Unit = {},
+    slipnetAutoTesting: Boolean = false,
     copy: AimobixCopy,
     onToggleSmartRouting: (Boolean) -> Unit,
     onUpdateProtonSettings: (ProtonSettings) -> Unit,
@@ -268,7 +270,12 @@ fun MethodSettingsSheet(
                     if (activeMethod.id == "tor") {
                         TorSettingsPanel(language = language, onChanged = onTorSettingsChanged, onReconnect = onTorReconnect)
                     } else if (activeMethod.id == io.aimobix.vpn.engine.slipnet.SlipnetEngine.ID) {
-                        SlipnetSettingsPanel(language = language, onChanged = onSlipnetSettingsChanged)
+                        SlipnetSettingsPanel(
+                            language = language,
+                            onChanged = onSlipnetSettingsChanged,
+                            onAutoTest = onSlipnetAutoTest,
+                            autoTesting = slipnetAutoTesting,
+                        )
                     } else if (activeMethod.id == LanternEngine.ID) {
                         // Lantern-specific method settings (Split Tunnel lives in global Settings!)
                         MethodToggleCard(
