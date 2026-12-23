@@ -85,8 +85,10 @@ internal object SlipnetSources {
         val appContext = context.applicationContext
         val httpClient = client()
         val proxy = activeProxy()
-        var added = 0
         var failed = 0
+        // Collected across sources and written once: a busy collector can carry
+        // thousands of URIs, and rewriting the cache per source would stall IO.
+        val collected = ArrayList<SlipnetProfile>(512)
         val seen = HashSet<String>()
         for (source in DEFAULT) {
             val uris = runCatching {
@@ -109,10 +111,10 @@ internal object SlipnetSources {
             }
             if (uris.isNotEmpty()) {
                 val now = System.currentTimeMillis()
-                val parsed = uris.mapNotNull { SlipnetProfile.parse(it, source.id, now) }
-                added += SlipnetStore.upsertProfiles(appContext, parsed)
+                uris.mapNotNullTo(collected) { SlipnetProfile.parse(it, source.id, now) }
             }
         }
+        val added = SlipnetStore.upsertProfiles(appContext, collected)
         val settings = SlipnetStore.loadSettings(appContext)
         val at = System.currentTimeMillis()
         SlipnetStore.saveSettings(appContext, settings.copy(lastSyncMs = at))

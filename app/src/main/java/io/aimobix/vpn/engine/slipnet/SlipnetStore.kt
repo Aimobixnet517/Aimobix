@@ -15,6 +15,9 @@ internal object SlipnetStore {
     private const val PREFS = "aimobix_slipnet_v1"
     private const val PROFILES_FILE = "slipnet_profiles.json"
 
+    /** Upper bound on cached profiles (newest win, selected profile always kept). */
+    private const val MAX_PROFILES = 4000
+
     data class Settings(
         /** Profile id to connect with; blank = first supported profile (auto). */
         val selectedProfileId: String = "",
@@ -141,7 +144,19 @@ internal object SlipnetStore {
                 existing[fresh.id] = fresh.copy(addedMs = old.addedMs)
             }
         }
-        saveProfiles(context, existing.values.sortedByDescending { it.lastSeenMs })
+        // Busy collectors can publish thousands of URIs; keeping the newest slice
+        // bounds the cache file while always retaining the user's picked profile.
+        val selectedId = loadSettings(context).selectedProfileId
+        val ordered = existing.values.sortedByDescending { it.lastSeenMs }
+        val kept = if (ordered.size <= MAX_PROFILES) {
+            ordered
+        } else {
+            ordered.take(MAX_PROFILES).toMutableList().also { list ->
+                ordered.firstOrNull { it.id == selectedId && list.none { keptItem -> keptItem.id == selectedId } }
+                    ?.let { list.add(it) }
+            }
+        }
+        saveProfiles(context, kept)
         return added
     }
 
