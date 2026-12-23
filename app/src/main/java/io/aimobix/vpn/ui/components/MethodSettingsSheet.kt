@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
+import io.aimobix.vpn.engine.AutoEngine
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.aether.AetherEngine
 import io.aimobix.vpn.engine.aether.EchTest
