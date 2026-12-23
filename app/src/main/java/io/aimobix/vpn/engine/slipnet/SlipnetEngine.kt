@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import io.aimobix.vpn.AimobixApp
+import io.aimobix.vpn.engine.core.EngineConfigurationException
 import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.VpnMethodEngine
 import io.aimobix.vpn.engine.tor.TorSocksProbe
@@ -30,6 +31,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -80,23 +82,37 @@ class SlipnetEngine : VpnMethodEngine {
         createBuilder: () -> VpnService.Builder,
         policy: GlobalVpnPolicy,
     ) = withContext(Dispatchers.IO) {
-        check(!running.get() && vpn == null && process == null) { "SlipNet is already running" }
+        if (running.get() || vpn != null || process != null) {
+            throw EngineConfigurationException("SlipNet is already running")
+        }
         val context = vpnService.applicationContext
         val settings = SlipnetStore.loadSettings(context)
+        var uri = SlipnetStore.selectedUri(context, settings)
+        if (uri == null) {
+            // First run / wiped cache: give the GitHub collectors one bounded shot —
+            // raw GitHub is usually reachable even where Telegram is filtered. If it
+            // still finds nothing, fail fast with the actionable message below instead
+            // of looping the caller's automatic retry attempts.
+            AppLog.info(LogCategory.SLIPNET, "SlipNet cache is empty; trying GitHub sources once before failing")
+            runCatching { withTimeoutOrNull(20_000) { SlipnetSources.syncGitHub(context) } }
+            uri = SlipnetStore.selectedUri(context, settings)
+                ?: throw EngineConfigurationException(
+                    "No SlipNet configs yet — open Method Settings and tap «Refresh now / بروزرسانی روزانه» " +
+                        "for the SlipNet sources, then connect again",
+                )
+        }
         val profiles = SlipnetStore.loadProfiles(context)
-        val uri = SlipnetStore.selectedUri(context, settings)
-            ?: error(
-                "No SlipNet configs yet — open Method Settings and tap Refresh sources",
-            )
         val profile = profiles.firstOrNull { it.uri == uri }
         if (profile != null && !profile.isSupportedByCli) {
-            error(
+            throw EngineConfigurationException(
                 "SlipNet tunnel type \"${profile.tunnelType}\" is not supported by this build's CLI " +
                     "(supported: ${SlipnetProfile.SUPPORTED_TYPES.joinToString()})",
             )
         }
         val binary = File(context.applicationInfo.nativeLibraryDir, "libslipnet.so")
-        check(binary.isFile) { "The SlipNet component is not included in this build" }
+        if (!binary.isFile) throw EngineConfigurationException(
+            "The SlipNet component is not included in this build",
+        )
 
         val port = settings.localPort.takeIf { it in 1..65535 }
             ?: ServerSocket(0).use { it.localPort }

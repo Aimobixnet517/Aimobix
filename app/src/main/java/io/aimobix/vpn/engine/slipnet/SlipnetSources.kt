@@ -5,6 +5,9 @@ import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.service.AppLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -57,10 +60,11 @@ internal object SlipnetSources {
         Source("tg-deamnet", "@deamnet", "telegram", "https://t.me/s/deamnet"),
     )
 
-    private fun client(): OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
+    /** `quick=true` keeps first-connect probes snappy: short connect/call budgets. */
+    private fun client(quick: Boolean = false): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(if (quick) 5 else 12, TimeUnit.SECONDS)
+        .readTimeout(if (quick) 10 else 20, TimeUnit.SECONDS)
+        .callTimeout(if (quick) 12 else 30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -76,50 +80,94 @@ internal object SlipnetSources {
         }
     }
 
+    suspend fun syncAll(context: Context): SyncResult =
+        sync(context, DEFAULT, quick = false)
+
     /**
-     * Fetches every source, extracts slipnet:// / slipnet-enc:// URIs and merges
+     * Bounded refresh of only the GitHub collectors — used as a one-shot fallback
+     * on the very first connect, when the cache is empty. Raw GitHub is usually
+     * reachable even where Telegram is filtered, so a fresh install can connect
+     * without the user hunting for the Refresh button first.
+     */
+    suspend fun syncGitHub(context: Context): SyncResult =
+        sync(context, DEFAULT.filter { it.kind == "github" }, quick = true)
+
+    /**
+     * Fetches the given sources, extracts slipnet:// / slipnet-enc:// URIs and merges
      * them into the local cache. Never clears the cache: a fully offline run keeps
      * every previously seen config so connecting still works during an outage.
+     *
+     * Sources are fetched concurrently (bounded): Telegram previews on a filtered
+     * line die on connect timeout, and running 14 of those sequentially would stall
+     * the refresh — and the "Refresh now" button — for minutes.
      */
-    suspend fun syncAll(context: Context): SyncResult = withContext(Dispatchers.IO) {
+    private suspend fun sync(
+        context: Context,
+        sources: List<Source>,
+        quick: Boolean,
+    ): SyncResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        val httpClient = client()
+        val httpClient = client(quick)
         val proxy = activeProxy()
-        var failed = 0
+        val gate = Semaphore(6)
         // Collected across sources and written once: a busy collector can carry
         // thousands of URIs, and rewriting the cache per source would stall IO.
         val collected = ArrayList<SlipnetProfile>(512)
-        val seen = HashSet<String>()
-        for (source in DEFAULT) {
-            val uris = runCatching {
-                val request = Request.Builder()
-                    .url(source.url)
-                    .header("User-Agent", "Aimobix/SlipnetSync")
-                    .build()
-                val call = if (proxy != null) httpClient.newBuilder().proxy(proxy).build().newCall(request)
-                else httpClient.newCall(request)
-                call.execute().use { response ->
-                    if (!response.isSuccessful) error("HTTP ${response.code}")
-                    response.body?.string().orEmpty()
+        coroutineScope {
+            val perSource = sources.map { source ->
+                async {
+                    gate.acquire()
+                    try {
+                        fetchUris(source, httpClient, proxy)
+                    } finally {
+                        gate.release()
+                    }
                 }
-            }.mapCatching { body ->
-                LINK.findAll(body).map { it.value }.filter { seen.add(it) }.toList()
-            }.getOrElse {
-                failed++
-                AppLog.warn(LogCategory.SLIPNET, "SlipNet source ${source.id} failed: ${it.message}")
-                emptyList()
+            }.map { it.await() }
+            val seen = HashSet<String>()
+            var failed = 0
+            for ((source, result) in sources.zip(perSource)) {
+                result.getOrNull()?.let { uris ->
+                    uris.filter { seen.add(it) }.forEach { uri ->
+                        SlipnetProfile.parse(uri, source.id, System.currentTimeMillis())
+                            ?.let(collected::add)
+                    }
+                } ?: run {
+                    failed++
+                }
             }
-            if (uris.isNotEmpty()) {
-                val now = System.currentTimeMillis()
-                uris.mapNotNullTo(collected) { SlipnetProfile.parse(it, source.id, now) }
-            }
+            val added = SlipnetStore.upsertProfiles(appContext, collected)
+            val settings = SlipnetStore.loadSettings(appContext)
+            val at = System.currentTimeMillis()
+            SlipnetStore.saveSettings(appContext, settings.copy(lastSyncMs = at))
+            val total = SlipnetStore.loadProfiles(appContext).size
+            AppLog.info(
+                LogCategory.SLIPNET,
+                "SlipNet sync: +$added new, $total total, $failed source(s) failed",
+            )
+            SyncResult(added = added, total = total, failedSources = failed, atMs = at)
         }
-        val added = SlipnetStore.upsertProfiles(appContext, collected)
-        val settings = SlipnetStore.loadSettings(appContext)
-        val at = System.currentTimeMillis()
-        SlipnetStore.saveSettings(appContext, settings.copy(lastSyncMs = at))
-        val total = SlipnetStore.loadProfiles(appContext).size
-        AppLog.info(LogCategory.SLIPNET, "SlipNet sync: +$added new, $total total, $failed source(s) failed")
-        SyncResult(added = added, total = total, failedSources = failed, atMs = at)
+    }
+
+    /** Fetches one source and returns its raw slipnet URIs; logs and returns null on failure. */
+    private fun fetchUris(
+        source: Source,
+        httpClient: OkHttpClient,
+        proxy: Proxy?,
+    ): Result<List<String>> = runCatching {
+        val request = Request.Builder()
+            .url(source.url)
+            .header("User-Agent", "Aimobix/SlipnetSync")
+            .build()
+        val call = if (proxy != null) httpClient.newBuilder().proxy(proxy).build().newCall(request)
+        else httpClient.newCall(request)
+        call.execute().use { response ->
+            if (!response.isSuccessful) error("HTTP ${response.code}")
+            response.body?.string().orEmpty()
+        }
+    }.mapCatching { body ->
+        LINK.findAll(body).map { it.value }.toList()
+    }.onFailure {
+        AppLog.warn(LogCategory.SLIPNET, "SlipNet source ${source.id} failed: ${it.message}")
     }
 }

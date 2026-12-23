@@ -19,6 +19,7 @@ import io.aimobix.vpn.R
 import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.engine.core.DnsFailoverManager
+import io.aimobix.vpn.engine.core.EngineConfigurationException
 import io.aimobix.vpn.engine.core.EngineStartGate
 import io.aimobix.vpn.engine.core.runAbandonable
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
@@ -386,7 +387,10 @@ class AimobixVpnService : VpnService() {
                         runCatching { stopEngine(methodId) }
                         val retryable = !deadlineHit && startAttempt < MAX_START_RETRIES &&
                             !userDisconnected && ownedMethodId == methodId &&
-                            !desc.contains("permission", ignoreCase = true)
+                            !desc.contains("permission", ignoreCase = true) &&
+                            // Deterministic config problems (empty cache, unsupported
+                            // type, missing core) never fix themselves by retrying.
+                            failure !is EngineConfigurationException
                         if (!retryable) throw failure
                         startAttempt++
                         ConnectTrace.record("Auto-retry $startAttempt/$MAX_START_RETRIES after: $desc")
@@ -728,7 +732,12 @@ class AimobixVpnService : VpnService() {
         while (cur != null && depth < 3) {
             val kind = cur::class.java.simpleName.ifBlank { "Error" }
             val msg = cur.message?.takeIf { it.isNotBlank() }
-            parts.add(if (msg != null) "$kind: $msg" else kind)
+            // A configuration error is written for the user, not for logging —
+            // surface it without the class-name prefix (e.g. in the error banner).
+            parts.add(
+                if (cur is EngineConfigurationException && msg != null) msg
+                else if (msg != null) "$kind: $msg" else kind,
+            )
             cur = cur.cause
             depth++
         }
