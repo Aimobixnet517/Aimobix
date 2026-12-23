@@ -705,7 +705,7 @@ class AetherEngine : VpnMethodEngine {
         private val TUNNEL_DNS = listOf("1.1.1.1", "8.8.8.8")
 
         /** Budget for the post-serving exit round-trip before a rung counts as working. */
-        private const val EXIT_PROBE_MS = 10_000L
+        private const val EXIT_PROBE_MS = 10_000
 
         private const val TAIL_LINES = 80
         private const val GRACEFUL_EXIT_MS = 250L
