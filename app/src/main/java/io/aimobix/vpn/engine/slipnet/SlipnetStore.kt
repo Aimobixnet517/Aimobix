@@ -160,12 +160,18 @@ internal object SlipnetStore {
         return added
     }
 
-    /** The URI to hand the CLI: explicit selection, else the first supported profile. */
+    /**
+     * The URI to hand the CLI: explicit selection, else the first profile that works
+     * without secrets. Plain configs are preferred over encrypted ones because a
+     * keyless build cannot decrypt slipnet-enc:// links at all.
+     */
     fun selectedUri(context: Context, settings: Settings = loadSettings(context)): String? {
         val profiles = loadProfiles(context)
         if (profiles.isEmpty()) return null
         settings.selectedProfileId.takeIf { id -> profiles.any { it.id == id } }
             ?.let { id -> return profiles.first { it.id == id }.uri }
-        return profiles.firstOrNull { it.isSupportedByCli }?.uri ?: profiles.first().uri
+        return profiles.firstOrNull { it.isSupportedByCli && !it.isEncrypted }?.uri
+            ?: profiles.firstOrNull { it.isSupportedByCli }?.uri
+            ?: profiles.first().uri
     }
 }

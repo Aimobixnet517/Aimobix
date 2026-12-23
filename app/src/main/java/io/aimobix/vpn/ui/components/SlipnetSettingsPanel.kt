@@ -228,7 +228,9 @@ internal fun SlipnetSettingsPanel(language: AppLanguage, onChanged: () -> Unit) 
                 ) {
                     RadioButton(
                         selected = settings.selectedProfileId == profile.id ||
-                            (settings.selectedProfileId.isBlank() && profile == profiles.firstOrNull { it.isSupportedByCli }),
+                            (settings.selectedProfileId.isBlank() &&
+                                profile == profiles.firstOrNull { it.isSupportedByCli && !it.isEncrypted }
+                                    ?: profiles.firstOrNull { it.isSupportedByCli }),
                         onClick = { persist(settings.copy(selectedProfileId = profile.id)) },
                     )
                     Column(modifier = Modifier.weight(1f)) {
