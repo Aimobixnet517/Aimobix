@@ -545,7 +545,12 @@ fun HomeScreen(
             LiveTelemetryChart(
                 // Tor's own SOCKS probe measures the VPN; the telemetry sampler
                 // must not substitute the app's excluded direct network route.
-                snapshot = if (vpnState.activeMethodId == "tor" || vpnState.activeMethodId == "mozilla") telemetry.copy(currentPingMs = vpnState.lastPingMs) else telemetry,
+                // SlipNet joins Tor/Mozilla: its app UID is excluded from the TUN, so only
+                // the engine's own SOCKS probe reflects the tunnel's real RTT.
+                snapshot = if (
+                    vpnState.activeMethodId == "tor" || vpnState.activeMethodId == "mozilla" ||
+                    vpnState.activeMethodId == "slipnet"
+                ) telemetry.copy(currentPingMs = vpnState.lastPingMs) else telemetry,
                 isConnected = isConnected,
                 copy = copy,
             )

@@ -318,6 +318,7 @@ enum class LogCategory(val tag: String) {
     CORE("CORE"),
     PROTON("PRT"),
     MOZILLA("MZA"),
+    SLIPNET("SLP"),
 }
 
 data class LogEntry(

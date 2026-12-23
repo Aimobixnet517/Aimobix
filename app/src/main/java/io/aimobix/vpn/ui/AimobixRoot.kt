@@ -63,6 +63,7 @@ import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.slipnet.SlipnetEngine
 import io.aimobix.vpn.engine.lantern.LanternServers
 import io.aimobix.vpn.engine.proton.ProtonApiClient
 import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
@@ -269,6 +270,14 @@ fun AimobixRoot(
                     // The app UID bypasses the VPN: query only through the Tor SOCKS listener.
                     val engine = MethodRegistry.engineFor("tor") as? io.aimobix.vpn.engine.tor.TorEngine
                     engine?.readExitIp()?.getOrNull() ?: IpInfo(errorMessage = "Tor exit IP is not available yet")
+                } else if (vpnState.phase == ConnectionPhase.CONNECTED &&
+                    vpnState.activeMethodId == SlipnetEngine.ID
+                ) {
+                    // Same exclusion as Tor: the app's direct sockets are the physical line,
+                    // so the exit address is read only through SlipNet's SOCKS listener.
+                    val engine = MethodRegistry.engineFor(SlipnetEngine.ID) as? SlipnetEngine
+                    engine?.readExitIp()?.getOrNull()
+                        ?: IpInfo(errorMessage = "SlipNet exit IP is not available yet")
                 } else if (mozillaConnected) {
                     val engine = MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine
                     var exit: IpInfo? = null
@@ -735,10 +744,15 @@ fun AimobixRoot(
                 },
                 onTestAll = when {
                     isProtonSelected -> { protocolFilter -> AimobixVpnService.testServers(context, ProtonEngine.ID, protocolFilter) }
+                    // SlipNet profiles are probed by a TCP reachability check per row.
+                    settings.selectedMethodId == SlipnetEngine.ID ->
+                        { protocolFilter -> AimobixVpnService.testServers(context, SlipnetEngine.ID, protocolFilter) }
                     else -> null
                 },
                 onTestSingle = when {
                     isProtonSelected -> { tag -> AimobixVpnService.testSingleServer(context, ProtonEngine.ID, tag) }
+                    settings.selectedMethodId == SlipnetEngine.ID ->
+                        { tag -> AimobixVpnService.testSingleServer(context, SlipnetEngine.ID, tag) }
                     else -> null
                 },
                 onExportOvpn = if (isProtonSelected) {
@@ -822,6 +836,11 @@ fun AimobixRoot(
                 mozillaSettings = settings.mozillaSettings,
                 onTorSettingsChanged = {
                     if (isConnected && vpnState.activeMethodId == "tor") pendingSettingsRestart = true
+                },
+                onSlipnetSettingsChanged = {
+                    if (isConnected && vpnState.activeMethodId == SlipnetEngine.ID) {
+                        pendingSettingsRestart = true
+                    }
                 },
                 onTorReconnect = {
                     pendingSettingsRestart = false

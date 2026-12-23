@@ -688,6 +688,56 @@ jobs:
             app/libs/iptproxy-shaded.aar
           key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/extract-tor-geoip.py', 'scripts/shade-iptproxy-aar.py') }}
 
+      - name: Restore cached pinned SlipNet CLI
+        id: slipnet-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: app/build/generated/aimobix-slipnet/jni
+          key: slipnet-cli-v2.5.6-${{ runner.os }}
+
+      - name: Set up Go for SlipNet CLI
+        if: steps.slipnet-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: false
+
+      - name: Build pinned SlipNet CLI for Android
+        if: steps.slipnet-cache.outputs.cache-hit != 'true'
+        env:
+          SLIPNET_REF: v2.5.6
+        run: |
+          set -euo pipefail
+          OUT="${GITHUB_WORKSPACE}/app/build/generated/aimobix-slipnet/jni"
+          mkdir -p "${OUT}/arm64-v8a" "${OUT}/armeabi-v7a"
+          # The CLI's go.mod replaces its tunnel deps with sibling git submodules,
+          # so a shallow recursive clone of the pinned tag is required.
+          rm -rf /tmp/slipnet-src
+          git clone --depth 1 --branch "${SLIPNET_REF}" \
+            --recurse-submodules --shallow-submodules \
+            https://github.com/anonvector/SlipNet /tmp/slipnet-src
+          cd /tmp/slipnet-src/cli
+          for abi in arm64-v8a armeabi-v7a; do
+            case "$abi" in
+              arm64-v8a) goarch=arm64 ;;
+              *) goarch=arm ;;
+            esac
+            # Pure-Go CLI: no cgo needed, so no NDK toolchain for the target ABI.
+            # Named lib*.so so Android extracts it to nativeLibraryDir, where
+            # SlipnetEngine exec's it (same route as the SNI component).
+            CGO_ENABLED=0 GOOS=android GOARCH="${goarch}" \
+              go build -trimpath -ldflags "-s -w" \
+              -o "${OUT}/${abi}/libslipnet.so" .
+          done
+          ls -l "${OUT}"/*/libslipnet.so
+
+      - name: Save pinned SlipNet CLI
+        if: steps.slipnet-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: app/build/generated/aimobix-slipnet/jni
+          key: slipnet-cli-v2.5.6-${{ runner.os }}
+
       - name: Set up Go for Tor transports
         if: steps.tor-cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
@@ -862,7 +912,7 @@ jobs:
               assert all(z.getinfo(n).compress_type == 0 for n in names if n == 'resources.arsc')
               mos = [n for n in names if n.startswith('lib/') and n.endswith('libmozgo.so')]
               for abi in [x for x in want.split(',') if x]:
-                  for lib in ('libciadpi.so', 'libtor.so'):
+                  for lib in ('libciadpi.so', 'libtor.so', 'libslipnet.so'):
                       assert f'lib/{abi}/{lib}' in names, f'{path}: lib/{abi}/{lib} missing'
               assert mos, f'{path}: libmozgo.so missing from APK (shade did not ship): {sorted(n for n in names if n.endswith(".so"))[:12]}'
               for n in mos:

@@ -422,6 +422,33 @@ fun MozillaGlassBadge(size: Dp = 38.dp) {
     }
 }
 
+/** SlipNet glass badge: the upstream bird artwork on a green→red themed lens. */
+@Composable
+fun SlipnetGlassBadge(size: Dp = 38.dp) {
+    val palette = AimobixColors.ActivePalette
+    // SlipNet's green/white/red identity blended onto the active theme's palette
+    val top = androidx.compose.ui.graphics.lerp(palette.bright, Color(0xFF2FBF60), 0.45f)
+    val bottom = androidx.compose.ui.graphics.lerp(palette.deep, Color(0xFFD40000), 0.45f)
+    val glow = androidx.compose.ui.graphics.lerp(palette.primary, Color(0xFFFFFFFF), 0.35f)
+    Box(modifier = Modifier.size(size)) {
+        GlassIconBadge(
+            accentTop = top,
+            accentBottom = bottom,
+            glowColor = glow,
+            size = size,
+        ) { /* lens only — the artwork overlays it */ }
+        Image(
+            painter = painterResource(io.aimobix.vpn.R.drawable.ic_method_slipnet),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(size)
+                .padding(size * 0.10f)
+                .clip(RoundedCornerShape(percent = 30)),
+        )
+    }
+}
+
 /** Sculpted 3D Server Configs glass icon (for Configs tab & sheet). */
 @Composable
 fun ConfigsGlassBadge(

@@ -44,6 +44,19 @@ licenses apply:
   The Kotlin JNI bridge (`Tun2Socks.kt`) is a thin binding to the upstream native API.
 - **Aimobix change:** `socks5.udp: 'reject'` answers UDP with ICMP port unreachable (used with Tor, which carries no UDP).
 
+## 4a. SlipNet (`anonvector/SlipNet`)
+- **URL:** https://github.com/anonvector/SlipNet
+- **License:** GNU Affero General Public License v3.0 (AGPL-3.0)
+- **Usage in Aimobix:** CI builds the unmodified upstream command-line tunnel client
+  (tag `v2.5.6`, built from source with `go build` for `arm64`/`arm`) into
+  `libslipnet.so` and ships it as-is. Aimobix only execs that binary and bridges its
+  local SOCKS5 listener into the VPN tunnel — no upstream UI assets or interface designs
+  are copied, and the binary is not modified.
+- **Source availability:** the corresponding source of the bundled binary is the pinned
+  upstream tag above. Because the CLI is AGPL-3.0, anyone who redistributes builds of
+  Aimobix that include `libslipnet.so` must also honor the AGPL-3.0 source-offer terms
+  for that component.
+
 ## 5. Licensing Note for Releases
 Because `liblantern.aar` (built from `getlantern/lantern`) is licensed under GPLv3, any combined APK
 distributed with `liblantern.aar` bundled must comply with GPLv3 source-availability obligations and

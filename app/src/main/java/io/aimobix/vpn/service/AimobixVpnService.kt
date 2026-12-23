@@ -359,6 +359,8 @@ class AimobixVpnService : VpnService() {
                                 // dnstt walks a resolver scan and several slow batches after the fast
                                 // transports fail; 900 s was consumed before the tunnel could finish.
                                 "tor" -> 1_800_000L
+                                // SlipNet DNS tunnels share Tor's slow-handshake profile.
+                                "slipnet" -> 900_000L
                                 else -> SpeedConfigProfile.CONNECT_TIMEOUT_MS
                             },
                             onDeadline = {
@@ -408,7 +410,10 @@ class AimobixVpnService : VpnService() {
                         }
                     }
                     LiveTelemetryTracker.start(
-                        probeAppRoute = methodId != MozillaEngine.ID && methodId != "tor",
+                        // SlipNet excludes the app UID from its TUN (the CLI must not loop),
+                        // so a direct app-route probe would measure the physical line, not the tunnel.
+                        probeAppRoute = methodId != MozillaEngine.ID && methodId != "tor" &&
+                            methodId != "slipnet",
                     ) {
                         if (methodId == LanternEngine.ID) {
                             requestDnsFailover(this@AimobixVpnService)

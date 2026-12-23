@@ -106,6 +106,9 @@ class AimobixApp : Application() {
         if (current.dailyEngineSync) {
             EngineUpdateWorker.schedule(this)
         }
+        // SlipNet's own worker checks its per-method toggle inside doWork, so the
+        // schedule survives the user flipping the setting on after app start.
+        io.aimobix.vpn.worker.SlipnetUpdateWorker.schedule(this)
         if (current.blockAds) {
             AdBlockUpdateWorker.schedule(this)
         }
