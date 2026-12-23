@@ -166,8 +166,7 @@ jobs:
             # install — "App not installed as package appears to be invalid", only
             # visible on the phone (CI's ELF audit flagged libmozgo.so=0x1000).
             # CGO_LDFLAGS is appended to each cgo external link — the same recipe
-            # prepare-aether-engine.sh uses for the psiphon helper and
-            # build-lantern-aar.sh for liblantern.
+            # build-lantern-aar.sh uses for liblantern.
             export CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
             # Bound classes land in package `mobile` (liblantern.aar uses lantern.io.*,
             # so no clash there); the gomobile SUPPORT classes are always package `go`
@@ -711,46 +710,6 @@ jobs:
             app/libs/iptproxy-shaded.aar
           key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/extract-tor-geoip.py', 'scripts/shade-iptproxy-aar.py') }}
 
-      - name: Restore cached Aether engine
-        id: aether-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: app/build/generated/aimobix-aether
-          key: aether-engine-${{ hashFiles('scripts/prepare-aether-engine.sh') }}
-
-      - name: Set up Rust for the Aether engine
-        if: steps.aether-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
-
-      - name: Set up Go for the Psiphon helper
-        if: steps.aether-cache.outputs.cache-hit != 'true'
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.26.x"
-          cache: false
-
-      - name: Build Aether engine (Rust, cargo-ndk)
-        if: steps.aether-cache.outputs.cache-hit != 'true'
-        run: |
-          set -o pipefail
-          echo "rustc: $(rustc --version 2>/dev/null || echo none) | cargo: $(cargo --version 2>/dev/null || echo none)"
-          if ! bash scripts/prepare-aether-engine.sh 2>&1 | tee /tmp/aether-build.log; then
-            tail -n 60 /tmp/aether-build.log
-            # Always surface the tail: a grep that matches nothing used to leave the
-            # annotation empty and the real compiler error invisible.
-            echo "::error title=Aether engine build failed::$(tail -n 40 /tmp/aether-build.log | tr '\n' '|' | tr -d '\r' | cut -c1-3500)"
-            exit 1
-          fi
-
-      - name: Save Aether engine
-        if: steps.aether-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: app/build/generated/aimobix-aether
-          key: aether-engine-${{ hashFiles('scripts/prepare-aether-engine.sh') }}
-
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -903,7 +862,7 @@ jobs:
               assert all(z.getinfo(n).compress_type == 0 for n in names if n == 'resources.arsc')
               mos = [n for n in names if n.startswith('lib/') and n.endswith('libmozgo.so')]
               for abi in [x for x in want.split(',') if x]:
-                  for lib in ('libciadpi.so', 'libtor.so', 'libaether.so', 'libpsiphon-tunnel-core.so'):
+                  for lib in ('libciadpi.so', 'libtor.so'):
                       assert f'lib/{abi}/{lib}' in names, f'{path}: lib/{abi}/{lib} missing'
               assert mos, f'{path}: libmozgo.so missing from APK (shade did not ship): {sorted(n for n in names if n.endswith(".so"))[:12]}'
               for n in mos:

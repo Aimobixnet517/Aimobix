@@ -14,7 +14,6 @@ val hasLanternAar = lanternAarFile.exists()
 val mozillaCoreAarFile = file("libs/core.aar")
 val hasMozillaCoreAar = mozillaCoreAarFile.exists()
 val torGenerated = file("build/generated/aimobix-tor")
-val aetherGenerated = file("build/generated/aimobix-aether")
 val torPtAar = file("libs/iptproxy-shaded.aar")
 val hasTorCore = torPtAar.isFile && file("${torGenerated}/compat/java/org/torproject/jni/TorService.java").isFile &&
     file("${torGenerated}/jni/arm64-v8a/libtor.so").isFile && file("${torGenerated}/jni/armeabi-v7a/libtor.so").isFile
@@ -124,8 +123,6 @@ android {
                 jniLibs.srcDir("${torGenerated}/jni")
                 assets.srcDir("${torGenerated}/assets")
             }
-            // Aether engine (libaether.so + libc++_shared.so) built by scripts/prepare-aether-engine.sh.
-            jniLibs.srcDir("${aetherGenerated}/jni")
         }
     }
 

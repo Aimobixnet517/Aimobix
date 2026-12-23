@@ -91,7 +91,6 @@ import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
 import io.aimobix.vpn.ui.components.CircularBottomDock
 import io.aimobix.vpn.ui.components.LanternConfigsSheet
-import io.aimobix.vpn.engine.aether.AetherEngine
 import io.aimobix.vpn.ui.components.MethodSettingsSheet
 import io.aimobix.vpn.ui.components.MozillaBrowserSignIn
 import io.aimobix.vpn.ui.components.MozillaAccountsDialog
@@ -270,17 +269,6 @@ fun AimobixRoot(
                     // The app UID bypasses the VPN: query only through the Tor SOCKS listener.
                     val engine = MethodRegistry.engineFor("tor") as? io.aimobix.vpn.engine.tor.TorEngine
                     engine?.readExitIp()?.getOrNull() ?: IpInfo(errorMessage = "Tor exit IP is not available yet")
-                } else if (vpnState.phase == ConnectionPhase.CONNECTED && vpnState.activeMethodId == AetherEngine.ID) {
-                    // Aether excludes the app from its own TUN as well: only its SOCKS sees the exit.
-                    val engine = MethodRegistry.engineFor(AetherEngine.ID) as? AetherEngine
-                    var exit: IpInfo? = null
-                    repeat(8) { attempt ->
-                        if (exit == null) {
-                            exit = engine?.readExitIp()?.getOrNull()
-                            if (exit == null && attempt < 7) delay(2_000)
-                        }
-                    }
-                    exit ?: IpInfo(errorMessage = "Aether exit IP is not available yet")
                 } else if (mozillaConnected) {
                     val engine = MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine
                     var exit: IpInfo? = null
@@ -540,17 +528,6 @@ fun AimobixRoot(
                                 MethodRegistry.descriptorFor(vpnState.activeMethodId).localizedName(settings.language)
                             else null,
                             activeMethod = activeMethod,
-                            aetherExitCountry = settings.aetherSettings.exitLoc,
-                            aetherSettings = settings.aetherSettings,
-                            onSelectAetherExit = { code ->
-                                preferencesStore.setAetherSettings(settings.aetherSettings.copy(exitLoc = code))
-                                if (isConnected && vpnState.activeMethodId == AetherEngine.ID) pendingSettingsRestart = true
-                            },
-                            aetherExitMode = settings.aetherSettings.exitMode,
-                            onSelectAetherExitMode = { mode ->
-                                preferencesStore.setAetherSettings(settings.aetherSettings.copy(exitMode = mode))
-                                if (isConnected && vpnState.activeMethodId == AetherEngine.ID) pendingSettingsRestart = true
-                            },
                             configCount = serverConfigs.size,
                             isTestingConfigs = isTestingConfigs,
                             protonState = protonState,
@@ -843,11 +820,6 @@ fun AimobixRoot(
                 protonState = protonState,
                 isProtonConnected = isConnected && isProtonSelected,
                 mozillaSettings = settings.mozillaSettings,
-                aetherSettings = settings.aetherSettings,
-                onUpdateAetherSettings = { updated ->
-                    preferencesStore.setAetherSettings(updated)
-                    if (isConnected && vpnState.activeMethodId == AetherEngine.ID) pendingSettingsRestart = true
-                },
                 onTorSettingsChanged = {
                     if (isConnected && vpnState.activeMethodId == "tor") pendingSettingsRestart = true
                 },

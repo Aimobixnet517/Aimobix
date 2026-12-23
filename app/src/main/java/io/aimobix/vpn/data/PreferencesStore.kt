@@ -9,7 +9,6 @@ import io.aimobix.vpn.model.AppSettings
 import io.aimobix.vpn.model.DnsConfig
 import io.aimobix.vpn.model.DnsMode
 import io.aimobix.vpn.model.LogCategory
-import io.aimobix.vpn.model.AetherSettings
 import io.aimobix.vpn.model.MozillaSettings
 import io.aimobix.vpn.model.ProtonSettings
 import io.aimobix.vpn.service.AppLog
@@ -65,20 +64,6 @@ class PreferencesStore(context: Context) {
             transport = prefs.getString(KEY_MOZ_TRANSPORT, "auto") ?: "auto",
             ipVersion = prefs.getString(KEY_MOZ_IPVER, "auto") ?: "auto",
         )
-        val aether = AetherSettings(
-            protocol = prefs.getString(KEY_AET_PROTOCOL, "auto") ?: "auto",
-            scanMode = prefs.getString(KEY_AET_SCAN, "balanced") ?: "balanced",
-            ipVersion = prefs.getString(KEY_AET_IPVER, "4") ?: "4",
-            noize = prefs.getString(KEY_AET_NOIZE, "off") ?: "off",
-            fragment = prefs.getBoolean(KEY_AET_FRAGMENT, true),
-            ech = prefs.getBoolean(KEY_AET_ECH, false),
-            quickReconnect = prefs.getBoolean(KEY_AET_QUICK, true),
-            masqueSni = prefs.getString(KEY_AET_SNI, "").orEmpty(),
-            exitLoc = prefs.getString(KEY_AET_EXIT, "").orEmpty(),
-            exitMode = prefs.getString(KEY_AET_EXIT_MODE, "warp").orEmpty().ifBlank { "warp" },
-            echDomain = prefs.getString(KEY_AET_ECH_DOMAIN, "").orEmpty(),
-            echDns = prefs.getString(KEY_AET_ECH_DNS, "").orEmpty(),
-        )
         return AppSettings(
             language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),
             smartRouting = prefs.getBoolean(KEY_SMART_ROUTING, true),
@@ -88,7 +73,6 @@ class PreferencesStore(context: Context) {
             dnsConfig = dns,
             protonSettings = proton,
             mozillaSettings = mozilla,
-            aetherSettings = aether,
             autoRefreshIp = prefs.getBoolean(KEY_AUTO_IP, true),
             dailyEngineSync = prefs.getBoolean(KEY_DAILY_SYNC, true),
             // Full auto is the default now; the two historical defaults (and a stored
@@ -196,25 +180,6 @@ class PreferencesStore(context: Context) {
             .apply()
         _settings.value = readSettings()
         AppLog.info(LogCategory.VPN, "Mozilla settings saved")
-    }
-
-    fun setAetherSettings(aether: AetherSettings) {
-        prefs.edit()
-            .putString(KEY_AET_PROTOCOL, aether.protocol)
-            .putString(KEY_AET_SCAN, aether.scanMode)
-            .putString(KEY_AET_IPVER, aether.ipVersion)
-            .putString(KEY_AET_NOIZE, aether.noize)
-            .putBoolean(KEY_AET_FRAGMENT, aether.fragment)
-            .putBoolean(KEY_AET_ECH, aether.ech)
-            .putBoolean(KEY_AET_QUICK, aether.quickReconnect)
-            .putString(KEY_AET_SNI, aether.masqueSni.trim())
-            .putString(KEY_AET_EXIT, aether.exitLoc.trim())
-            .putString(KEY_AET_EXIT_MODE, aether.exitMode)
-            .putString(KEY_AET_ECH_DOMAIN, aether.echDomain.trim())
-            .putString(KEY_AET_ECH_DNS, aether.echDns.trim())
-            .apply()
-        _settings.value = readSettings()
-        AppLog.info(LogCategory.AETHER, "Aether settings saved (proto=${aether.protocol} scan=${aether.scanMode} noize=${aether.noize} fragment=${aether.fragment})")
     }
 
     fun setSelectedMethod(methodId: String) {
@@ -358,18 +323,6 @@ class PreferencesStore(context: Context) {
     private const val KEY_MOZ_DNS_CUSTOM = "moz_dns_custom"
     private const val KEY_MOZ_TRANSPORT = "moz_transport"
     private const val KEY_MOZ_IPVER = "moz_ipver"
-        private const val KEY_AET_PROTOCOL = "aet_protocol"
-        private const val KEY_AET_SCAN = "aet_scan"
-        private const val KEY_AET_IPVER = "aet_ipver"
-        private const val KEY_AET_NOIZE = "aet_noize"
-        private const val KEY_AET_FRAGMENT = "aet_fragment"
-        private const val KEY_AET_ECH = "aet_ech"
-        private const val KEY_AET_QUICK = "aet_quick"
-        private const val KEY_AET_SNI = "aet_sni"
-        private const val KEY_AET_EXIT = "aet_exit"
-        private const val KEY_AET_EXIT_MODE = "aet_exit_mode"
-        private const val KEY_AET_ECH_DOMAIN = "aet_ech_domain"
-        private const val KEY_AET_ECH_DNS = "aet_ech_dns"
         private const val KEY_AUTO_IP = "auto_ip"
         private const val KEY_DAILY_SYNC = "daily_sync"
         private const val KEY_METHOD_ID = "selected_method"

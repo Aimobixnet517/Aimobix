@@ -276,44 +276,6 @@ data class MozillaSettings(
 )
 
 /**
- * Aether method settings (engine flags). Every option maps 1:1 onto the engine's own
- * CLI, so what the sheet shows is what the process actually runs.
- */
-data class AetherSettings(
-    /** "auto" walks masque → masque(h2) → wireguard → gool until one tunnel serves. */
-    val protocol: String = "auto",
-    /** turbo | balanced | thorough | verified | ironclad. */
-    val scanMode: String = "balanced",
-    /** 4 | 6 | dual. */
-    val ipVersion: String = "4",
-    /** off | light | firewall | balanced | gfw | aggressive. */
-    val noize: String = "off",
-    /** TLS ClientHello fragmentation — the option that matters most on Iranian ISPs. */
-    val fragment: Boolean = true,
-    /** Encrypted Client Hello on MASQUE/WARP handshakes. */
-    val ech: Boolean = false,
-    /** Re-use the last working gateway instead of rescanning on every connect. */
-    val quickReconnect: Boolean = true,
-    /** MASQUE server names (comma list); blank = the engine's own list. */
-    val masqueSni: String = "",
-    /** Exit-country filter ("DE,SE" or "!IR"); blank = any exit. */
-    val exitLoc: String = "",
-    /** Which transport carries the exit: warp (engine direct), psiphon or tor. */
-    val exitMode: String = "warp",
-    /**
-     * ECH key source when [ech] is on: blank = `--ech auto` (ask the resolver),
-     * otherwise the domain named with `--ech-domain`.
-     */
-    val echDomain: String = "",
-    /**
-     * Resolver `--ech auto` asks for the key (`--ech-dns`): blank = the engine's
-     * udp://1.1.1.1 default, which Iranian networks usually block — the presets
-     * ship reachable DoH endpoints for that reason.
-     */
-    val echDns: String = "",
-)
-
-/**
  * Shared global policy injected into Lantern, Proton VPN, AND every future VPN method so
  * AdBlock, DNS, Split Tunnel app routing, and Auto MTU work uniformly with zero drift.
  */
@@ -325,7 +287,6 @@ data class GlobalVpnPolicy(
     val dnsConfig: DnsConfig = DnsConfig(),
     val protonSettings: ProtonSettings = ProtonSettings(),
     val mozillaSettings: MozillaSettings = MozillaSettings(),
-    val aetherSettings: AetherSettings = AetherSettings(),
 ) {
     /** Effective excluded packages for VpnService.Builder. */
     fun effectiveExcludedPackages(selfPackage: String): Set<String> {
@@ -357,7 +318,6 @@ enum class LogCategory(val tag: String) {
     CORE("CORE"),
     PROTON("PRT"),
     MOZILLA("MZA"),
-    AETHER("AET"),
 }
 
 data class LogEntry(
@@ -377,7 +337,6 @@ data class AppSettings(
     val dnsConfig: DnsConfig = DnsConfig(),
     val protonSettings: ProtonSettings = ProtonSettings(),
     val mozillaSettings: MozillaSettings = MozillaSettings(),
-    val aetherSettings: AetherSettings = AetherSettings(),
     val autoRefreshIp: Boolean = true,
     val dailyEngineSync: Boolean = true,
     val selectedMethodId: String = "lantern",
@@ -394,6 +353,5 @@ data class AppSettings(
         dnsConfig = dnsConfig,
         protonSettings = protonSettings,
         mozillaSettings = mozillaSettings,
-        aetherSettings = aetherSettings,
     )
 }
