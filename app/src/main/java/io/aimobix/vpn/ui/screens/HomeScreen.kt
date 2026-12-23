@@ -58,7 +58,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberCoroutineScope
-import io.aimobix.vpn.engine.AutoEngine
 import io.aimobix.vpn.engine.aether.AetherEngine
 import io.aimobix.vpn.engine.aether.ExitCountryProbe
 import io.aimobix.vpn.model.AetherSettings
@@ -429,7 +428,7 @@ fun HomeScreen(
             // (WARP direct, Psiphon or Tor), then the country. The engine enforces the
             // country through the tunnel on every connect; an unsatisfiable one reverts
             // to Automatic after the connect instead of blocking forever.
-            if (activeMethod.id == AetherEngine.ID || activeMethod.id == AutoEngine.ID) {
+            if (activeMethod.id == AetherEngine.ID) {
                 Spacer(modifier = Modifier.height(10.dp))
                 var exitOpen by remember { mutableStateOf(false) }
                 val fa = language == AppLanguage.FA
@@ -457,8 +456,10 @@ fun HomeScreen(
                         modifier = Modifier.padding(bottom = 5.dp),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // WARP is not offered as its own transport chip: the engine runs
+                        // warp/wg inside its protocol ladder (user request, 2026-12-23).
+                        // Tapping the selected chip returns to that default (value "warp").
                         listOf(
-                            "warp" to if (fa) "وارپ" else "WARP",
                             "psiphon" to if (fa) "سایفون" else "Psiphon",
                             "tor" to if (fa) "تور" else "Tor",
                         ).forEach { (mode, label) ->
@@ -476,7 +477,7 @@ fun HomeScreen(
                                     )
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectAetherExitMode(mode)
+                                        onSelectAetherExitMode(if (selected) "warp" else mode)
                                     }
                                     .padding(horizontal = 13.dp, vertical = 7.dp),
                             )

@@ -94,7 +94,9 @@ class PreferencesStore(context: Context) {
             // Full auto is the default now; the two historical defaults (and a stored
             // pre-auto choice) migrate to it, deliberate Tor/Proton/Mozilla stays.
             selectedMethodId = when (val stored = prefs.getString(KEY_METHOD_ID, null)) {
-                null, "", "lantern", "aether" -> "auto"
+                // The full-auto tab was removed (user request, 2026-12-23); its stored
+                // selection falls back to the original default. Everything else is kept.
+                null, "", "auto" -> "lantern"
                 else -> stored
             },
             themeId = prefs.getString(KEY_THEME_ID, "amber") ?: "amber",

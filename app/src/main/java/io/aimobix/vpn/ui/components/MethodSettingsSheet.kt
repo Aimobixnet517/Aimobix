@@ -66,7 +66,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
-import io.aimobix.vpn.engine.AutoEngine
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.aether.AetherEngine
 import io.aimobix.vpn.engine.aether.EchTest
@@ -903,7 +902,7 @@ fun MethodSettingsSheet(
                                 color = AimobixColors.TextSecondary,
                             )
                         }
-                    } else if (activeMethod.id == AetherEngine.ID || activeMethod.id == AutoEngine.ID) {
+                    } else if (activeMethod.id == AetherEngine.ID) {
                         // Every toggle maps 1:1 onto an engine flag (see AetherArgs);
                         // saved locally, applied on the next connect.
                         val isFa = language == AppLanguage.FA

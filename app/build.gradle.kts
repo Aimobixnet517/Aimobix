@@ -65,7 +65,7 @@ android {
         targetSdk = 36
         versionCode = aimobixVersionCode
         // Keep the user-facing version clean; versionCode still increases for updates.
-        versionName = "1.0.0"
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

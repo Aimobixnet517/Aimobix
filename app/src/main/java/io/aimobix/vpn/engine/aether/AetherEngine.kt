@@ -255,9 +255,12 @@ class AetherEngine : VpnMethodEngine {
         else -> false
     }
 
-    /** TUN-side DNS: the user's plain resolvers when set, else the public pair. */
+    /**
+     * TUN-side DNS: foreign resolvers FIRST (see the [TUNNEL_DNS] rationale at the
+     * engine argv); the user's own plain resolvers remain as fallback.
+     */
     private fun tunDns(policy: GlobalVpnPolicy): List<String> =
-        plainDns(policy).ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
+        (TUNNEL_DNS + plainDns(policy)).distinct().take(4)
 
     private fun applyApps(builder: VpnService.Builder, policy: GlobalVpnPolicy, context: Context) {
         val self = context.packageName
@@ -293,6 +296,17 @@ class AetherEngine : VpnMethodEngine {
         )
         return file
     }
+
+    /**
+     * A SOCKS that accepts connections proves nothing about the exit: the handshake can
+     * stay alive while the actual flow is black-holed. Ask for a real TCP round-trip to
+     * the IP-echo host through the engine's own proxy; only then is the rung a winner.
+     */
+    private fun probeExit(port: Int): Boolean = runCatching {
+        TorSocksProbe.connect(port, IP_ECHO_HOST, 443, EXIT_PROBE_MS).close()
+    }.onFailure {
+        AppLog.warn(LogCategory.AETHER, "exit probe failed: ${it.message}")
+    }.isSuccess
 
     // ------------------------------------------------------------------ smart automatic
 
@@ -506,7 +520,10 @@ class AetherEngine : VpnMethodEngine {
             AppLog.warn(LogCategory.AETHER, note)
             VpnStateBus.updateDetail("Aether · $note")
         }
-        val dns = plainDns(policy)
+        // Foreign resolvers first: every one of these queries rides the tunnel, so a
+        // clean answer is reachable — while Iranian resolvers (Shecan & co) keep
+        // poisoning blocked names like instagram.com even through a working tunnel.
+        val dns = (TUNNEL_DNS + plainDns(policy)).distinct().take(4)
 
         // The Psiphon helper ships as libpsiphon-tunnel-core.so (jniLibs only keeps lib*.so);
         // the engine spawns it as a program, so it needs the exec bit like libaether.so.
@@ -564,7 +581,11 @@ class AetherEngine : VpnMethodEngine {
                 )
                 val proc = runCatching { spawn(context, args) }.getOrElse { throw it }
                 val serving = waitServing(proc, budget, activePort)
-                if (serving) {
+                // The serving marker only proves the LOCAL listener is up. Verify a real
+                // round-trip leaves through the exit before trusting this rung — a
+                // black-holed handshake must fall through to the next protocol.
+                val exitOk = serving && withContext(Dispatchers.IO) { probeExit(activePort) }
+                if (exitOk) {
                     lastProtocol = protoLabel
                     if (automatic) {
                         netFingerprint?.let { fp ->
@@ -577,7 +598,9 @@ class AetherEngine : VpnMethodEngine {
                     break
                 }
                 lastError = fatalLine
-                    ?: if (!proc.isAlive) {
+                    ?: if (serving) {
+                        "SOCKS serves but the exit is unreachable (traffic black-holed)"
+                    } else if (!proc.isAlive) {
                         "engine exited (code ${runCatching { proc.exitValue() }.getOrDefault(-1)})"
                     } else {
                         "no tunnel within ${budget / 1000}s"
@@ -677,6 +700,12 @@ class AetherEngine : VpnMethodEngine {
     companion object {
         const val ID = "aether"
         private const val ENGINE_BINARY = "libaether.so"
+
+        /** Clean foreign pair every in-tunnel query prefers (rides the tunnel, uncensored). */
+        private val TUNNEL_DNS = listOf("1.1.1.1", "8.8.8.8")
+
+        /** Budget for the post-serving exit round-trip before a rung counts as working. */
+        private const val EXIT_PROBE_MS = 10_000L
 
         private const val TAIL_LINES = 80
         private const val GRACEFUL_EXIT_MS = 250L

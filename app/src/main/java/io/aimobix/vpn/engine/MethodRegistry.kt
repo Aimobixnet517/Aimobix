@@ -12,8 +12,6 @@ import io.aimobix.vpn.engine.proton.ProtonEngine
 object MethodRegistry {
 
     private val engines: List<VpnMethodEngine> = listOf(
-        // First tab = full auto: walks every other engine on this network until one serves.
-        AutoEngine(),
         LanternEngine(),
         ProtonEngine(),
         // Mozilla: bundled core.aar + hev-socks5-tunnel (preview stub reports unavailable).

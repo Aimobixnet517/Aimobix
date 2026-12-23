@@ -20,10 +20,6 @@ on:
         description: "Build real liblantern.aar from getlantern/lantern before Gradle build"
         type: boolean
         default: true
-      publish_release:
-        description: "Publish this build as Aimobix 1.0.0"
-        type: boolean
-        default: false
 
 # Pinned armanlife/arman-vpn-client commit whose Go core (core/mobile) is bound
 # with gomobile into app/libs/core.aar for the Mozilla method.
@@ -974,29 +970,34 @@ jobs:
             echo "::notice title=APK SHA256::${NAME} ${SUM}"
           done < dist-apks/SHA256SUMS.txt
 
-      - name: Publish arm64-v8a, armeabi-v7a & universal APKs on Draft Release v1.0.0-draft
+      - name: Publish arm64-v8a, armeabi-v7a & universal APKs on Draft Release v1.1.0
         if: ${{ github.event_name == 'push' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           Vc="${{ github.run_number }}"
-          TAG="v1.0.0-draft-${Vc}"
+          # ONE living draft for the 1.1 line (user request, 2026-12-23): every build
+          # replaces this draft's assets instead of minting another per-build draft.
+          TAG="v1.1.0"
           ARM64="Aimobix-arm64-v8a.apk"
           V7A="Aimobix-armeabi-v7a.apk"
           UNIVERSAL="Aimobix-universal.apk"
           # The checksums ride in the release body: a sideloader can verify the bytes
           # before installing when a proxy or a flaky link mangles the download.
-          NOTES="Aimobix 1.0.0 — Draft Vc${Vc} (arm64-v8a / armeabi-v7a / universal)
+          NOTES="Aimobix 1.1.0 — Draft Vc${Vc} (arm64-v8a / armeabi-v7a / universal)
 
           SHA256 (verify before install):
           $(cat dist-apks/SHA256SUMS.txt)"
-          # Each build has its own draft; never remove an existing release.
-          gh release create "${TAG}" \
+          if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              --draft --target "${GITHUB_SHA}" \
+              --title "Aimobix 1.1.0" --notes "${NOTES}"
+          fi
+          gh release upload "${TAG}" \
             "dist-apks/${ARM64}" "dist-apks/${V7A}" "dist-apks/${UNIVERSAL}" \
-            dist-apks/SHA256SUMS.txt \
-            --draft --prerelease --target "${GITHUB_SHA}" \
-            --title "Draft Vc${Vc}" --notes "${NOTES}"
+            dist-apks/SHA256SUMS.txt --clobber
+          gh release edit "${TAG}" --notes "${NOTES}" >/dev/null
           # The bytes GitHub stores must be the bytes CI signed: compare its digest
           # against the local checksum, so a bad upload can never ship silently.
           for FILE in "${ARM64}" "${V7A}" "${UNIVERSAL}"; do
@@ -1012,26 +1013,13 @@ jobs:
           done
           echo "::notice title=Draft Release::Published ${ARM64}, ${V7A}, ${UNIVERSAL}"
 
-      - name: Publish requested public release
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-            set -euo pipefail
-            # idempotent: v1.0.0 usually already exists (an earlier publish) —
-            # gh release create would fail and leave the stale APKs in place.
-            gh release delete v1.0.0 --yes || true
-            gh release create v1.0.0 \
-              dist-apks/Aimobix-arm64-v8a.apk \
-              dist-apks/Aimobix-armeabi-v7a.apk \
-              dist-apks/Aimobix-universal.apk \
-              dist-apks/SHA256SUMS.txt \
-              --target "${GITHUB_SHA}" --title "Aimobix 1.0.0" --notes ""
+      # Public publishing was removed on user request (2026-12-23): every CI build
+      # lands on the single v1.1.0 DRAFT above; going public is a manual decision.
 
       - name: Upload Aimobix APKs (arm64-v8a, armeabi-v7a, universal)
         uses: actions/upload-artifact@v4
         with:
-          name: aimobix-v1.0.0-draft-apks
+          name: aimobix-v1.1.0-draft-apks
           path: |
             dist-apks/*.apk
             dist-apks/SHA256SUMS.txt
