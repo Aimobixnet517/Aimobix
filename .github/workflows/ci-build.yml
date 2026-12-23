@@ -707,16 +707,32 @@ jobs:
         env:
           SLIPNET_REF: v2.5.6
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          LOG=/tmp/slipnet-build.log
+          : > "$LOG"
+          # 4-space indented body keeps the heredoc-free YAML block scalar valid.
+          fail() {
+            echo "::error title=SlipNet build failed::$1"
+            echo "----- last log lines -----"
+            tail -20 "$LOG" || true
+            exit 1
+          }
           OUT="${GITHUB_WORKSPACE}/app/build/generated/aimobix-slipnet/jni"
           mkdir -p "${OUT}/arm64-v8a" "${OUT}/armeabi-v7a"
-          # The CLI's go.mod replaces its tunnel deps with sibling git submodules,
-          # so a shallow recursive clone of the pinned tag is required.
           rm -rf /tmp/slipnet-src
-          git clone --depth 1 --branch "${SLIPNET_REF}" \
-            --recurse-submodules --shallow-submodules \
-            https://github.com/anonvector/SlipNet /tmp/slipnet-src
-          cd /tmp/slipnet-src/cli
+          git clone --quiet --depth 1 --branch "${SLIPNET_REF}" \
+            https://github.com/anonvector/SlipNet /tmp/slipnet-src >>"$LOG" 2>&1 \
+            || fail "clone of ${SLIPNET_REF} failed: $(tail -2 "$LOG" | tr '\n' ' ')"
+          cd /tmp/slipnet-src
+          # Only the Go tunnel deps the CLI's go.mod replaces are needed; the two
+          # Rust submodules stay untouched (no shallow flags: submodule commits are
+          # pinned to specific SHAs, which a shallow fetch may not be able to get).
+          git submodule update --init --recursive dnstt noizdns vaydns vaydns-mobile \
+            >>"$LOG" 2>&1 \
+            || fail "submodule update failed: $(tail -3 "$LOG" | tr '\n' ' ')"
+          cd cli
+          go version >>"$LOG" 2>&1 || fail "go is unavailable"
+          head -3 go.mod >>"$LOG" 2>&1
           for abi in arm64-v8a armeabi-v7a; do
             case "$abi" in
               arm64-v8a) goarch=arm64 ;;
@@ -727,7 +743,8 @@ jobs:
             # SlipnetEngine exec's it (same route as the SNI component).
             CGO_ENABLED=0 GOOS=android GOARCH="${goarch}" \
               go build -trimpath -ldflags "-s -w" \
-              -o "${OUT}/${abi}/libslipnet.so" .
+              -o "${OUT}/${abi}/libslipnet.so" . >>"$LOG" 2>&1 \
+              || fail "go build ${abi} failed: $(tail -3 "$LOG" | tr '\n' ' ')"
           done
           ls -l "${OUT}"/*/libslipnet.so
 
