@@ -706,6 +706,10 @@ jobs:
         if: steps.slipnet-cache.outputs.cache-hit != 'true'
         env:
           SLIPNET_REF: v2.5.6
+          # Optional: upstream embeds its slipnet-enc:// decryption key at build time.
+          # When the secret exists, encrypted profiles work; otherwise the CLI build
+          # stays keyless and only plain slipnet:// configs can be opened.
+          SLIPNET_CONFIG_KEY: ${{ secrets.SLIPNET_CONFIG_ENCRYPTION_KEY }}
         run: |
           set -uo pipefail
           LOG=/tmp/slipnet-build.log
@@ -733,6 +737,17 @@ jobs:
           cd cli
           go version >>"$LOG" 2>&1 || fail "go is unavailable"
           head -3 go.mod >>"$LOG" 2>&1
+          # cli/embed_resolvers.go has //go:embed resolvers.txt, which upstream's
+          # Makefile fills from the app's bundled resolver list before building.
+          cp ../app/src/main/res/raw/resolvers.txt resolvers.txt \
+            || fail "resolver list is missing from the clone"
+          LDFLAGS="-s -w -X main.version=${SLIPNET_REF}"
+          if [ -n "${SLIPNET_CONFIG_KEY:-}" ]; then
+            LDFLAGS="${LDFLAGS} -X main.configKey=${SLIPNET_CONFIG_KEY}"
+            echo "config key: embedded" >>"$LOG"
+          else
+            echo "config key: absent (plain slipnet:// only)" >>"$LOG"
+          fi
           for abi in arm64-v8a armeabi-v7a; do
             case "$abi" in
               arm64-v8a) goarch=arm64 ;;
@@ -742,7 +757,7 @@ jobs:
             # Named lib*.so so Android extracts it to nativeLibraryDir, where
             # SlipnetEngine exec's it (same route as the SNI component).
             CGO_ENABLED=0 GOOS=android GOARCH="${goarch}" \
-              go build -trimpath -ldflags "-s -w" \
+              go build -trimpath -ldflags "${LDFLAGS}" \
               -o "${OUT}/${abi}/libslipnet.so" . >>"$LOG" 2>&1 \
               || fail "go build ${abi} failed: $(tail -3 "$LOG" | tr '\n' ' ')"
           done

@@ -292,6 +292,20 @@ internal fun SlipnetSettingsPanel(language: AppLanguage, onChanged: () -> Unit) 
                     }
                 }
             }
+            if (profiles.any { it.isEncrypted }) {
+                Text(
+                    text = if (fa) {
+                        "کانفیگ‌های رمزنگاری‌شده (ENC) به کلید رمز بیلد نیاز دارند؛ اگر نسخهٔ شما بدون کلید " +
+                            "ساخته شده باشد، این کانفیگ‌ها هنگام اتصال خطا می‌دهند و باید کانفیگ معمولی انتخاب کنید."
+                    } else {
+                        "Encrypted (ENC) configs need the build's decryption key; in a keyless build they " +
+                            "fail at connect, so pick a plain config instead."
+                    },
+                    fontSize = 9.5.sp,
+                    color = AimobixColors.TextSecondary,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
             if (profiles.any { !it.isSupportedByCli }) {
                 Text(
                     text = if (fa) {
