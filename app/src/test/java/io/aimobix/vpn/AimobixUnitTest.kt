@@ -48,9 +48,11 @@ import org.junit.Test
 class AimobixUnitTest {
 
     @Test
-    fun methodRegistry_startsWithLantern() {
+    fun methodRegistry_startsWithAutoFullWalk() {
         assertTrue(MethodRegistry.methods.isNotEmpty())
-        assertEquals(LanternEngine.ID, MethodRegistry.methods.first().id)
+        // Full auto leads the roster; Lantern stays right behind it.
+        assertEquals(io.aimobix.vpn.engine.AutoEngine.ID, MethodRegistry.methods.first().id)
+        assertEquals(LanternEngine.ID, MethodRegistry.methods[1].id)
         assertEquals("Lantern", MethodRegistry.descriptorFor(LanternEngine.ID).nameEn)
     }
 
@@ -840,8 +842,8 @@ class AimobixUnitTest {
             MethodRegistry.methods.none { it.id == DnsScannerEngine.ID },
         )
         assertEquals(
-            "Unknown ids fall back to the first (Lantern) engine",
-            LanternEngine.ID,
+            "Unknown ids fall back to the first (Auto) engine",
+            io.aimobix.vpn.engine.AutoEngine.ID,
             MethodRegistry.engineFor(DnsScannerEngine.ID).descriptor.id,
         )
         assertTrue(MethodRegistry.engineFor(LanternEngine.ID).capabilities.isVpnTunnel)
