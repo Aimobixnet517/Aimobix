@@ -749,14 +749,16 @@ jobs:
             echo "config key: absent (plain slipnet:// only)" >>"$LOG"
           fi
           for abi in arm64-v8a armeabi-v7a; do
+            # 32-bit android/arm requires external (cgo) linking, so the v7a build
+            # targets pure-Go linux/arm instead: with CGO_ENABLED=0 that binary is
+            # fully static and runs unchanged on Android (no libc dependency).
             case "$abi" in
-              arm64-v8a) goarch=arm64 ;;
-              *) goarch=arm ;;
+              arm64-v8a) goos=android goarch=arm64 ;;
+              *) goos=linux goarch=arm ;;
             esac
-            # Pure-Go CLI: no cgo needed, so no NDK toolchain for the target ABI.
             # Named lib*.so so Android extracts it to nativeLibraryDir, where
             # SlipnetEngine exec's it (same route as the SNI component).
-            CGO_ENABLED=0 GOOS=android GOARCH="${goarch}" \
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
               go build -trimpath -ldflags "${LDFLAGS}" \
               -o "${OUT}/${abi}/libslipnet.so" . >>"$LOG" 2>&1 \
               || fail "go build ${abi} failed: $(tail -3 "$LOG" | tr '\n' ' ')"
