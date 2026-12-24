@@ -92,8 +92,10 @@ internal fun GoogleScriptSettingsPanel(
 
     val dateFmt = remember { SimpleDateFormat("MM/dd HH:mm", Locale.US) }
 
+    // The host settings sheet already provides vertical scroll; a nested
+    // verticalScroll here crashes with infinity-max-height constraints.
     Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // ── وضعیت کلی ───────────────────────────────────────────
