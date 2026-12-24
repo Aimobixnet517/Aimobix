@@ -946,6 +946,12 @@ jobs:
           # before installing when a proxy or a flaky link mangles the download.
           NOTES="Aimobix 1.1.0 — Draft Vc${Vc} (arm64-v8a / armeabi-v7a / universal)
 
+          کدام APK؟ / Which APK:
+          - Aimobix-arm64-v8a.apk — برای تقریباً همهٔ گوشی‌های مدرن (۶۴ بیتی)؛ اگر قبل‌تر همین نسخه را نصب داشتی همان را آپدیت کن
+          - Aimobix-universal.apk — شامل هر دو ABI؛ اگر مطمئن نیستی این را بگیر (برای نصب تازه)
+          - Aimobix-armeabi-v7a.apk — فقط گوشی‌های ۳۲ بیتی
+          نسخهٔ برنامه همیشه رو به رشد است؛ اگر «App not installed» گرفتی یعنی نسخهٔ قدیمی با امضای دیگر نصب است → اول برنامه را حذف کن، بعد این را نصب کن.
+
           SHA256 (verify before install):
           $(cat dist-apks/SHA256SUMS.txt)"
           if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
