@@ -505,7 +505,7 @@ object AdBlockRepository {
         val error: String?,
     )
 
-    private fun fetchSource(source: BlocklistSource): SourceResult = try {
+    private fun fetchSource(source: BlocklistSource): SourceResult {
         // Primary, then the CDN mirror — one dead host must not take the source down.
         val candidates = listOfNotNull(source.url, source.mirrorUrl?.takeIf { it != source.url })
         var body: okhttp3.ResponseBody? = null
@@ -541,26 +541,28 @@ object AdBlockRepository {
         if (body == null) {
             return SourceResult(source, null, error ?: "unreachable")
         }
-        val collected = try {
-            val list = ArrayList<String>(4096)
-            var bytesRead = 0L
-            body.byteStream().bufferedReader(Charsets.UTF_8).useLines { lines ->
-                for (line in lines) {
-                    bytesRead += line.length + 1
-                    if (bytesRead > MAX_SINGLE_SOURCE_BYTES) break
-                    val domain = parseBlocklistLine(line) ?: continue
-                    list.add(domain)
-                    if (list.size >= MAX_DOMAINS) break
+        return try {
+            val collected = try {
+                val list = ArrayList<String>(4096)
+                var bytesRead = 0L
+                body.byteStream().bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    for (line in lines) {
+                        bytesRead += line.length + 1
+                        if (bytesRead > MAX_SINGLE_SOURCE_BYTES) break
+                        val domain = parseBlocklistLine(line) ?: continue
+                        list.add(domain)
+                        if (list.size >= MAX_DOMAINS) break
+                    }
                 }
+                list
+            } finally {
+                // Returns the connection to the pool (and releases it on parse errors).
+                runCatching { responseToClose?.close() }
             }
-            list
-        } finally {
-            // Returns the connection to the pool (and releases it on parse errors).
-            runCatching { responseToClose?.close() }
+            SourceResult(source, collected, null)
+        } catch (t: Throwable) {
+            SourceResult(source, null, t.message ?: t::class.java.simpleName)
         }
-        SourceResult(source, collected, null)
-    } catch (t: Throwable) {
-        SourceResult(source, null, t.message ?: t::class.java.simpleName)
     }
 
     private fun writeSingBoxRuleSet(target: File, domains: Set<String>) {
