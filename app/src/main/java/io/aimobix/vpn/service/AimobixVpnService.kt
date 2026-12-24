@@ -257,7 +257,12 @@ class AimobixVpnService : VpnService() {
                 val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
                 val protocolFilter = intent.getStringExtra(EXTRA_PROTOCOL_FILTER).orEmpty()
                     .ifBlank { ProtonProtocol.WIREGUARD.key }
-                activeTestJob?.cancel()
+                // Repeated taps (or recomposition double-fires) used to cancel and
+                // restart the sweep each time — the test never finished and the UI
+                // looked dead. An in-flight sweep is now left alone.
+                if (activeTestJob?.isActive == true) {
+                    AppLog.info(LogCategory.SERVER, "testServerConfigs already running — tap ignored")
+                } else {
                 activeTestJob = serviceScope.launch {
                     runCatching { MethodRegistry.engineFor(methodId).testServerConfigs(protocolFilter) }
                         .onFailure { t ->
@@ -265,6 +270,7 @@ class AimobixVpnService : VpnService() {
                                 AppLog.warn(LogCategory.SERVER, "testServerConfigs failed: ${describeThrowable(t)}")
                             }
                         }
+                }
                 }
             }
             ACTION_TEST_SINGLE_SERVER -> {

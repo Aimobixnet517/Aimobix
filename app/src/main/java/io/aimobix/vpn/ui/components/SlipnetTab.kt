@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,6 +27,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,11 +40,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.R
 import io.aimobix.vpn.engine.MethodRegistry
@@ -50,6 +56,7 @@ import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.ServerProbeStatus
 import io.aimobix.vpn.service.AimobixVpnService
+import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.model.LogCategory
 import io.aimobix.vpn.ui.theme.AimobixColors
@@ -92,6 +99,7 @@ fun SlipnetTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val testLog by VpnStateBus.testLog.collectAsState()
     var tab by remember { mutableStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var encFilter by remember { mutableStateOf("all") } // all | plain | enc
@@ -356,6 +364,8 @@ fun SlipnetTab(
                         }
                     }
 
+                    SlipnetLiveTestStrip(entries = testLog, isFa = isFa)
+
                     val query = searchQuery.trim().lowercase()
                     val visible = configs
                         .filter { item ->
@@ -456,10 +466,14 @@ private fun SlipnetConfigRow(
         ServerProbeStatus.TESTING -> AimobixColors.AmberGold
         ServerProbeStatus.UNTESTED -> Color.White.copy(alpha = 0.28f)
     }
+    val isEnc = item.protocolBadge.uppercase().contains("ENC")
     val delayText = when {
         isRowTesting -> "…"
         item.delayMs > 0 -> "${item.delayMs}ms"
         status == ServerProbeStatus.FAILED -> if (isFa) "ناموفق" else "fail"
+        // ENC profiles need the upstream config key; without it (or past the 12-config
+        // verify budget) we simply never ran a probe — saying «untested» would hide that.
+        isEnc -> if (isFa) "نیازمند کلید" else "needs key"
         else -> if (isFa) "بدون تست" else "untested"
     }
     Row(
@@ -560,6 +574,68 @@ private fun SlipnetConfigRow(
                 tint = AimobixColors.ConnectedGreen,
                 modifier = Modifier.size(16.dp),
             )
+        }
+    }
+}
+/** Live «who passed / who failed» feed for the current/last sweep — every probe
+ * event lands here as it happens, so a 277-config test is watchable instead of a
+ * silent spinner. */
+@Composable
+private fun SlipnetLiveTestStrip(entries: List<String>, isFa: Boolean) {
+    if (entries.isEmpty()) return
+    val ok = entries.count { it.startsWith("✓") }
+    val fail = entries.count { it.startsWith("✗") }
+    val scroll = rememberScrollState()
+    LaunchedEffect(entries.size) { scroll.animateScrollTo(scroll.maxValue) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF10141F).copy(alpha = 0.92f))
+            .border(0.7.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = if (isFa) "آزمایش زنده" else "Live test",
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = AimobixColors.AmberGold,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "✓ $ok · ✗ $fail",
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = AimobixColors.TextSecondary,
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 84.dp)
+                    .verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                entries.takeLast(8).forEach { line ->
+                    val color = when {
+                        line.startsWith("✓") -> AimobixColors.ConnectedGreen
+                        line.startsWith("✗") -> Color(0xFFFF6B6B)
+                        line.startsWith("آغاز") || line.startsWith("پایان") -> AimobixColors.AmberGold
+                        else -> Color.White.copy(alpha = 0.7f)
+                    }
+                    Text(
+                        text = line,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = color,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

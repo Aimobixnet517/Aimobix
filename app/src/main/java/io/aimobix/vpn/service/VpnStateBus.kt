@@ -24,6 +24,35 @@ object VpnStateBus {
     private val _ipRefreshSignal = MutableStateFlow(0L)
     val ipRefreshSignal: StateFlow<Long> = _ipRefreshSignal.asStateFlow()
 
+    /**
+     * Live, human-readable feed of config-test outcomes (who passed, who failed and
+     * how fast). Engines append one entry per probe so the UI can show results as
+     * they land instead of a single summary at the end of a 277-profile sweep.
+     */
+    private val _testLog = MutableStateFlow<List<String>>(emptyList())
+    val testLog: StateFlow<List<String>> = _testLog.asStateFlow()
+    private val testLogLock = Any()
+    private val testLogBuffer = ArrayDeque<String>()
+
+    /** Appends one test event (max [MAX_TEST_EVENTS] kept, oldest dropped). */
+    fun recordTestEvent(message: String) {
+        synchronized(testLogLock) {
+            testLogBuffer.addLast(message)
+            while (testLogBuffer.size > MAX_TEST_EVENTS) testLogBuffer.removeFirst()
+            _testLog.value = testLogBuffer.toList()
+        }
+    }
+
+    /** Clears the live test feed — call at the start of a fresh batch/sweep. */
+    fun clearTestEvents() {
+        synchronized(testLogLock) {
+            testLogBuffer.clear()
+            _testLog.value = emptyList()
+        }
+    }
+
+    private const val MAX_TEST_EVENTS = 120
+
     /** Live server/config list for whichever active method exposes selectable configs (e.g. Lantern). */
     private val _serverConfigs = MutableStateFlow<List<ServerConfigItem>>(emptyList())
     val serverConfigs: StateFlow<List<ServerConfigItem>> = _serverConfigs.asStateFlow()

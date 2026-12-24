@@ -34,6 +34,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +65,7 @@ import io.aimobix.vpn.model.ConnectionPhase
 import io.aimobix.vpn.model.IpInfo
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.model.VpnRuntimeState
+import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.TelemetrySnapshot
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.ConfigsGlassBadge
@@ -121,6 +124,7 @@ fun HomeScreen(
     val haptic = LocalHapticFeedback.current
     val isConnected = vpnState.phase == ConnectionPhase.CONNECTED
     val hasError = vpnState.phase == ConnectionPhase.ERROR && !vpnState.errorMessage.isNullOrBlank()
+    val connectTrace by ConnectTrace.entries.collectAsState()
 
     val pulse = rememberInfiniteTransition(label = "homePulse")
     val pulseAlpha by pulse.animateFloat(
@@ -262,6 +266,14 @@ fun HomeScreen(
                         )
                     }
                 }
+            }
+            if (otherActiveMethodName == null &&
+                (vpnState.phase == ConnectionPhase.CONNECTING ||
+                    vpnState.phase == ConnectionPhase.DISCONNECTING ||
+                    vpnState.phase == ConnectionPhase.ERROR) &&
+                connectTrace.isNotEmpty()
+            ) {
+                ConnectTracePanel(entries = connectTrace)
             }
 
             // Dual-stack public IP readout: 🇩🇪 195.242.214.115  IPv4 • Proton
@@ -557,6 +569,67 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.weight(0.55f))
             Spacer(modifier = Modifier.height(92.dp))
+        }
+    }
+}
+/** Live connect-time trace: shows every lifecycle step (any method) as it happens,
+ * not a single frozen spinner line. LTR monospace, auto-scrolls to the newest line. */
+@Composable
+private fun ConnectTracePanel(entries: List<String>) {
+    val scroll = rememberScrollState()
+    LaunchedEffect(entries.size) {
+        scroll.animateScrollTo(scroll.maxValue)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF10141F).copy(alpha = 0.92f))
+            .border(0.7.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+    ) {
+        Text(
+            text = "⚡ گزارش زندهٔ اتصال",
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = AimobixColors.AmberGold,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 86.dp)
+                    .verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                entries.takeLast(10).forEach { line ->
+                    val lower = line.lowercase()
+                    val dot = when {
+                        "error" in lower || "failed" in lower || "timeout" in lower || "died" in lower -> Color(0xFFFF6B6B)
+                        "retry" in lower || "warn" in lower || "stall" in lower -> AimobixColors.AmberGold
+                        "connected" in lower || "established" in lower || "verified" in lower || "bridge up" in lower -> AimobixColors.ConnectedGreen
+                        else -> Color.White.copy(alpha = 0.55f)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(dot),
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(
+                            text = line,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color.White.copy(alpha = 0.78f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }

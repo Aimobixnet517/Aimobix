@@ -711,6 +711,7 @@ class ProtonEngine : VpnMethodEngine {
                 VpnStateBus.updateDetail("Proton ${server.protocol.badge} verified — real HTTPS data passed")
                 VpnStateBus.setConnected(ID, location)
                 pushServersToBus(isTesting = false)
+                io.aimobix.vpn.service.ConnectTrace.record("Proton: ${server.protocol.badge} verified on ${server.name} — real HTTPS passed")
                 AppLog.info(LogCategory.PROTON, "Proton ${server.protocol.badge} verified on ${server.name} with real HTTPS traffic")
                 return
             } catch (ce: CancellationException) {

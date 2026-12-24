@@ -36,10 +36,18 @@ internal object SlipnetSources {
         val mirrors: List<String>
             get() = when {
                 kind == "github" -> gitHubMirror(url)?.let { listOf(it) }.orEmpty()
-                kind == "telegram" -> listOf(
-                    "https://r.jina.ai/" + url,
-                    "https://api.allorigins.win/raw?url=" + java.net.URLEncoder.encode(url, "UTF-8"),
-                )
+                kind == "telegram" -> {
+                    val enc = java.net.URLEncoder.encode(url, "UTF-8")
+                    listOf(
+                        "https://r.jina.ai/" + url,
+                        "https://api.allorigins.win/raw?url=" + enc,
+                        "https://corsproxy.io/?url=" + enc,
+                        "https://api.cors.lol/raw?url=" + enc,
+                        "https://everyorigin.workers.dev/?url=" + enc,
+                        "https://corsproxy.org/?url=" + enc,
+                        "https://cors.eu.org/" + url,
+                    )
+                }
                 else -> emptyList()
             }
 
@@ -66,6 +74,10 @@ internal object SlipnetSources {
         Source(
             "gh-slipnetbank", "Slipnetbank", "github",
             "https://raw.githubusercontent.com/shervinofpersia/Slipnetbank/main/slipnet_db.json",
+        ),
+        Source(
+            "gh-slipnetbank-html", "Slipnetbank board (HTML)", "github",
+            "https://raw.githubusercontent.com/shervinofpersia/Slipnetbank/main/index.html",
         ),
         Source(
             "gh-shen", "SHΞN Text-Config", "github",
@@ -159,11 +171,15 @@ internal object SlipnetSources {
         Source("tg-deamnet", "@deamnet", "telegram", "https://t.me/s/deamnet"),
     )
 
-    /** `quick=true` keeps first-connect probes snappy: short connect/call budgets. */
+    /**
+     * `quick=true` keeps first-connect probes snappy: short connect/call budgets.
+     * Riding the tunnel (proxy != null) always gets the generous budget — a vaydns
+     * link carries a few KBs/s, so a full preview page can take tens of seconds.
+     */
     private fun client(quick: Boolean = false): OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(if (quick) 5 else 12, TimeUnit.SECONDS)
-        .readTimeout(if (quick) 10 else 20, TimeUnit.SECONDS)
-        .callTimeout(if (quick) 12 else 30, TimeUnit.SECONDS)
+        .connectTimeout(if (quick) 5 else 20, TimeUnit.SECONDS)
+        .readTimeout(if (quick) 10 else 45, TimeUnit.SECONDS)
+        .callTimeout(if (quick) 12 else 75, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -255,8 +271,8 @@ internal object SlipnetSources {
         quick: Boolean,
     ): SyncResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        val httpClient = client(quick)
         val proxy = activeProxy()
+        val httpClient = client(quick = quick && proxy == null)
         val gate = Semaphore(6)
         // Collected across sources and written once: a busy collector can carry
         // thousands of URIs, and rewriting the cache per source would stall IO.

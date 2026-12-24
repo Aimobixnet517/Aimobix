@@ -16,6 +16,7 @@ import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.mozilla.Tun2Socks
 import io.aimobix.vpn.service.AppLog
+import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
 import java.io.File
 import java.net.InetSocketAddress
@@ -125,7 +126,12 @@ class SlipnetEngine : VpnMethodEngine {
         val args = buildCliArgs(binary.absolutePath, settings, uri, port)
 
         userStop = false
+        ConnectTrace.record(
+            "SlipNet: launching CLI (type=${profile?.tunnelType?.lowercase(Locale.US) ?: "?"}" +
+                "${if (profile?.isEncrypted == true) ", encrypted" else ""})"
+        )
         VpnStateBus.updateDetail("SlipNet · starting…")
+        val spawnAt = SystemClock.elapsedRealtime()
         val child = cliProcessBuilder(args, log, settings).start()
         process = child
         try {
@@ -146,8 +152,10 @@ class SlipnetEngine : VpnMethodEngine {
             }
             if (!ready) {
                 child.destroy()
+                ConnectTrace.record("SlipNet: SOCKS5 listener never came up — ${tailOf(log).takeLast(120)}")
                 error("SlipNet SOCKS5 did not start: ${tailOf(log)}")
             }
+            ConnectTrace.record("SlipNet: SOCKS ready on 127.0.0.1:$port (${SystemClock.elapsedRealtime() - spawnAt}ms)")
             VpnStateBus.updateDetail("SlipNet · establishing tunnel…")
 
             // Same hev bridge shape as Tor: mapped DNS, UDP rejected (the profiles
@@ -188,6 +196,7 @@ class SlipnetEngine : VpnMethodEngine {
                 AppLog.warn(LogCategory.SLIPNET, "IPv6 TUN setup rejected (${failure.message}); retrying IPv4-only")
                 buildTun(withIpv6 = false).establish()
             } ?: error("VPN permission revoked")
+            ConnectTrace.record("SlipNet: TUN up (mtu=$tunMtu)")
             vpn = tun
             val started = try {
                 Tun2Socks.start(config.absolutePath, tun)
@@ -199,8 +208,10 @@ class SlipnetEngine : VpnMethodEngine {
             check(started) { "SlipNet TUN bridge did not start" }
             delay(250)
             check(Tun2Socks.running) { "SlipNet TUN bridge stopped during startup" }
+            ConnectTrace.record("SlipNet: hev-socks5 bridge up — traffic now flows through the tunnel")
 
             activeSocks = port
+            ConnectTrace.record("SlipNet: engine running (port=$port)")
             profileLabel = profile?.let {
                 it.name.ifBlank { it.tunnelType.uppercase(Locale.US) }
             } ?: "config"
@@ -226,6 +237,7 @@ class SlipnetEngine : VpnMethodEngine {
                     // Detach first: stop() cancels this job, and a cancelled job
                     // would otherwise skip the error publish below.
                     maintenanceJob = null
+                    ConnectTrace.record("SlipNet: CLI died (code $code) — tearing down tunnel")
                     AppLog.warn(
                         LogCategory.SLIPNET,
                         "SlipNet CLI exited (code $code): ${tailOf(log)}",
@@ -321,11 +333,18 @@ class SlipnetEngine : VpnMethodEngine {
         val gate = kotlinx.coroutines.sync.Semaphore(16)
         val handshakeGate = kotlinx.coroutines.sync.Semaphore(4)
         val binary = File(context.applicationInfo.nativeLibraryDir, "libslipnet.so")
+        VpnStateBus.clearTestEvents()
+        VpnStateBus.setTestingConfigs(true, methodId = ID)
+        VpnStateBus.recordTestEvent("آغاز تست ${profiles.size} کانفیگ…")
         // Mark everyone as testing first so the sheet can show progress.
         profiles.forEach { profile ->
             VpnStateBus.updateServerConfig(ID, toItem(profile, selected).copy(isTesting = true))
         }
+        val testOk = java.util.concurrent.atomic.AtomicInteger(0)
+        val testFail = java.util.concurrent.atomic.AtomicInteger(0)
+        val testSkip = java.util.concurrent.atomic.AtomicInteger(0)
         // Bounded parallelism: a few hundred cached profiles must not probe serially.
+        try {
         coroutineScope {
             profiles.map { profile ->
                 async {
@@ -351,6 +370,16 @@ class SlipnetEngine : VpnMethodEngine {
                         // ENC without a key (or beyond the verify budget): leave as UNTESTED.
                         else -> 0 to 0
                     }
+                    val name = (profile.name.ifBlank { profile.domain.ifBlank { profile.tunnelType } }).take(44)
+                    when {
+                        !profile.isEncrypted -> {
+                            if (result.first > 0) { testOk.incrementAndGet(); VpnStateBus.recordTestEvent("✓ $name · ${result.first}ms") }
+                            else { testFail.incrementAndGet(); VpnStateBus.recordTestEvent("✗ $name") }
+                        }
+                        result.first > 0 -> { testOk.incrementAndGet(); VpnStateBus.recordTestEvent("✓ $name · ${result.first}ms") }
+                        result.second > 0 -> { testFail.incrementAndGet(); VpnStateBus.recordTestEvent("✗ $name") }
+                        else -> { testSkip.incrementAndGet(); VpnStateBus.recordTestEvent("— $name · ENC بدون کلید") }
+                    }
                     VpnStateBus.updateServerConfig(
                         ID,
                         toItem(profile, selected).copy(
@@ -362,6 +391,11 @@ class SlipnetEngine : VpnMethodEngine {
                 }
             }.forEach { it.await() }
         }
+        } finally {
+            VpnStateBus.setTestingConfigs(false, methodId = ID)
+        }
+        VpnStateBus.recordTestEvent("پایان تست: ${testOk.get()} موفق · ${testFail.get()} ناموفق · ${testSkip.get()} بدون کلید")
+        AppLog.info(LogCategory.SLIPNET, "test sweep: ${testOk.get()} ok, ${testFail.get()} failed, ${testSkip.get()} untested (no key)")
     }
 
     override suspend fun testSingleServerConfig(tag: String) = withContext(Dispatchers.IO) {
@@ -370,7 +404,9 @@ class SlipnetEngine : VpnMethodEngine {
         val selected = settings.selectedProfileId
         val profile = SlipnetStore.loadProfiles(context).firstOrNull { it.id == tag }
             ?: return@withContext
+        VpnStateBus.setSingleServerTesting(tag, true, methodId = ID)
         VpnStateBus.updateServerConfig(ID, toItem(profile, selected).copy(isTesting = true))
+        VpnStateBus.recordTestEvent("آغاز تست ${(profile.name.ifBlank { profile.domain }).take(44)}…")
         val result: Pair<Int, Int> = if (profile.isEncrypted) {
             val keySet = settings.configKey.length == 64
             val binary = File(context.applicationInfo.nativeLibraryDir, "libslipnet.so")
@@ -384,9 +420,22 @@ class SlipnetEngine : VpnMethodEngine {
             } else {
                 0 to 0 // UNTESTED — needs the decryption key
             }
+        } else if (profile.tunnelType.lowercase(Locale.US) in dnsTunnelTypes &&
+            File(context.applicationInfo.nativeLibraryDir, "libslipnet.so").isFile
+        ) {
+            // DNS-tunnel configs cannot be judged by a raw TCP connect — actually push
+            // one tiny HTTP request through the CLI's SOCKS listener instead.
+            verifyThroughCli(context, File(context.applicationInfo.nativeLibraryDir, "libslipnet.so"), profile, settings, timeoutMs = 12_000)
         } else {
             probeProfile(profile)
         }
+        val singleName = (profile.name.ifBlank { profile.domain.ifBlank { profile.tunnelType } }).take(44)
+        when {
+            result.first > 0 -> VpnStateBus.recordTestEvent("✓ $singleName · ${result.first}ms")
+            result.second > 0 -> VpnStateBus.recordTestEvent("✗ $singleName")
+            else -> VpnStateBus.recordTestEvent("— $singleName · بدون نتیجه (نیاز به کلید؟)")
+        }
+        VpnStateBus.setSingleServerTesting(tag, false, methodId = ID)
         VpnStateBus.updateServerConfig(
             ID,
             toItem(profile, selected).copy(
@@ -421,6 +470,7 @@ class SlipnetEngine : VpnMethodEngine {
         if (isRunning()) {
             return@withContext "ابتدا اتصال فعلی را قطع کنید؛ تست خودکار همزمان با اتصال انجام نمی‌شود"
         }
+        VpnStateBus.clearTestEvents()
         val settings = SlipnetStore.loadSettings(context)
         val keySet = settings.configKey.length == 64
         val profiles = SlipnetStore.loadProfiles(context)
@@ -459,19 +509,25 @@ class SlipnetEngine : VpnMethodEngine {
             scored.filter { it.second.first > 0 }.sortedBy { it.second.first }
         }
         if (online.isEmpty() && enc.isEmpty()) {
+            VpnStateBus.recordTestEvent("✗ هیچ‌کدام از ${usable.size} کانفیگ پاسخ نداد")
             return@withContext "هیچ‌یک از ${usable.size} کانفیگ پاسخ نداد — احتمالاً همه مرده‌اند؛ بروزرسانی بزنید"
         }
+        VpnStateBus.recordTestEvent("probe: ${online.size} پاسخ دادند از ${plain.size} کانفیگ ساده")
         val binary = File(context.applicationInfo.nativeLibraryDir, "libslipnet.so")
         if (binary.isFile) {
             // Fastest plain talkers first; fresh ENC configs appended (they cannot be TCP-probed).
             val handshakeCandidates: List<Pair<SlipnetProfile, Int>> =
                 online.take(2).map { it.first to it.second.first } + enc.take(2).map { it to 0 }
             for ((candidate, _) in handshakeCandidates) {
-                if (handshakeOnce(context, binary, candidate, settings)) {
+                VpnStateBus.recordTestEvent("CLI در حال بررسی عمیق: ${label(candidate)}…")
+                val (ms, fail) = verifyThroughCli(context, binary, candidate, settings, timeoutMs = 15_000)
+                if (fail == 0 && ms > 0) {
                     SlipnetStore.saveSettings(context, settings.copy(selectedProfileId = candidate.id))
                     publishSnapshot(context)
-                    return@withContext "وصل شدنی پیدا و انتخاب شد: ${label(candidate)}"
+                    VpnStateBus.recordTestEvent("✓ ${label(candidate)} · ${ms}ms · وصل و دیتا رد شد")
+                    return@withContext "وصل شد و داده رد کرد — انتخاب شد: ${label(candidate)}"
                 }
+                VpnStateBus.recordTestEvent("✗ ${label(candidate)} · تانل کامل رد نکرد")
             }
         }
         if (online.isEmpty()) {
@@ -481,6 +537,70 @@ class SlipnetEngine : VpnMethodEngine {
         SlipnetStore.saveSettings(context, settings.copy(selectedProfileId = best.id))
         publishSnapshot(context)
         "سریع‌ترین پاسخ‌دهنده انتخاب شد: ${label(best)} (${probe.first}ms) — تونل کامل هنگام اتصال تأیید می‌شود"
+    }
+
+    /**
+     * Data-plane proof that a config actually carries traffic: spawn the CLI on a
+     * scratch port, wait for its SOCKS listener, then pull one tiny plain-HTTP page
+     * through that SOCKS (remote DNS stays inside the tunnel) and time the whole
+     * thing. This is the difference between «NS exists» and «this profile really
+     * browses». Same spawn discipline as [handshakeOnce]; kills the child always.
+     */
+    private suspend fun verifyThroughCli(
+        context: android.content.Context,
+        binary: File,
+        profile: SlipnetProfile,
+        settings: SlipnetStore.Settings,
+        timeoutMs: Long = 15_000,
+    ): Pair<Int, Int> {
+        val port = ServerSocket(0).use { it.localPort }
+        val args = buildCliArgs(binary.absolutePath, settings, profile.uri, port)
+        val log = File(context.cacheDir, "slipnet-verify-$port.log")
+        val child = cliProcessBuilder(args, log, settings).start()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        val name = (profile.name.ifBlank { profile.domain }).take(44)
+        try {
+            // Stage 1: wait for the SOCKS listener (the CLI exits fast on a dead config).
+            var socksPort: Int? = null
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (!child.isAlive) return 0 to 1
+                val up = runCatching {
+                    Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }
+                }.isSuccess
+                if (up) { socksPort = port; break }
+                delay(200)
+            }
+            val via = socksPort ?: return 0 to 1
+            // Stage 2: one small HTTP fetch through the tunnel; remote DNS resolution
+            // also happens inside the CLI (neverssl.com is a tiny plain-HTTP page).
+            val started = SystemClock.elapsedRealtime()
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = java.net.URL("http://neverssl.com/").openConnection(
+                        java.net.Proxy(java.net.Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", via)),
+                    ) as java.net.HttpURLConnection
+                    conn.connectTimeout = 10_000
+                    conn.readTimeout = 10_000
+                    conn.instanceFollowRedirects = true
+                    conn.setRequestProperty("User-Agent", "Aimobix-verify")
+                    val code = conn.responseCode
+                    conn.inputStream.use { it.readBytes() }
+                    conn.disconnect()
+                    code in 200..399
+                }.getOrDefault(false)
+            }
+            return if (ok) {
+                (((SystemClock.elapsedRealtime() - started).toInt()).coerceAtLeast(1)) to 0
+            } else {
+                AppLog.warn(LogCategory.SLIPNET, "verify $name: SOCKS came up but no data flowed")
+                0 to 1
+            }
+        } finally {
+            runCatching { child.destroy() }
+            val exited = runCatching { child.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) }
+                .getOrDefault(true)
+            if (!exited) runCatching { child.destroyForcibly() }
+        }
     }
 
     /** Spawns the CLI on a free port and waits up to [timeoutMs] for the SOCKS listener. */

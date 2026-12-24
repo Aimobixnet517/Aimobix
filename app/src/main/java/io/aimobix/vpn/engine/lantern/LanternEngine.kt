@@ -3,6 +3,7 @@ package io.aimobix.vpn.engine.lantern
 import android.net.VpnService
 import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.VpnMethodEngine
+import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.ServerConfigItem
 import io.aimobix.vpn.model.VpnMethodDescriptor
@@ -47,11 +48,17 @@ class LanternEngine(
         createBuilder: () -> VpnService.Builder,
         policy: GlobalVpnPolicy,
     ) {
+        ConnectTrace.record("Lantern: starting core…")
         bridge.start(
             vpnService = vpnService,
             createBuilder = createBuilder,
             policy = policy,
-            onStatus = { detail -> VpnStateBus.updateDetail(detail) },
+            onStatus = { detail ->
+                VpnStateBus.updateDetail(detail)
+                if (detail.isNotBlank() && detail.length <= 120) {
+                    ConnectTrace.record("Lantern: $detail")
+                }
+            },
             onLocation = { location -> VpnStateBus.updateLocation(location) },
         )
     }

@@ -161,6 +161,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                     continue
                 }
                 TorProgress.update(mode, 0, "starting")
+                io.aimobix.vpn.service.ConnectTrace.record("Tor: trying transport $mode")
                 io.aimobix.vpn.service.AppLog.info(io.aimobix.vpn.model.LogCategory.NET, "Tor trying transport: $mode")
                 val bridges = when (mode) {
                     TorSettingsStore.DIRECT -> emptyList()
@@ -225,6 +226,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                     if (batch != null) prefs.edit().remove(KEY_DNSTT_GOOD).apply()
                     logTransportTail(context)
                 }
+                io.aimobix.vpn.service.ConnectTrace.record("Tor: $mode failed — ${error.message?.take(140)}")
                 io.aimobix.vpn.service.AppLog.warn(io.aimobix.vpn.model.LogCategory.NET, "Tor $mode failed: ${error.message}")
                 stopTorAndTransports(context)
                 check(!shutdownUnconfirmed) { "Tor native shutdown could not be confirmed; restart the app" }
@@ -270,6 +272,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         activeSocksPort = socksPort
         running.set(true)
         TorProgress.update(selectedMode, 100, "connected")
+        io.aimobix.vpn.service.ConnectTrace.record("Tor: circuit established ($selectedMode)")
         maintenanceJob = scope.launch {
             runCatching { exitRelays(context) }
             // The bridge lists are a few megabytes: not while the user's first pages are loading,
