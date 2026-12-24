@@ -23,9 +23,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
@@ -92,6 +94,8 @@ fun SlipnetTab(
     onTestAll: () -> Unit,
     onTestSingle: (String) -> Unit,
     onSlipnetSettingsChanged: () -> Unit,
+    onOpenDnsScanner: () -> Unit,
+    onDeleteFailed: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val isFa = language == AppLanguage.FA
@@ -105,6 +109,8 @@ fun SlipnetTab(
     var encFilter by remember { mutableStateOf("all") } // all | plain | enc
     var syncing by remember { mutableStateOf(false) }
     var syncMessage by remember { mutableStateOf("") }
+    var telegramUpdateDialogOpen by remember { mutableStateOf(false) }
+    var deleteFailedDialogOpen by remember { mutableStateOf(false) }
 
     fun refreshNow() {
         if (syncing) return
@@ -262,24 +268,33 @@ fun SlipnetTab(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        // Manual refresh — shows the outcome inline, never silently fails.
-                        Box(
+                        // Telegram update — VPN-first, per user request: the configs
+                        // live in t.me channels; the dialog tells the user to switch a
+                        // VPN on (in-app or external) before we fetch them.
+                        Row(
                             modifier = Modifier
-                                .size(38.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color(0xFF1D4ED8).copy(alpha = if (syncing) 0.6f else 1f))
-                                .clickable(enabled = !syncing) { refreshNow() },
-                            contentAlignment = Alignment.Center,
+                                .clickable(enabled = !syncing) { telegramUpdateDialogOpen = true }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             if (syncing) {
                                 CircularProgressIndicator(
                                     color = Color.White,
                                     strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(15.dp),
                                 )
                             } else {
-                                Text(text = "⟳", fontSize = 18.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(text = "✈", fontSize = 13.sp, color = Color.White)
                             }
+                            Text(
+                                text = if (isFa) "به‌روزرسانی تلگرام" else "Telegram update",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
                         }
                     }
                     if (syncMessage.isNotBlank()) {
@@ -320,6 +335,22 @@ fun SlipnetTab(
                             )
                         }
                         Spacer(modifier = Modifier.weight(1f))
+                        // Negative-cleanup: ask before deleting (user consent required).
+                        val failedCount = configs.count { it.consecutiveFailures > 0 }
+                        if (failedCount > 0) {
+                            Text(
+                                text = if (isFa) "🗑 منفی‌ها ($failedCount)" else "🗑 Failed ($failedCount)",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFF8A8A),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .background(Color(0xFFFF5C5C).copy(alpha = 0.12f))
+                                    .border(0.8.dp, Color(0xFFFF5C5C).copy(alpha = 0.45f), RoundedCornerShape(percent = 50))
+                                    .clickable { deleteFailedDialogOpen = true }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
                         // Test-all button
                         Text(
                             text = if (isTesting) (if (isFa) "در حال تست…" else "testing…") else (if (isFa) "⚡ تست همه" else "⚡ Test all"),
@@ -366,6 +397,7 @@ fun SlipnetTab(
 
                     SlipnetLiveTestStrip(entries = testLog, isFa = isFa)
 
+
                     val query = searchQuery.trim().lowercase()
                     val visible = configs
                         .filter { item ->
@@ -401,7 +433,7 @@ fun SlipnetTab(
                                 Text(
                                     text = if (query.isNotBlank()) {
                                         if (isFa) "نتیجه‌ای برای «$searchQuery» نبود" else "No match for «$searchQuery»"
-                                    } else if (isFa) "هنوز کانفیگی در کش نیست — بروزرسانی (⟳) بزنید" else "No configs cached yet — tap refresh (⟳)",
+                                    } else if (isFa) "هنوز کانفیگی در کش نیست — «به‌روزرسانی تلگرام» بزنید" else "No configs cached yet — tap «Telegram update»",
                                     fontSize = 12.sp,
                                     color = AimobixColors.TextSecondary,
                                 )
@@ -436,6 +468,36 @@ fun SlipnetTab(
                         .padding(horizontal = 14.dp, vertical = 4.dp)
                         .padding(bottom = 24.dp),
                 ) {
+                    // «اسکن رزولور DNS» — the one control that always existed in the
+                    // engine but lost its only entry point in the tab redesign.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF312E81).copy(alpha = 0.45f))
+                            .border(0.9.dp, Color(0xFF818CF8).copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                            .clickable { onOpenDnsScanner() }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        Text(text = "📡", fontSize = 16.sp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isFa) "اسکن رزولور DNS" else "DNS resolver scan",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = if (isFa) "پیدا کردن DNSهایی که از فیلترینگ رد می‌شوند (برای vaydns/dnstt لازم است)" else "Find resolvers that pass the filter — required for vaydns/dnstt",
+                                fontSize = 8.5.sp,
+                                color = Color.White.copy(alpha = 0.7f),
+                            )
+                        }
+                        Text(text = if (isFa) "›" else ">", fontSize = 16.sp, color = Color.White)
+                    }
                     SlipnetSettingsPanel(
                         language = language,
                         onChanged = onSlipnetSettingsChanged,
@@ -444,6 +506,29 @@ fun SlipnetTab(
 
                 else -> {}
             }
+        }
+
+        if (telegramUpdateDialogOpen) {
+            TelegramUpdateDialog(
+                isFa = isFa,
+                onConfirm = {
+                    telegramUpdateDialogOpen = false
+                    refreshNow()
+                },
+                onDismiss = { telegramUpdateDialogOpen = false },
+            )
+        }
+        if (deleteFailedDialogOpen) {
+            val failedTags = configs.filter { it.consecutiveFailures > 0 }.map { it.tag }.toSet()
+            DeleteFailedDialog(
+                count = failedTags.size,
+                isFa = isFa,
+                onConfirm = {
+                    deleteFailedDialogOpen = false
+                    if (failedTags.isNotEmpty()) onDeleteFailed(failedTags)
+                },
+                onDismiss = { deleteFailedDialogOpen = false },
+            )
         }
     }
 }
@@ -638,4 +723,71 @@ private fun SlipnetLiveTestStrip(entries: List<String>, isFa: Boolean) {
             }
         }
     }
+}
+/** "به‌روزرسانی تلگرام" — VPN-first gate, per user request. Explains the one
+ * requirement (a reachable t.me, via any VPN) and starts the full sync on confirm. */
+@Composable
+private fun TelegramUpdateDialog(
+    isFa: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = if (isFa) "به‌روزرسانی تلگرام" else "Telegram update") },
+        text = {
+            Text(
+                text = if (isFa) {
+                    "کانفیگ‌ها داخل کانال‌های تلگرام‌اند. اول VPN را روشن کنید — چه داخل همین برنامه (Mozilla / Tor / SlipNet متصل باشند) چه یک VPN خارجی بیرون برنامه. بعد از روشن شدن، تلگرام در دسترس می‌شود و همگام‌سازی شروع می‌شود و همه‌ی کانال‌های پیکربندی را برای شما می‌خواند."
+                } else {
+                    "The configs live in Telegram channels. Switch a VPN on first — either inside this app (Mozilla / Tor / SlipNet connected) or an external VPN — then confirm and every known config channel will be fetched."
+                },
+                fontSize = 12.sp,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(text = if (isFa) "VPN روشن است — شروع کن" else "VPN is on — start")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = if (isFa) "انصراف" else "Cancel")
+            }
+        },
+    )
+}
+
+/** Asks before deleting failing configs — nothing is removed without consent. */
+@Composable
+private fun DeleteFailedDialog(
+    count: Int,
+    isFa: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = if (isFa) "حذف کانفیگ‌های منفی؟" else "Delete failing configs?") },
+        text = {
+            Text(
+                text = if (isFa) {
+                    "$count کانفیگ تست را رد کردند (منفی زدند). آن‌ها را حذف کنیم؟ ممکن است در همگام‌سازی بعدی دوباره از منابع اضافه شوند."
+                } else {
+                    "$count config(s) failed the tests. Delete them? They may re-appear after the next sync."
+                },
+                fontSize = 12.sp,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(text = if (isFa) "حذف $count کانفیگ" else "Delete $count")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = if (isFa) "نگه دار" else "Keep")
+            }
+        },
+    )
 }

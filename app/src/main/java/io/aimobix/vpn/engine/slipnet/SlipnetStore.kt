@@ -229,6 +229,16 @@ internal object SlipnetStore {
      * without secrets. Plain configs are preferred over encrypted ones because a
      * keyless build cannot decrypt slipnet-enc:// links at all.
      */
+    /** Deletes the profiles with the given ids; returns how many were removed. */
+    fun deleteProfiles(context: Context, ids: Set<String>): Int {
+        if (ids.isEmpty()) return 0
+        val current = loadProfiles(context)
+        val remaining = current.filterNot { it.id in ids }
+        val removed = current.size - remaining.size
+        if (removed > 0) saveProfiles(context, remaining)
+        return removed
+    }
+
     fun selectedUri(context: Context, settings: Settings = loadSettings(context)): String? {
         val profiles = loadProfiles(context)
         if (profiles.isEmpty()) return null

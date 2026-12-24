@@ -169,6 +169,17 @@ internal object SlipnetSources {
         Source("tg-mehdi", "@MehdiBudam", "telegram", "https://t.me/s/MehdiBudam"),
         Source("tg-veneno", "@veneno_ir", "telegram", "https://t.me/s/veneno_ir"),
         Source("tg-deamnet", "@deamnet", "telegram", "https://t.me/s/deamnet"),
+        // Official-endorsed by @SlipNet_app for config distribution (2026-12) + channels
+        // confirmed to publish slipnet URIs (verified via web search 2026-12-24).
+        Source("tg-sparrk", "@SparrK_VPN", "telegram", "https://t.me/s/SparrK_VPN"),
+        Source("tg-king", "@King_Network7", "telegram", "https://t.me/s/King_Network7"),
+        Source("tg-zed", "@Zed_NetMeli", "telegram", "https://t.me/s/Zed_NetMeli"),
+        Source("tg-shahrm", "@ShahrMafia", "telegram", "https://t.me/s/ShahrMafia"),
+        // Confirmed community sources from earlier collector recon.
+        Source("tg-v2raypool", "@v2ray_configs_pool", "telegram", "https://t.me/s/v2ray_configs_pool"),
+        Source("tg-persianvpnhub", "@persianvpnhub", "telegram", "https://t.me/s/persianvpnhub"),
+        Source("tg-azadi", "@azadi_az_inja_migzare", "telegram", "https://t.me/s/azadi_az_inja_migzare"),
+        Source("tg-webpackclub", "@WebPackClub", "telegram", "https://t.me/s/WebPackClub"),
     )
 
     /**

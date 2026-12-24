@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -103,6 +104,7 @@ import io.aimobix.vpn.ui.components.ProtonAccessStep
 import io.aimobix.vpn.ui.components.ProtonAuthWebViewDialog
 import io.aimobix.vpn.ui.components.SplashOverlay
 import io.aimobix.vpn.ui.components.YouTubeChooserDialog
+import io.aimobix.vpn.ui.screens.DnsScannerScreen
 import io.aimobix.vpn.ui.screens.HomeScreen
 import io.aimobix.vpn.ui.screens.SettingsScreen
 import io.aimobix.vpn.ui.strings.AimobixLinks
@@ -154,6 +156,7 @@ fun AimobixRoot(
     var showSplash by remember { mutableStateOf(true) }
     var currentScreen by remember { mutableStateOf(AppScreen.HOME) }
     var slipnetTabOpen by remember { mutableStateOf(false) }
+    var dnsScannerOpen by remember { mutableStateOf(false) }
     var methodsOpen by remember { mutableStateOf(false) }
     var configsOpen by remember { mutableStateOf(false) }
     var methodSettingsOpen by remember { mutableStateOf(false) }
@@ -890,8 +893,51 @@ fun AimobixRoot(
                             pendingSettingsRestart = true
                         }
                     },
+                    onOpenDnsScanner = { dnsScannerOpen = true },
+                    onDeleteFailed = { tags ->
+                        scope.launch {
+                            val engine = MethodRegistry.engineFor(SlipnetEngine.ID) as? SlipnetEngine
+                            val removed = engine?.deleteServerConfigs(tags) ?: 0
+                            Toast.makeText(
+                                context,
+                                if (settings.language.isRtl) "$removed کانفیگ منفی حذف شد" else "$removed failing config(s) deleted",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
                     onDismiss = { slipnetTabOpen = false },
                 )
+            }
+
+            // ── DNS resolver scanner (full-screen overlay) ─────────────────
+            if (dnsScannerOpen) {
+                BackHandler { dnsScannerOpen = false }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0B0E18))
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
+                ) {
+                    DnsScannerScreen(language = settings.language)
+                    Box(
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .size(34.dp)
+                            .align(androidx.compose.ui.Alignment.TopEnd)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .clickable { dnsScannerOpen = false },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "✕",
+                            fontSize = 15.sp,
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
             }
 
             // Per-method settings sheet (deferred notice on close when connected!)

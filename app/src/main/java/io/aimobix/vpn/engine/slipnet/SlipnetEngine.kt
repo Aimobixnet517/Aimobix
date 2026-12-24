@@ -107,8 +107,64 @@ class SlipnetEngine : VpnMethodEngine {
                         "for the SlipNet sources, then connect again",
                 )
         }
-        val profiles = SlipnetStore.loadProfiles(context)
-        val profile = profiles.firstOrNull { it.uri == uri }
+        var profiles = SlipnetStore.loadProfiles(context)
+        var profile = profiles.firstOrNull { it.uri == uri }
+        // ── Data-plane proof gate ────────────────────────────────────────────
+        // «Connected» used to mean the SOCKS listener bound locally — the user
+        // saw CONNECTED with zero bytes moving. If the selected profile is not
+        // known-good, deep-verify a bounded candidate set through the CLI and
+        // switch to one that actually passes both a handshake AND a real HTTP
+        // fetch. When nothing passes, fail with an honest message instead of a
+        // fake connection.
+        run {
+            val sel = profile
+            val selectedLooksAlive = sel != null && sel.consecutiveFailures == 0 && sel.delayMs > 0
+            if (!selectedLooksAlive && sel != null) {
+                val keySet = settings.configKey.length == 64
+                val binaryForGate = File(context.applicationInfo.nativeLibraryDir, "libslipnet.so")
+                if (binaryForGate.isFile && profiles.isNotEmpty()) {
+                    val plain = profiles.filter { !it.isEncrypted }
+                        .sortedWith(compareBy({ it.consecutiveFailures }, { if (it.delayMs > 0) it.delayMs else Int.MAX_VALUE }))
+                    val enc = if (keySet) profiles.filter { it.isEncrypted && it.isSupportedByCli }
+                        .sortedByDescending { it.lastSeenMs }.take(2) else emptyList()
+                    val candidates = (listOf(sel) + plain + enc)
+                        .distinctBy { it.id }
+                        .filter { it.isSupportedByCli }
+                        .take(6)
+                    VpnStateBus.clearTestEvents()
+                    VpnStateBus.recordTestEvent("بررسی عمیق قبل از اتصال (${candidates.size} کانفیگ)…")
+                    var found: SlipnetProfile? = null
+                    for (c in candidates) {
+                        val (ms, fail) = verifyThroughCli(context, binaryForGate, c, settings, timeoutMs = 10_000)
+                        val name = (c.name.ifBlank { c.domain }).take(44)
+                        if (fail == 0 && ms > 0) {
+                            VpnStateBus.recordTestEvent("✓ $name · ${ms}ms · داده رد کرد")
+                            found = c
+                            break
+                        }
+                        VpnStateBus.recordTestEvent("✗ $name")
+                    }
+                    if (found == null) {
+                        val encCount = profiles.count { it.isEncrypted }
+                        throw EngineConfigurationException(
+                            buildString {
+                                append("هیچ‌کدام از ${candidates.size} کانفیگ دادهٔ واقعی از تونل رد نکردند. ")
+                                if (!keySet && encCount > 0) {
+                                    append("$encCount کانفیگ ENC بدون کلید قابل تست نیستند — کلید را در تنظیمات SlipNet وارد کنید. ")
+                                }
+                                append("اگر اینترنت داخلی‌تان DNS را بسته است، این روش فعلاً کار نمی‌کند؛ از Mozilla یا Tor استفاده کنید یا بعداً دوباره تست بزنید.")
+                            },
+                        )
+                    }
+                    val chosen = found!!
+                    if (chosen.id != settings.selectedProfileId) {
+                        SlipnetStore.saveSettings(context, settings.copy(selectedProfileId = chosen.id))
+                    }
+                    uri = chosen.uri
+                    profile = chosen
+                }
+            }
+        }
         if (profile != null && !profile.isSupportedByCli) {
             throw EngineConfigurationException(
                 "SlipNet tunnel type \"${profile.tunnelType}\" is not supported by this build's CLI " +
@@ -349,6 +405,18 @@ class SlipnetEngine : VpnMethodEngine {
             profiles.map { profile ->
                 async {
                     val result: Pair<Int, Int> = when {
+                        !profile.isEncrypted &&
+                            profile.tunnelType.lowercase(Locale.US) in dnsTunnelTypes &&
+                            binary.isFile -> {
+                            // Iran filters port 53, so a TCP probe verdict is meaningless
+                            // for DNS-tunnel configs — prove them with a real fetch.
+                            handshakeGate.acquire()
+                            try {
+                                verifyThroughCli(context, binary, profile, settings, timeoutMs = 9_000)
+                            } finally {
+                                handshakeGate.release()
+                            }
+                        }
                         !profile.isEncrypted -> {
                             gate.acquire()
                             try {
@@ -589,7 +657,25 @@ class SlipnetEngine : VpnMethodEngine {
                     code in 200..399
                 }.getOrDefault(false)
             }
-            return if (ok) {
+            if (ok) {
+                return (((SystemClock.elapsedRealtime() - started).toInt()).coerceAtLeast(1)) to 0
+            }
+            // Some lines block plain HTTP egress; try one tiny HTTPS page before giving up.
+            val okHttps = withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = java.net.URL("https://example.com/").openConnection(
+                        java.net.Proxy(java.net.Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", via)),
+                    ) as java.net.HttpURLConnection
+                    conn.connectTimeout = 8_000
+                    conn.readTimeout = 8_000
+                    conn.setRequestProperty("User-Agent", "Aimobix-verify")
+                    val code = conn.responseCode
+                    conn.inputStream.use { it.readBytes() }
+                    conn.disconnect()
+                    code in 200..399
+                }.getOrDefault(false)
+            }
+            return if (okHttps) {
                 (((SystemClock.elapsedRealtime() - started).toInt()).coerceAtLeast(1)) to 0
             } else {
                 AppLog.warn(LogCategory.SLIPNET, "verify $name: SOCKS came up but no data flowed")
@@ -601,6 +687,18 @@ class SlipnetEngine : VpnMethodEngine {
                 .getOrDefault(true)
             if (!exited) runCatching { child.destroyForcibly() }
         }
+    }
+
+    /** Deletes the given profiles (by id/tag) from the cache; returns how many were removed. */
+    suspend fun deleteServerConfigs(tags: Set<String>): Int = withContext(Dispatchers.IO) {
+        val context = AimobixApp.appContextOrNull ?: return@withContext 0
+        val removed = SlipnetStore.deleteProfiles(context, tags)
+        if (removed > 0) {
+            runCatching { refreshServerConfigs(fetchRemote = false) }
+            VpnStateBus.recordTestEvent("🗑 $removed کانفیگ منفی حذف شد")
+            AppLog.info(LogCategory.SLIPNET, "deleted $removed failed configs")
+        }
+        removed
     }
 
     /** Spawns the CLI on a free port and waits up to [timeoutMs] for the SOCKS listener. */
