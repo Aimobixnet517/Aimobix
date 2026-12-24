@@ -187,6 +187,8 @@ android {
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "/META-INF/INDEX.LIST",
                 "/META-INF/DEPENDENCIES",
+                // BouncyCastle jars ship identical OSGi manifests under this path.
+                "/META-INF/versions/*/OSGI-INF/MANIFEST.MF",
                 "DebugProbesKt.bin",
             )
         }
