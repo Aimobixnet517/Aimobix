@@ -890,10 +890,6 @@ fun AimobixRoot(
                             pendingSettingsRestart = true
                         }
                     },
-                    onOpenGlobalSettings = {
-                        slipnetTabOpen = false
-                        currentScreen = AppScreen.SETTINGS
-                    },
                     onDismiss = { slipnetTabOpen = false },
                 )
             }
@@ -916,33 +912,6 @@ fun AimobixRoot(
                         pendingSettingsRestart = true
                     }
                 },
-                onOpenSlipnetGlobalSettings = {
-                    methodSettingsOpen = false
-                    slipnetTabOpen = false
-                    currentScreen = AppScreen.SETTINGS
-                },
-                onOpenSlipnetDnsScanner = {
-                    methodSettingsOpen = false
-                    slipnetTabOpen = true
-                },
-                onSlipnetAutoTest = {
-                    if (!slipnetAutoTesting) {
-                        slipnetAutoTesting = true
-                        scope.launch {
-                            val engine = MethodRegistry.engineFor(SlipnetEngine.ID) as? SlipnetEngine
-                            if (engine == null) {
-                                slipnetAutoTesting = false
-                                return@launch
-                            }
-                            val message = engine.autoSelectProfile()
-                            // Make the new selection visible on the shared sheet list.
-                            AimobixVpnService.refreshServers(context, SlipnetEngine.ID, fetchRemote = false)
-                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                            slipnetAutoTesting = false
-                        }
-                    }
-                },
-                slipnetAutoTesting = slipnetAutoTesting,
                 onTorReconnect = {
                     pendingSettingsRestart = false
                     methodSettingsOpen = false

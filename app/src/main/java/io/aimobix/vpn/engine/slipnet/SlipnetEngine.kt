@@ -152,21 +152,42 @@ class SlipnetEngine : VpnMethodEngine {
 
             // Same hev bridge shape as Tor: mapped DNS, UDP rejected (the profiles
             // are TCP/DNS based and the CLI owns resolution through the tunnel).
-            val config = File(context.noBackupFilesDir, "aimobix-slipnet-hev.yml")
-            config.writeText(tunnelConfig(settings.mtu, port), Charsets.UTF_8)
-            tunConfig = config
-            val builder = createBuilder().setSession("Aimobix")
-                .setMtu(settings.mtu)
-                .addAddress("172.19.0.1", 30).addRoute("0.0.0.0", 0)
-                .addDnsServer("172.19.0.2").addAddress("fdfe:dcba:9876::1", 126).addRoute("::", 0)
-            // The CLI runs under this app's UID; without the exclusion its sockets
-            // would route back into the very TUN they are trying to feed.
-            builder.addDisallowedApplication(context.packageName)
-            for (pkg in policy.effectiveExcludedPackages(context.packageName)) {
-                runCatching { builder.addDisallowedApplication(pkg) }
+            // Android rejects IPv6 addresses on a TUN below 1280 MTU (RFC 8200), so
+            // the value is clamped to >= 1280 here — a persisted 512 makes
+            // establish() throw IllegalArgumentException("Cannot set address").
+            val tunMtu = settings.mtu.coerceIn(1280, 9000)
+            if (tunMtu != settings.mtu) {
+                AppLog.warn(LogCategory.SLIPNET, "TUN MTU ${settings.mtu} clamped to $tunMtu (IPv6 minimum)")
             }
-            if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
-            val tun = builder.establish() ?: error("VPN permission revoked")
+            val config = File(context.noBackupFilesDir, "aimobix-slipnet-hev.yml")
+            config.writeText(tunnelConfig(tunMtu, port), Charsets.UTF_8)
+            tunConfig = config
+            fun buildTun(withIpv6: Boolean): android.net.VpnService.Builder {
+                val built = createBuilder().setSession("Aimobix")
+                    .setMtu(tunMtu)
+                    .addAddress("172.19.0.1", 30).addRoute("0.0.0.0", 0)
+                    .addDnsServer("172.19.0.2")
+                if (withIpv6) {
+                    built.addAddress("fdfe:dcba:9876::1", 126).addRoute("::", 0)
+                }
+                // The CLI runs under this app's UID; without the exclusion its sockets
+                // would route back into the very TUN they are trying to feed.
+                built.addDisallowedApplication(context.packageName)
+                for (pkg in policy.effectiveExcludedPackages(context.packageName)) {
+                    runCatching { built.addDisallowedApplication(pkg) }
+                }
+                if (Build.VERSION.SDK_INT >= 29) built.setMetered(false)
+                return built
+            }
+            val tun = try {
+                buildTun(withIpv6 = true).establish()
+            } catch (failure: IllegalArgumentException) {
+                // Some devices reject the IPv6 assignment on the TUN outright. The DNS
+                // path is IPv4-mapped (172.19.0.2), so retry IPv4-only instead of
+                // dropping the whole connection.
+                AppLog.warn(LogCategory.SLIPNET, "IPv6 TUN setup rejected (${failure.message}); retrying IPv4-only")
+                buildTun(withIpv6 = false).establish()
+            } ?: error("VPN permission revoked")
             vpn = tun
             val started = try {
                 Tun2Socks.start(config.absolutePath, tun)

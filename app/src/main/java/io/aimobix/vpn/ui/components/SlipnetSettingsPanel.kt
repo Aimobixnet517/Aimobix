@@ -17,9 +17,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,42 +37,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.slipnet.SlipnetEngine
-import io.aimobix.vpn.engine.slipnet.SlipnetProfile
-import io.aimobix.vpn.engine.slipnet.SlipnetSources
 import io.aimobix.vpn.engine.slipnet.SlipnetStore
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.ui.theme.AimobixColors
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
- * SlipNet method settings: the profile list (driven by the cached sources),
- * the source sync controls, and every connection override the CLI exposes —
- * mirroring both the upstream app's settings and the CLI flags.
+ * SlipNet method settings: every connection override the CLI exposes —
+ * mirroring both the upstream app's settings and the CLI flags. Config
+ * picking/refreshing lives in the SlipNet Configs tab, not here.
  */
 @Composable
 internal fun SlipnetSettingsPanel(
     language: AppLanguage,
     onChanged: () -> Unit,
-    onAutoTest: () -> Unit = {},
-    autoTesting: Boolean = false,
-    /** When non-null, shows the pointer rows to global Settings (split tunneling / routing). */
-    onOpenGlobalSettings: (() -> Unit)? = null,
-    /** When non-null, shows the «DNS resolver scanner» row (opens the scanner UI). */
-    onOpenDnsScanner: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val fa = language == AppLanguage.FA
 
     var settings by remember { mutableStateOf(SlipnetStore.loadSettings(context)) }
-    var profiles by remember { mutableStateOf(SlipnetStore.loadProfiles(context)) }
-    var syncing by remember { mutableStateOf(false) }
-    var syncMessage by remember { mutableStateOf("") }
     var showAdvanced by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var scanMessage by remember { mutableStateOf("") }
@@ -87,132 +68,10 @@ internal fun SlipnetSettingsPanel(
         onChanged()
     }
 
-    fun reload() {
-        profiles = SlipnetStore.loadProfiles(context)
-        settings = SlipnetStore.loadSettings(context)
-    }
-
-    fun refreshSources() {
-        if (syncing) return
-        syncing = true
-        syncMessage = if (fa) "در حال بروزرسانی منابع…" else "Refreshing sources…"
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { SlipnetSources.syncAll(context) }.getOrNull()
-            }
-            // Republish so the Configs sheet on the home screen shows the new list.
-            runCatching {
-                MethodRegistry.engineFor(SlipnetEngineId).refreshServerConfigs(fetchRemote = false)
-            }
-            reload()
-            syncing = false
-            syncMessage = when {
-                result == null ->
-                    if (fa) "بروزرسانی ناموفق بود؛ کانفیگ‌های ذخیره‌شده دست‌نخورده ماندند"
-                    else "Refresh failed — your saved configs were kept"
-                fa ->
-                    "+${result.added} کانفیگ جدید • مجموع ${result.total}" +
-                        if (result.failedSources > 0) " • ${result.failedSources} منبع در دسترس نبود" else ""
-                else ->
-                    "+${result.added} new • ${result.total} total" +
-                        if (result.failedSources > 0) " • ${result.failedSources} source(s) unreachable" else ""
-            }
-        }
-    }
-
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // ---------- Config sources & offline cache ----------
-        SlipnetCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (fa) "منابع کانفیگ" else "Config sources",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AimobixColors.TextPrimary,
-                )
-                Text(
-                    text = "${profiles.size}",
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = AimobixColors.ConnectedGreen,
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            val lastSync = settings.lastSyncMs
-            Text(
-                text = buildString {
-                    append(
-                        if (fa) "آخرین بروزرسانی: " else "Last updated: ",
-                    )
-                    append(
-                        if (lastSync > 0L) {
-                            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(lastSync))
-                        } else {
-                            if (fa) "هرگز" else "never"
-                        },
-                    )
-                },
-                fontSize = 10.5.sp,
-                color = AimobixColors.TextSecondary,
-            )
-            Text(
-                text = if (fa) {
-                    "کانفیگ‌ها به‌صورت آفلاین ذخیره می‌شوند؛ حتی هنگام قطعی اینترنت قابل اتصال‌اند."
-                } else {
-                    "Configs are cached on-device — they stay connectable during an internet outage."
-                },
-                fontSize = 10.sp,
-                color = AimobixColors.TextSecondary,
-                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = { refreshSources() },
-                    enabled = !syncing,
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF1D4ED8),
-                        contentColor = Color.White,
-                        disabledContainerColor = Color.White.copy(alpha = 0.10f),
-                        disabledContentColor = AimobixColors.TextSecondary,
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text(
-                        text = if (syncing) {
-                            if (fa) "…" else "…"
-                        } else if (fa) "بروزرسانی روزانه" else "Refresh now",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-            if (syncMessage.isNotBlank()) {
-                Text(
-                    text = syncMessage,
-                    fontSize = 10.5.sp,
-                    color = AimobixColors.TextSecondary,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-            SlipnetToggle(
-                title = if (fa) "بروزرسانی خودکار روزانه" else "Daily automatic refresh",
-                subtitle = if (fa) "هر ۲۴ ساعت، در صورت اتصال اینترنت" else "Every 24 hours while online",
-                checked = settings.autoUpdateSources,
-            ) { persist(settings.copy(autoUpdateSources = it)) }
-        }
-
-
         // ---------- System & lifecycle (upstream parity — every row genuinely wired) ----------
         SlipnetCard {
             Text(
@@ -284,11 +143,10 @@ internal fun SlipnetSettingsPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(text = "🔋", fontSize = 15.sp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (fa) "بهینه‌سازی باتری" else "Battery optimization",
-                        fontSize = 11.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AimobixColors.TextPrimary,
                     )
@@ -298,7 +156,8 @@ internal fun SlipnetSettingsPanel(
                         } else {
                             if (fa) "مستثنی نشده‌اید — اندروید ممکن است اتصال را قطع کند؛ ضربه بزنید" else "Not exempted — Android may kill the tunnel; tap to fix"
                         },
-                        fontSize = 9.sp,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
                         color = if (isExempt) AimobixColors.ConnectedGreen else AimobixColors.AmberGold,
                     )
                 }
@@ -332,234 +191,7 @@ internal fun SlipnetSettingsPanel(
                 fontSize = 9.sp,
                 color = AimobixColors.TextSecondary,
             )
-            if (onOpenDnsScanner != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF0E7490).copy(alpha = 0.22f))
-                        .border(0.8.dp, Color(0xFF22D3EE).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                        .clickable { onOpenDnsScanner() }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(text = "📡", fontSize = 15.sp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (fa) "اسکنر DNS — پیدا کردن رزولوورهای سالم" else "DNS Resolver Scanner",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AimobixColors.TextPrimary,
-                        )
-                        Text(
-                            text = if (fa) "رزولوورهای عمومیِ پاسخ‌گو را برای این تونل اسکن می‌کند" else "Scans public resolvers against this tunnel",
-                            fontSize = 9.sp,
-                            color = AimobixColors.TextSecondary,
-                        )
-                    }
-                    Text(text = "›", fontSize = 16.sp, color = AimobixColors.TextSecondary)
-                }
-            }
-        }
 
-        // ---------- Routing pointers (implemented at app level — no fake toggles) ----------
-        if (onOpenGlobalSettings != null) {
-            SlipnetCard {
-                Text(
-                    text = if (fa) "مسیریابی و ابزارها" else "Routing & tools",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AimobixColors.TextPrimary,
-                    modifier = Modifier.padding(bottom = 4.dp),
-                )
-                listOf(
-                    (if (fa) "Split Tunneling — انتخاب برنامه‌ها" else "Split tunneling — pick apps") to
-                        (if (fa) "کدوم برنامه‌ها از تونل رد شوند — تنظیمات کلی اپ" else "Which apps ride the tunnel — app-level Settings"),
-                    (if (fa) "Domain Routing / Geo-Bypass" else "Domain routing / Geo-bypass") to
-                        (if (fa) "مسیریابی دامنه‌ای و معافیت جغرافیایی — تنظیمات کلی اپ" else "Domain-based routing and geo exemption — app-level Settings"),
-                ).forEach { (title, subtitle) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.05f))
-                            .clickable { onOpenGlobalSettings() }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(text = "🧭", fontSize = 15.sp)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = title,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AimobixColors.TextPrimary,
-                            )
-                            Text(text = subtitle, fontSize = 9.sp, color = AimobixColors.TextSecondary)
-                        }
-                        Text(text = "›", fontSize = 16.sp, color = AimobixColors.TextSecondary)
-                    }
-                }
-            }
-        }
-
-        // ---------- Profile picker ----------
-        SlipnetCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (fa) "کانفیگ‌ها (پروفایل‌ها)" else "Configs (profiles)",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AimobixColors.TextPrimary,
-                )
-                Text(
-                    text = if (autoTesting) (if (fa) "در حال تست…" else "testing…")
-                    else if (fa) "کانفیگ‌ها را تست و بهترین را انتخاب کن" else "auto-pick",
-                    fontSize = 9.sp,
-                    color = AimobixColors.TextSecondary,
-                )
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Button(
-                onClick = onAutoTest,
-                enabled = !autoTesting,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF0E7490),
-                    contentColor = Color.White,
-                    disabledContainerColor = Color.White.copy(alpha = 0.10f),
-                    disabledContentColor = AimobixColors.TextSecondary,
-                ),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text(
-                    text = if (autoTesting) (if (fa) "⚡ در حال آزمایش کانفیگ‌ها…" else "⚡ testing configs…")
-                    else if (fa) "⚡ تست و انتخاب خودکار بهترین کانفیگ" else "⚡ Auto-test & pick the best config",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            if (profiles.isEmpty()) {
-                Text(
-                    text = if (fa) {
-                        "کانفیگی موجود نیست؛ ابتدا «بروزرسانی روزانه» را بزنید."
-                    } else {
-                        "No configs yet — tap Refresh first."
-                    },
-                    fontSize = 11.sp,
-                    color = AimobixColors.TextSecondary,
-                )
-            }
-            profiles.forEach { profile ->
-                val unsupported = !profile.isSupportedByCli
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            persist(settings.copy(selectedProfileId = profile.id))
-                        }
-                        .padding(horizontal = 4.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(
-                        selected = settings.selectedProfileId == profile.id ||
-                            (settings.selectedProfileId.isBlank() &&
-                                profile == profiles.firstOrNull { it.isSupportedByCli && !it.isEncrypted }
-                                    ?: profiles.firstOrNull { it.isSupportedByCli }),
-                        onClick = { persist(settings.copy(selectedProfileId = profile.id)) },
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = profile.name.ifBlank {
-                                    if (profile.isEncrypted) {
-                                        if (fa) "کانفیگ رمزنگاری‌شده" else "Encrypted config"
-                                    } else {
-                                        profile.tunnelType
-                                    }
-                                },
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (unsupported) AimobixColors.TextSecondary
-                                else AimobixColors.TextPrimary,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = if (profile.isEncrypted) "ENC"
-                                else profile.tunnelType.uppercase(Locale.US),
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF60A5FA),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF60A5FA).copy(alpha = 0.14f))
-                                    .padding(horizontal = 5.dp, vertical = 2.dp),
-                            )
-                            if (unsupported) {
-                                Text(
-                                    text = if (fa) "غیرپشتیبانی" else "unsupported",
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AimobixColors.AmberGold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(AimobixColors.AmberGold.copy(alpha = 0.16f))
-                                        .padding(horizontal = 5.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                        if (profile.domain.isNotBlank()) {
-                            Text(
-                                text = "${profile.domain}${
-                                    if (profile.port > 0) ":${profile.port}" else ""
-                                }",
-                                fontSize = 9.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = AimobixColors.TextSecondary,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-            if (profiles.any { it.isEncrypted }) {
-                Text(
-                    text = if (fa) {
-                        "کانفیگ‌های رمزنگاری‌شده (ENC) فقط با کلید رمز کار می‌کنند — اگر بیلد شما بدون کلید " +
-                            "ساخته شده باشد، کلید را در «تنظیمات اتصال → کلید رمز» وارد کنید تا باز شوند."
-                    } else {
-                        "Encrypted (ENC) configs only work with the key — in a keyless build, type the key " +
-                            "under «Connection settings → Config key» to unlock them."
-                    },
-                    fontSize = 9.5.sp,
-                    color = AimobixColors.TextSecondary,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-            if (profiles.any { !it.isSupportedByCli }) {
-                Text(
-                    text = if (fa) {
-                        "انواع ss، slipstream، snowflake و naive توسط CLI این بیلد پشتیبانی نمی‌شوند " +
-                            "(متداول‌ترین انواع DNSTT، NoizDNS، VayDNS، SSH، SOCKS5، VLESS و DoH پشتیبانی می‌شوند)."
-                    } else {
-                        "ss, slipstream, snowflake and naive types are not supported by this build's CLI " +
-                            "(the common DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS and DoH types are)."
-                    },
-                    fontSize = 9.5.sp,
-                    color = AimobixColors.TextSecondary,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
         }
 
         // ---------- Resolver scanner (CLI `scan --verify`) ----------
@@ -757,15 +389,15 @@ internal fun SlipnetSettingsPanel(
             )
             SlipnetChipRow(
                 options = listOf(
-                    512 to "512", 1280 to "1280", 1500 to "1500", 8500 to "8500",
+                    1280 to "1280", 1400 to "1400", 1500 to "1500", 8500 to "8500",
                 ),
                 selected = settings.mtu,
             ) { persist(settings.copy(mtu = it)) }
             Text(
                 text = if (fa) {
-                    "پیش‌فرض ۵۱۲ طبق راهنمای رسمی SlipNet؛ در صورت مشکل مقادیر دیگر را امتحان کنید."
+                    "پیش‌فرض ۱۴۰۰؛ اندروید برای تونل IPv6 حداقل ۱۲۸۰ لازم دارد — کمتر از آن مجاز نیست."
                 } else {
-                    "Defaults to 512 per SlipNet's official guidance; try the others if a profile misbehaves."
+                    "Defaults to 1400; Android requires at least 1280 for an IPv6 tunnel — lower values are not allowed."
                 },
                 fontSize = 9.5.sp,
                 color = AimobixColors.TextSecondary,
@@ -867,8 +499,6 @@ internal fun SlipnetSettingsPanel(
     }
 }
 
-private const val SlipnetEngineId = "slipnet"
-
 @Composable
 private fun SlipnetCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Column(
@@ -890,27 +520,22 @@ private fun SlipnetToggle(title: String, subtitle: String, checked: Boolean, onC
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
                 text = title,
-                fontSize = 12.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = AimobixColors.TextPrimary,
             )
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
-                fontSize = 9.5.sp,
+                fontSize = 10.5.sp,
+                lineHeight = 14.sp,
                 color = AimobixColors.TextSecondary,
             )
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = AimobixColors.ConnectedGreen,
-                uncheckedTrackColor = Color.White.copy(alpha = 0.14f),
-            ),
-        )
+        GlassToggleSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

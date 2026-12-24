@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -53,7 +52,6 @@ import io.aimobix.vpn.model.ServerProbeStatus
 import io.aimobix.vpn.service.AimobixVpnService
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.model.LogCategory
-import io.aimobix.vpn.ui.screens.DnsScannerScreen
 import io.aimobix.vpn.ui.theme.AimobixColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,18 +61,16 @@ import kotlinx.coroutines.withContext
  * **تب اسلیپ‌نت / the SlipNet tab** — a dedicated full-screen, in-app tab for the
  * SlipNet method instead of mixing its UI into the shared Lantern/Proton sheet.
  *
- * Three real tabs:
+ * Two real tabs:
  *  1. «کانفیگ‌ها» — searchable, filterable (همه/ساده/ENC) config list with per-row
  *     select + real liveness test (NS-delegation for DNS tunnels, TCP for direct
  *     types, CLI handshake for ENC when the key is set), auto-test, and manual
  *     refresh with an inline result message.
  *  2. «تنظیمات»   — the full upstream-parity settings panel ([SlipnetSettingsPanel]).
- *  3. «اسکنر DNS» — the built-in DNS resolver scanner ([DnsScannerScreen]).
  *
  * Layout notes (crash hygiene): the config list is the only LazyColumn and lives in
  * a weighted, bounded position — never under a `verticalScroll` Column. The settings
- * tab uses plain Columns inside one `verticalScroll`. The scanner is hosted directly
- * (its own internal scroll containers), never inside verticalScroll either.
+ * tab uses plain Columns inside one `verticalScroll`.
  */
 @Composable
 fun SlipnetTab(
@@ -89,7 +85,6 @@ fun SlipnetTab(
     onTestAll: () -> Unit,
     onTestSingle: (String) -> Unit,
     onSlipnetSettingsChanged: () -> Unit,
-    onOpenGlobalSettings: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val isFa = language == AppLanguage.FA
@@ -188,7 +183,6 @@ fun SlipnetTab(
             val tabs = listOf(
                 if (isFa) "کانفیگ‌ها (${configs.size})" else "Configs (${configs.size})",
                 if (isFa) "تنظیمات" else "Settings",
-                if (isFa) "اسکنر DNS" else "DNS scanner",
             )
             Row(
                 modifier = Modifier
@@ -435,23 +429,10 @@ fun SlipnetTab(
                     SlipnetSettingsPanel(
                         language = language,
                         onChanged = onSlipnetSettingsChanged,
-                        onAutoTest = onSlipnetAuto,
-                        autoTesting = slipnetAutoRunning,
-                        onOpenGlobalSettings = {
-                            // Leave the tab and land on the app-level Settings page.
-                            onOpenGlobalSettings()
-                        },
-                        onOpenDnsScanner = { tab = 2 },
                     )
                 }
 
-                else -> Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 2.dp),
-                ) {
-                    DnsScannerScreen(language = language)
-                }
+                else -> {}
             }
         }
     }

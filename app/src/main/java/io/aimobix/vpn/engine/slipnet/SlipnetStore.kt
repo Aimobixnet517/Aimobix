@@ -35,8 +35,12 @@ internal object SlipnetStore {
         val utls: String = "",
         /** Local SOCKS5 port; 0 = pick a free port at connect. */
         val localPort: Int = 0,
-        /** TUN + hev tunnel MTU. SlipNet's own guidance is 512 for DNS tunnels. */
-        val mtu: Int = 512,
+        /**
+         * TUN + hev tunnel MTU. SlipNet's own guidance is 512 for DNS tunnels, but
+         * Android refuses IPv6 addresses on a TUN below 1280 (RFC 8200) — anything
+         * lower makes establish() throw IllegalArgumentException. Default is 1400.
+         */
+        val mtu: Int = 1400,
         /** Daily [SlipnetUpdateWorker] refresh of the source list. */
         val autoUpdateSources: Boolean = true,
         val lastSyncMs: Long = 0,
@@ -85,7 +89,7 @@ internal object SlipnetStore {
             spreadCount = prefs.getInt("spread", 0).coerceIn(0, 5),
             utls = prefs.getString("utls", "").orEmpty().take(128),
             localPort = prefs.getInt("port", 0).coerceIn(0, 65535),
-            mtu = prefs.getInt("mtu", 512).coerceIn(128, 9000),
+            mtu = prefs.getInt("mtu", 1400).coerceIn(1280, 9000),
             autoUpdateSources = prefs.getBoolean("auto_update", true),
             lastSyncMs = prefs.getLong("last_sync", 0L),
             configKey = prefs.getString("config_key", "").orEmpty()
