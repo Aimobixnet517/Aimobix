@@ -1,0 +1,59 @@
+name: Bug report / گزارش خطا
+description: Report a problem with Aimobix
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please do not include passwords, tokens, or
+        private keys, and redact exported logs before attaching them.
+  - type: input
+    id: version
+    attributes:
+      label: Aimobix version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version and device model
+      placeholder: "Android 14, Pixel 8"
+    validations:
+      required: true
+  - type: dropdown
+    id: method
+    attributes:
+      label: Connection method
+      options:
+        - Lantern
+        - Proton VPN
+        - Mozilla VPN
+        - Other / not sure
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server / region tried
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Aimobix
+        2. Select method ...
+        3. Tap connect
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted log export (optional)
+      description: Review the log and remove sensitive details before pasting.
