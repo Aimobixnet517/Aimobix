@@ -64,6 +64,7 @@ import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.googlescript.GoogleScriptEngine
 import io.aimobix.vpn.engine.lantern.LanternServers
 import io.aimobix.vpn.engine.proton.ProtonApiClient
 import io.aimobix.vpn.engine.proton.ProtonConfigBuilder
@@ -270,6 +271,14 @@ fun AimobixRoot(
                     // The app UID bypasses the VPN: query only through the Tor SOCKS listener.
                     val engine = MethodRegistry.engineFor("tor") as? io.aimobix.vpn.engine.tor.TorEngine
                     engine?.readExitIp()?.getOrNull() ?: IpInfo(errorMessage = "Tor exit IP is not available yet")
+                } else if (vpnState.phase == ConnectionPhase.CONNECTED &&
+                    vpnState.activeMethodId == GoogleScriptEngine.ID
+                ) {
+                    // The app UID bypasses the TUN: exit address must come through the
+                    // relay, not the physical line.
+                    val engine = MethodRegistry.engineFor(GoogleScriptEngine.ID) as? GoogleScriptEngine
+                    engine?.readExitIp(context)?.getOrNull()
+                        ?: IpInfo(errorMessage = "Google Script exit IP is not available yet")
                 } else if (mozillaConnected) {
                     val engine = MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine
                     var exit: IpInfo? = null
@@ -823,6 +832,11 @@ fun AimobixRoot(
                 mozillaSettings = settings.mozillaSettings,
                 onTorSettingsChanged = {
                     if (isConnected && vpnState.activeMethodId == "tor") pendingSettingsRestart = true
+                },
+                onGoogleScriptSettingsChanged = {
+                    if (isConnected && vpnState.activeMethodId == GoogleScriptEngine.ID) {
+                        pendingSettingsRestart = true
+                    }
                 },
                 onTorReconnect = {
                     pendingSettingsRestart = false

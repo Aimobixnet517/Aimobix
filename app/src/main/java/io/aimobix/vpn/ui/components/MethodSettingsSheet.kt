@@ -85,6 +85,7 @@ import kotlinx.coroutines.launch
  * NOTE: Global **Split Tunnel (Apps)** was moved to app-wide Settings (`SettingsScreen`)
  * so every method shares one unified Split Tunnel policy automatically.
  *
+ *  - Google Script: relay management, Google IP scan, local CA download, step-by-step setup
  *  - Lantern: Smart Routing (`.ir` domain bypass)
  *  - Proton VPN: Transport Mode (Auto Race / Stealth TLS 443 / UDP), IP Priority (Auto IPv6-first / IPv6 / IPv4),
  *    NetShield level, Moderate NAT, Allow LAN, MTU override, Persistent Keepalive,
@@ -104,6 +105,7 @@ fun MethodSettingsSheet(
     onUpdateMozillaSettings: (MozillaSettings) -> Unit,
     onTorSettingsChanged: () -> Unit = {},
     onTorReconnect: () -> Unit = {},
+    onGoogleScriptSettingsChanged: () -> Unit = {},
     copy: AimobixCopy,
     onToggleSmartRouting: (Boolean) -> Unit,
     onUpdateProtonSettings: (ProtonSettings) -> Unit,
@@ -265,6 +267,11 @@ fun MethodSettingsSheet(
                 ) {
                     if (activeMethod.id == "tor") {
                         TorSettingsPanel(language = language, onChanged = onTorSettingsChanged, onReconnect = onTorReconnect)
+                    } else if (activeMethod.id == io.aimobix.vpn.engine.googlescript.GoogleScriptEngine.ID) {
+                        GoogleScriptSettingsPanel(
+                            language = language,
+                            onChanged = onGoogleScriptSettingsChanged,
+                        )
                     } else if (activeMethod.id == LanternEngine.ID) {
                         // Lantern-specific method settings (Split Tunnel lives in global Settings!)
                         MethodToggleCard(

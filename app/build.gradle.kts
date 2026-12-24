@@ -238,6 +238,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.okhttp)
+    implementation(libs.bouncycastle.bc)
+    implementation(libs.bouncycastle.pkix)
     // In-app browser sign-in: WebView proxy override through the core's
     // sign-in proxy (accounts.firefox.com may be blocked directly).
     implementation("androidx.webkit:webkit:1.15.0")

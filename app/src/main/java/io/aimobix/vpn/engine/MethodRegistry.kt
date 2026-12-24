@@ -17,6 +17,9 @@ object MethodRegistry {
         // Mozilla: bundled core.aar + hev-socks5-tunnel (preview stub reports unavailable).
         io.aimobix.vpn.mozilla.MozillaEngine(),
         io.aimobix.vpn.engine.tor.TorEngine(),
+        // Google Script: SNI-fronted Apps Script relay on a loopback SOCKS5,
+        // bridged into the TUN by hev-socks5-tunnel (same shape as Tor).
+        io.aimobix.vpn.engine.googlescript.GoogleScriptEngine(),
         // DnsScannerEngine temporarily removed from the roster (user request, 2026-12-15):
         // its classes stay in the tree, only the method entry is unregistered.
         // Future methods plug in here seamlessly without modifying UI screens.

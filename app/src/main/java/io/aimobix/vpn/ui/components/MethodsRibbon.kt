@@ -249,6 +249,7 @@ fun MethodsRibbon(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 when (method.id) {
+            "googlescript" -> GoogleScriptGlassBadge(size = 40.dp)
             "proton" -> ProtonGlassBadge(size = 40.dp)
             "mozilla" -> MozillaGlassBadge(size = 40.dp)
             else -> LanternGlassBadge(size = 40.dp)

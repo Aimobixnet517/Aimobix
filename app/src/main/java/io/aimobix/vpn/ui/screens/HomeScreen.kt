@@ -558,7 +558,8 @@ fun HomeScreen(
                 // Tor's own SOCKS probe measures the VPN; the telemetry sampler
                 // must not substitute the app's excluded direct network route.
                 snapshot = if (
-                    vpnState.activeMethodId == "tor" || vpnState.activeMethodId == "mozilla"
+                    vpnState.activeMethodId == "tor" || vpnState.activeMethodId == "mozilla" ||
+                    vpnState.activeMethodId == "googlescript"
                 ) telemetry.copy(currentPingMs = vpnState.lastPingMs) else telemetry,
                 isConnected = isConnected,
                 copy = copy,

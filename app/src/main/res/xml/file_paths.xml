@@ -6,4 +6,7 @@
     <files-path
         name="aimobix_logs"
         path="logs/" />
+    <cache-path
+        name="gst"
+        path="gst/" />
 </paths>

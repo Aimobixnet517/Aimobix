@@ -44,6 +44,13 @@ licenses apply:
   The Kotlin JNI bridge (`Tun2Socks.kt`) is a thin binding to the upstream native API.
 - **Aimobix change:** `socks5.udp: 'reject'` answers UDP with ICMP port unreachable (used with Tor, which carries no UDP).
 
+## 4b. Bouncy Castle (`org.bouncycastle:bcprov-jdk18on`, `bcpkix-jdk18on`)
+- **URL:** https://www.bouncycastle.org/
+- **License:** Bouncy Castle Licence (MIT-style, attribution-only)
+- **Usage in Aimobix:** Generates the app's local certificate authority ("Aimobix Relay CA")
+  and the per-host leaf certificates the Google Script relay's loopback TLS proxy serves.
+  All key material is created on-device and never leaves it.
+
 ## 5. Licensing Note for Releases
 Because `liblantern.aar` (built from `getlantern/lantern`) is licensed under GPLv3, any combined APK
 distributed with `liblantern.aar` bundled must comply with GPLv3 source-availability obligations and

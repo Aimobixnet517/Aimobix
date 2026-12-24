@@ -1,0 +1,506 @@
+package io.aimobix.vpn.ui.components
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import io.aimobix.vpn.engine.googlescript.GoogleCa
+import io.aimobix.vpn.engine.googlescript.GoogleIpScanner
+import io.aimobix.vpn.engine.googlescript.GoogleScriptRelay
+import io.aimobix.vpn.engine.googlescript.GoogleScriptStore
+import io.aimobix.vpn.engine.googlescript.RelayResult
+import io.aimobix.vpn.model.AppLanguage
+import io.aimobix.vpn.ui.theme.AimobixColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * تنظیمات متد «گوگل اسکریپت» — رلهٔ شخصی کاربر در گوگل اپز اسکریپت.
+ * همه‌چیز همین‌جا: افزودن/تست/حذف رله، اسکن آی‌پی‌های پاسخ‌گوی گوگل روی
+ * همین اینترنتِ کاربر، نصب گواهی CA، و راهنمای گام‌به‌گام تا لحظهٔ اتصال.
+ */
+@Composable
+internal fun GoogleScriptSettingsPanel(
+    language: AppLanguage,
+    onChanged: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // State is intentionally re-read from the store on every user action via `tick`.
+    var tick by remember { mutableStateOf(0) }
+    fun refresh() { tick++; onChanged() }
+
+    val relays = remember(tick) { GoogleScriptStore.relays(context) }
+    val workingIps = remember(tick) { GoogleScriptStore.workingIps(context) }
+    val frontDomain = remember(tick) { GoogleScriptStore.frontDomain(context) }
+    val pinnedIp = remember(tick) { GoogleScriptStore.pinnedIp(context) }
+    val lastScan = remember(tick) { GoogleScriptStore.lastScanMs(context) }
+
+    var pinnedDraft by remember(tick) { mutableStateOf(pinnedIp) }
+    var frontDraft by remember(tick) { mutableStateOf(frontDomain) }
+    var frontResult by remember { mutableStateOf("") }
+    var scanning by remember { mutableStateOf(false) }
+    var scanProgress by remember { mutableStateOf("") }
+    var scanFound by remember { mutableStateOf(-1) }
+    var addOpen by remember { mutableStateOf(false) }
+    var wizardOpen by remember { mutableStateOf(false) }
+    val relayTest = remember { mutableStateMapOf<String, String>() }
+    var testingId by remember { mutableStateOf("") }
+
+    val dateFmt = remember { SimpleDateFormat("MM/dd HH:mm", Locale.US) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // ── وضعیت کلی ───────────────────────────────────────────
+        PanelCard {
+            Text("گوگل اسکریپت — رلهٔ شخصی شما", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AimobixColors.TextPrimary)
+            Spacer8()
+            if (relays.isEmpty()) {
+                Text(
+                    "هنوز هیچ رله‌ای اضافه نشده. اول «مراحل راه‌اندازی» را ببینید تا اسکریپت را در حساب گوگل خودتان مستقر کنید، بعد شناسهٔ آن را اینجا بچسبانید.",
+                    fontSize = 11.sp, color = AimobixColors.AmberGold,
+                )
+            } else {
+                Text(
+                    "${relays.size} رله آماده است · ${workingIps.size.takeIf { it > 0 } ?: GoogleScriptStore.KNOWN_GOOGLE_FRONTEND_IPS.size} آی‌پی گوگل در چرخش · فرانت: $frontDomain",
+                    fontSize = 11.sp, color = AimobixColors.TextSecondary,
+                )
+                if (lastScan > 0) {
+                    Text("آخرین اسکن: ${dateFmt.format(Date(lastScan))}", fontSize = 10.sp, color = AimobixColors.TextSecondary.copy(alpha = 0.7f))
+                }
+            }
+        }
+
+        // ── رله‌ها ───────────────────────────────────────────────
+        PanelCard {
+            Text("رله‌ها (/exec)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
+            Spacer4()
+            Text(
+                "هر رله = یک استقرار برنامهٔ وب در حساب گوگل خودتان. چند رله اضافه کنید تا کوتا و سرعت پخش شود.",
+                fontSize = 10.sp, color = AimobixColors.TextSecondary,
+            )
+            Spacer8()
+            relays.forEach { relay ->
+                val shortId = relay.deploymentId.takeLast(6)
+                val report = relayTest[relay.id]
+                val coolingUntil = relay.cooldownUntilMs
+                val cooling = coolingUntil > System.currentTimeMillis()
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("…$shortId", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AimobixColors.TextPrimary)
+                        Text(
+                            when {
+                                cooling -> "در استراحت تا ${dateFmt.format(Date(coolingUntil))}"
+                                relay.lastOkMs > 0 -> "✅ آخرین موفقیت: ${dateFmt.format(Date(relay.lastOkMs))}"
+                                else -> "هنوز تست موفق نداشته"
+                            },
+                            fontSize = 9.5.sp, color = AimobixColors.TextSecondary.copy(alpha = 0.8f),
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                if (testingId.isEmpty()) {
+                                    testingId = relay.id
+                                    relayTest[relay.id] = "در حال تست…"
+                                    scope.launch {
+                                        val ip = GoogleScriptStore.nextActiveIp(context)
+                                        val sni = GoogleScriptStore.frontDomain(context)
+                                        val result = withContext(Dispatchers.IO) {
+                                            GoogleScriptRelay.probe(context, relay, ip, sni)
+                                        }
+                                        relayTest[relay.id] = when (result) {
+                                            is RelayResult.Success -> "✅ درست شد! گوگل با کد ${result.status} پاسخ داد"
+                                            is RelayResult.AuthFailure -> "✗ رمز AUTH_KEY با اسکریپت نمی‌خواند"
+                                            is RelayResult.QuotaExhausted -> "✗ سقف روزانهٔ گوگل تمام شده"
+                                            is RelayResult.Failure -> "✗ ${result.detail.take(120)}"
+                                        }
+                                        if (result is RelayResult.Success) GoogleScriptStore.markRelayOk(context, relay)
+                                        testingId = ""
+                                        refresh()
+                                    }
+                                }
+                            },
+                        ) { Text(if (testingId == relay.id) "…" else "تست", fontSize = 11.sp) }
+                        TextButton(onClick = { GoogleScriptStore.removeRelay(context, relay.id); refresh() }) {
+                            Text("حذف", fontSize = 11.sp, color = Color(0xFFFF8A80))
+                        }
+                    }
+                    if (report != null) {
+                        Spacer4()
+                        Text(report, fontSize = 10.sp, color = AimobixColors.TextSecondary)
+                    }
+                }
+                Spacer4()
+            }
+            Button(onClick = { addOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("+ افزودن رله", fontSize = 12.sp)
+            }
+        }
+
+        // ── آی‌پی‌های گوگل ────────────────────────────────────────
+        PanelCard {
+            Text("آی‌پی‌های گوگل (چرخش خودکار)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
+            Spacer4()
+            Text(
+                "اسکنر روی همین اینترنتِ شما آی‌پی‌هایی را که واقعاً TLS گوگل جواب می‌دهند پیدا می‌کند و ترافیک رله از بینشان می‌چرخد.",
+                fontSize = 10.sp, color = AimobixColors.TextSecondary,
+            )
+            Spacer8()
+            Button(
+                onClick = {
+                    if (!scanning) {
+                        scanning = true
+                        scanFound = -1
+                        scanProgress = "در حال دریافت فهرست آی‌پی‌های گوگل…"
+                        scope.launch {
+                            val front = GoogleScriptStore.frontDomain(context)
+                            val report = GoogleIpScanner.scan(context, front) { done, total, found ->
+                                scanProgress = "در حال بررسی $done از $total… (پیدا شد: $found)"
+                            }
+                            scanFound = report.working.size
+                            scanProgress = if (report.working.isEmpty()) {
+                                "هیچ آی‌پی پاسخ‌گویی نبود (منبع: ${report.source}). با اینترنت دیگری اسکن کنید یا فرانت‌دامین را عوض کنید."
+                            } else {
+                                "✅ ${report.working.size} آی‌پی سالم پیدا شد — سریع‌ترین: ${report.working.first().first} (${report.working.first().second} ms). از همین لحظه در چرخش است."
+                            }
+                            scanning = false
+                            refresh()
+                        }
+                    }
+                },
+                enabled = !scanning,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (scanning) "اسکن در حال اجرا…" else "🔍 اسکن آی‌پی‌های گوگل روی اینترنت من", fontSize = 12.sp)
+            }
+            if (scanProgress.isNotBlank()) {
+                Spacer4()
+                Text(scanProgress, fontSize = 10.sp, color = AimobixColors.TextSecondary)
+            }
+            Spacer8()
+            Text("آی‌پی ثابت (خالی = چرخش خودکار)", fontSize = 11.sp, color = AimobixColors.TextSecondary)
+            Spacer4()
+            InputField(value = pinnedDraft, onValueChange = { pinnedDraft = it }, hint = "مثلاً 216.239.38.120")
+            Spacer4()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { GoogleScriptStore.setPinnedIp(context, pinnedDraft); refresh() }) { Text("ذخیره", fontSize = 11.sp) }
+                if (pinnedIp.isNotBlank()) TextButton(onClick = { pinnedDraft = ""; GoogleScriptStore.setPinnedIp(context, ""); refresh() }) { Text("بازگشت به خودکار", fontSize = 11.sp) }
+            }
+            Spacer8()
+            Text("فرانت‌دامین (SNI — چیزی که DPI می‌بیند)", fontSize = 11.sp, color = AimobixColors.TextSecondary)
+            Spacer4()
+            InputField(value = frontDraft, onValueChange = { frontDraft = it }, hint = "www.google.com")
+            Spacer4()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { GoogleScriptStore.setFrontDomain(context, frontDraft); frontResult = "ذخیره شد"; refresh() }) { Text("ذخیره", fontSize = 11.sp) }
+                TextButton(onClick = {
+                    scope.launch {
+                        frontResult = "در حال تست…"
+                        val ip = GoogleScriptStore.nextActiveIp(context)
+                        val ms = withContext(Dispatchers.IO) { GoogleIpScanner.probe(ip, GoogleScriptStore.frontDomain(context)) }
+                        frontResult = if (ms != null) "✅ فرانت جواب داد (${ms} ms) روی $ip" else "✗ جواب نداد — آی‌پی یا فرانت را عوض کنید"
+                    }
+                }) { Text("تست فرانت", fontSize = 11.sp) }
+            }
+            if (frontResult.isNotBlank()) Text(frontResult, fontSize = 10.sp, color = AimobixColors.TextSecondary)
+        }
+
+        // ── گواهی CA ─────────────────────────────────────────────
+        PanelCard {
+            Text("گواهی ریشهٔ ریلی (برای https و برنامه‌ها)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
+            Spacer4()
+            Text(
+                "اپز اسکریپت فقط درخواست HTTP را داخل شبکهٔ گوگل اجرا می‌کند؛ پس HTTPS باید همین‌جا باز شود و دوباره قفل شود. برای همین یک گواهی CA محلی لازم است — یک‌بار نصب می‌کنید و تمام سایت‌ها و برنامه‌هایی که به CAهای کاربر اعتماد دارند، از تونل رد می‌شوند.",
+                fontSize = 10.sp, color = AimobixColors.TextSecondary,
+            )
+            Spacer8()
+            Button(
+                onClick = { exportAndShareCa(context) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("📤 خروجی گواهی (aimobix-relay-ca.crt)", fontSize = 12.sp) }
+            Spacer4()
+            Text(
+                "نصب: تنظیمات گوشی ← امنیت ← «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی» ← «گواهی CA» ← فایل را انتخاب کنید.",
+                fontSize = 9.5.sp, color = AimobixColors.TextSecondary.copy(alpha = 0.75f),
+            )
+        }
+
+        // ── راهنمای گام‌به‌گام ────────────────────────────────────
+        Button(onClick = { wizardOpen = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("📖 راهنمای گام‌به‌گام — از صفر تا «متصل شدم»", fontSize = 12.5.sp)
+        }
+
+        // ── محدودیت‌های صادقانه ───────────────────────────────────
+        PanelCard {
+            Text("محدودیت‌ها — بدانید پیش از شروع", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
+            Spacer4()
+            listOf(
+                "فقط ترافیک HTTP/HTTPS از رلهٔ گوگل عبور می‌کند؛ تلگرام MTProto، SSH و هر چیز غیر HTTP مستقیم می‌رود.",
+                "اپ‌هایی که گواهی خودشان را Pin می‌کنند (بیشتر اپ‌های بانکی و بعضی پیام‌رسان‌ها) از تونل کار نمی‌کنند و فقط مرورگرها و برنامه‌های بدون Pin جواب می‌دهند.",
+                "حساب‌های شخصی گوگل حدود ۲۰هزار فراخوانی UrlFetchApp در روز دارند؛ با ۲–۳ استقرار مجزا پوشش را چند برابر کنید.",
+                "سرعت تونل = سرعت سرورهای گوگل از ایران؛ آی‌پی خاصی تضمین‌شده نیست — برای همین اسکنر داخل برنامه است.",
+                "حساب گوگل شما: فقط کدِ شما و Fetch شما داخل گوگل اجراست؛ ما به حساب شما دسترسی نداریم.",
+            ).forEach { line ->
+                Text("• $line", fontSize = 9.5.sp, color = AimobixColors.TextSecondary)
+                Spacer4()
+            }
+        }
+    }
+
+    // ── افزودن رله ─────────────────────────────────────────────
+    if (addOpen) {
+        var deploymentDraft by remember { mutableStateOf("") }
+        var keyDraft by remember { mutableStateOf("") }
+        var error by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { addOpen = false },
+            title = { Text("افزودن رلهٔ گوگل اسکریپت", fontSize = 15.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("لینک استقرار یا شناسهٔ آن (AKfyc…/exec):", fontSize = 11.sp)
+                    InputField(value = deploymentDraft, onValueChange = { deploymentDraft = it }, hint = "https://script.google.com/macros/s/AKfyc…/exec")
+                    Text("رمز AUTH_KEY (دقیقاً همان چیزی که داخل Code.gs گذاشتید):", fontSize = 11.sp)
+                    InputField(value = keyDraft, onValueChange = { keyDraft = it }, hint = "رمز را اینجا بچسبانید")
+                    if (error.isNotBlank()) Text(error, fontSize = 10.sp, color = Color(0xFFFF8A80))
+                    TextButton(onClick = {
+                        pasteFromClipboard(context)?.let { deploymentDraft = it }
+                    }) { Text("📋 چسباندن لینک از کلیپ‌بورد", fontSize = 11.sp) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    try {
+                        GoogleScriptStore.addRelay(context, deploymentDraft, keyDraft)
+                        addOpen = false
+                        refresh()
+                    } catch (e: IllegalArgumentException) {
+                        error = e.message ?: "ورودی نامعتبر است"
+                    }
+                }) { Text("افزودن", fontSize = 13.sp) }
+            },
+            dismissButton = {
+                TextButton(onClick = { addOpen = false }) { Text("انصراف", fontSize = 13.sp) }
+            },
+        )
+    }
+
+    // ── راهنمای گام‌به‌گام (تمام‌صفحه) ──────────────────────────
+    if (wizardOpen) {
+        GoogleScriptWizard(
+            onDismiss = { wizardOpen = false },
+            onCopyCode = { copyAssetToClipboard(context, "googlescript_relay.gs") },
+            onOpenScriptSite = {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://script.google.com")))
+                }
+            },
+            onShareCa = { exportAndShareCa(context) },
+        )
+    }
+}
+
+@Composable
+private fun PanelCard(content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.055f))
+            .border(0.7.dp, Color.White.copy(alpha = 0.10f), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) { content() }
+}
+
+@Composable
+private fun Spacer4() = androidx.compose.foundation.layout.Spacer(Modifier.height(4.dp))
+
+@Composable
+private fun Spacer8() = androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
+
+@Composable
+private fun InputField(value: String, onValueChange: (String) -> Unit, hint: String) {
+    Box2(value, onValueChange, hint)
+}
+
+@Composable
+private fun Box2(value: String, onValueChange: (String) -> Unit, hint: String) {
+    androidx.compose.foundation.layout.Box(
+        modifier = Modifier.fillMaxWidth()
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.07f))
+            .border(0.7.dp, Color.White.copy(alpha = 0.14f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        if (value.isEmpty()) {
+            Text(hint, fontSize = 11.sp, color = AimobixColors.TextSecondary.copy(alpha = 0.65f))
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
+            cursorBrush = SolidColor(AimobixColors.AmberGold),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+private fun pasteFromClipboard(context: Context): String? {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    return cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+}
+
+private fun copyAssetToClipboard(context: Context, assetName: String) {
+    val text = context.assets.open(assetName).bufferedReader().use { it.readText() }
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText("Aimobix Code.gs", text))
+    android.widget.Toast.makeText(context, "کد اسکریپت کپی شد — در ویرایشگر بچسبانید", android.widget.Toast.LENGTH_LONG).show()
+}
+
+private fun exportAndShareCa(context: Context) {
+    val dir = File(context.cacheDir, "gst").apply { mkdirs() }
+    val file = File(dir, "aimobix-relay-ca.crt")
+    file.writeText(GoogleCa.caPem(context))
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val share = Intent(Intent.ACTION_SEND).apply {
+        type = "application/x-x509-ca-cert"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, "Aimobix Relay CA")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(share, "ذخیرهٔ گواهی CA"))
+}
+
+/** گام‌به‌گام از صفر تا اتصال — همان ترتیبی که کاربر در گوشی طی می‌کند. */
+@Composable
+private fun GoogleScriptWizard(
+    onDismiss: () -> Unit,
+    onCopyCode: () -> Unit,
+    onOpenScriptSite: () -> Unit,
+    onShareCa: () -> Unit,
+) {
+    data class Step(val title: String, val body: String)
+    val steps = remember {
+        listOf(
+            Step("قدم ۱ — چرا این روش؟", "گوگل اسکریپت یک وب‌اپ رایگان در حساب گوگل خودتان است. برنامهٔ شما هر درخواست HTTPS را به جای مستقیم، داخل همان اسکریپت اجرا می‌کند. چشم‌انداز شبکه: «TLS به یک سرور گوگل با SNI=www.google.com» — برای DPIهای ایران/چین عادی است و رد می‌شود."),
+            Step("قدم ۲ — وارد script.google.com شوید", "با حساب گوگل خودتان وارد https://script.google.com شوید. اگر در حال حاضر فیلتر است، یک‌بار با اینترنتِ آزاد (یا یک VPN موقت فقط برای همین صفحه) باز کنید؛ بعد از نصب دیگر لازم نیست — برنامه فقط شناسهٔ استقرار را می‌خواند."),
+            Step("قدم ۳ — پروژهٔ جدید", "«پروژه جدید» (New project) را بزنید. یک فایل Code.gs با نمونهٔ myFunction باز می‌شود. تمام محتوای آن را پاک کنید."),
+            Step("قدم ۴ — کد ما را بچسبانید", "به برنامهٔ Aimobix برگردید و دکمهٔ «کپی کد اسکریپت» را بزنید (پایین همین راهنما). بعد در ویرایشگر گوگل، Ctrl/Cmd+V کنید. کل فایل باید دقیقاً همین کد باشد."),
+            Step("قدم ۵ — رمز AUTH_KEY را عوض کنید", "خط اول کد:\nconst AUTH_KEY = \"CHANGE_ME…\"\n\nرا به یک رمز طولانیِ خودتان (حروف+عدد، حداقل ۲۰ کاراکتر) تغییر دهید. همین رمز را در قدم ۹ وارد برنامه می‌کنید. رمز را جایی یادداشت کنید — گم شود یعنی اسکریپت بلااستفاده می‌شود."),
+            Step("قدم ۶ — ذخیره و «استقرار»", "Ctrl/Cmd+S را بزنید. بعد بالا سمت راست: «استقرار» (Deploy) ← «استقرار جدید» (New deployment)."),
+            Step("قدم ۷ — نوع استقرار", "کنار «انتخاب نوع» (Select type) روی چرخ‌دنده ⚙ بزنید و «برنامهٔ وب» (Web app) را انتخاب کنید.\n\nتنظیمات:\n• Execute as → «من» (Me)\n• Who has access → «هر کسی» (Anyone)\n\nبعد «استقرار» (Deploy) را بزنید."),
+            Step("قدم ۸ — اجازهٔ دسترسی", "گوگل می‌پرسد: «Google hasn't verified this app».\nروی «Advanced» بزنید ← «Go to … (unsafe)» ← «Allow».\nاین فقط برای اسکریپت خودتان است؛ اسکریپت فقط همان چیزی را می‌خواند که برنامه بفرستد."),
+            Step("قدم ۹ — شناسهٔ استقرار را بردارید", "بعد از استقرار، گوگل یک آدرس می‌دهد:\nhttps://script.google.com/macros/s/AKfyc…/exec\n\nشناسهٔ AKfyc… را کپی کنید: در برنامه ← تنظیمات متد «گوگل اسکریپت» ← «+ افزودن رله» ← لینک یا شناسه را بچسبانید + همان رمز AUTH_KEY ← «افزودن» ← بعد ردیف ← دکمهٔ «تست». باید بنویسد ✅ درست شد."),
+            Step("قدم ۱۰ — نصب گواهی CA (برای https)", "در برنامه دکمهٔ «📤 خروجی گواهی» را بزنید و فایل aimobix-relay-ca.crt را جایی ذخیره کنید. بعد:\n\n۱) تنظیمات گوشی ← «امنیت و حریم خصوصی»\n۲) «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی»\n۳) «گواهی CA» ← فایل را انتخاب کنید ← تأیید\n\nبدون این قدم، سایت‌ها با خطای «اتصال خصوصی نیست» باز می‌شوند."),
+            Step("قدم ۱۱ — اتصال", "در صفحهٔ اصلی Aimobix، متد «گوگل اسکریپت» را انتخاب کنید و دکمهٔ اتصال را بزنید.\n\nبرنامه خودش: آی‌پی‌های پاسخ‌گوی گوگل را روی اینترنت شما اسکن می‌کند ← سریع‌ترین را انتخاب می‌کند ← ترافیک را از رلهٔ شما عبور می‌دهد.\n\nاگر «تست رله» سبز بود ولی متصل نشد: «🔍 اسکن آی‌پی‌های گوگل» را بزنید؛ اگر آی‌پی‌ای نیافت، فرانت‌دامین را عوض کنید (drive.google.com یا translate.google.com)."),
+            Step("قدم ۱۲ — نکته‌های حرفه‌ای", "• چند رله بسازید (۲–۳ حساب گوگل/استقرار) و همه را در برنامه اضافه کنید: کوتا تقسیم می‌شود و اگر یکی مرد، بقیه می‌مانند.\n• سقف هر رلهٔ شخصی ≈ ۲۰هزار درخواست در روز. برای مرور عادتی کافی است؛ پخش ویدیو زیاد مصرف می‌کند.\n• اپ‌های بانکی و Pin‌شده کار نمی‌کنند — این محدودیتِ معماری اپز اسکریپت است، نه باگ برنامه.\n• اگر IP عوض شد یا کند شد: اسکن را تکرار کنید."),
+        )
+    }
+    var index by remember { mutableStateOf(0) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth()
+                .background(Color(0xFF12141F))
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("راه‌اندازی گوگل اسکریپت", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = AimobixColors.TextPrimary, modifier = Modifier.weight(1f))
+                Text("${index + 1} / ${steps.size}", fontSize = 12.sp, color = AimobixColors.TextSecondary)
+                TextButton(onClick = onDismiss) { Text("بستن ✕", fontSize = 13.sp) }
+            }
+            Spacer4()
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                steps.indices.forEach { i ->
+                    Column(
+                        modifier = Modifier.weight(1f).height(3.dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
+                            .background(if (i <= index) AimobixColors.AmberGold else Color.White.copy(alpha = 0.12f)),
+                    ) {}
+                }
+            }
+            Spacer8()
+            val step = steps[index]
+            Text(step.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.AmberGold)
+            Spacer4()
+            Column(
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 2.dp),
+            ) {
+                Text(step.body, fontSize = 12.sp, color = AimobixColors.TextPrimary, lineHeight = 19.sp)
+                Spacer8()
+                if (index == 3) {
+                    Button(onClick = onCopyCode, modifier = Modifier.fillMaxWidth()) { Text("📋 کپی کد اسکریپت", fontSize = 12.sp) }
+                    Spacer4()
+                    TextButton(onClick = onOpenScriptSite, modifier = Modifier.fillMaxWidth()) { Text("باز کردن script.google.com ←", fontSize = 12.sp) }
+                }
+                if (index == 9) {
+                    Button(onClick = onShareCa, modifier = Modifier.fillMaxWidth()) { Text("📤 خروجی گواهی CA", fontSize = 12.sp) }
+                }
+            }
+            Spacer8()
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton(onClick = { if (index > 0) index-- }, enabled = index > 0) { Text("→ قبلی", fontSize = 13.sp) }
+                androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                if (index < steps.lastIndex) {
+                    Button(onClick = { index++ }) { Text("بعدی ←", fontSize = 13.sp) }
+                } else {
+                    Button(onClick = onDismiss) { Text("آماده‌ام — بریم سراغ اتصال ✅", fontSize = 12.sp) }
+                }
+            }
+        }
+    }
+}

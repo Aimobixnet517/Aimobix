@@ -422,6 +422,33 @@ fun MozillaGlassBadge(size: Dp = 38.dp) {
     }
 }
 
+/** Google Script glass badge: the «GS» monogram on a blue→green Google-tinted lens. */
+@Composable
+fun GoogleScriptGlassBadge(size: Dp = 38.dp) {
+    val palette = AimobixColors.ActivePalette
+    // Google’s blue→green pulled onto the active theme’s palette
+    val top = androidx.compose.ui.graphics.lerp(palette.bright, Color(0xFF4285F4), 0.55f)
+    val bottom = androidx.compose.ui.graphics.lerp(palette.deep, Color(0xFF34A853), 0.55f)
+    val glow = androidx.compose.ui.graphics.lerp(palette.primary, Color(0xFFFBBC05), 0.35f)
+    Box(modifier = Modifier.size(size)) {
+        GlassIconBadge(
+            accentTop = top,
+            accentBottom = bottom,
+            glowColor = glow,
+            size = size,
+        ) { /* lens only — the artwork overlays it */ }
+        Image(
+            painter = painterResource(io.aimobix.vpn.R.drawable.ic_method_googlescript),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(size)
+                .padding(size * 0.10f)
+                .clip(RoundedCornerShape(percent = 30)),
+        )
+    }
+}
+
 /** Sculpted 3D Server Configs glass icon (for Configs tab & sheet). */
 @Composable
 fun ConfigsGlassBadge(

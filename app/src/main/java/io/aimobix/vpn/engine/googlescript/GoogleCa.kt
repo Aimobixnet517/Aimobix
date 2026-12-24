@@ -1,0 +1,196 @@
+package io.aimobix.vpn.engine.googlescript
+
+import android.content.Context
+import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralNames
+import org.bouncycastle.asn1.x509.KeyPurposeId
+import org.bouncycastle.asn1.x509.KeyUsage
+import org.bouncycastle.cert.X509CertificateHolder
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.operator.ContentSigner
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import java.io.File
+import java.math.BigInteger
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.security.cert.Certificate
+import java.security.cert.X509Certificate
+import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.security.auth.x500.X500Principal
+
+/**
+ * Local certificate authority used by the MITM proxy. Google Apps Script cannot tunnel raw
+ * TCP, so HTTPS through the relay must be terminated here and re-encrypted per HTTP request.
+ * The user installs this CA once (Settings → Security → Install a certificate → CA certificate);
+ * every HTTPS site then presents a valid certificate signed by it.
+ *
+ * Key material lives in the app's private storage; nothing leaves the device.
+ */
+object GoogleCa {
+
+    const val CA_COMMON_NAME = "Aimobix Relay CA"
+    private const val CA_VALIDITY_DAYS = 3650L
+    private const val LEAF_VALIDITY_DAYS = 397L
+    private const val BC_PROVIDER = BouncyCastleProvider.PROVIDER_NAME
+
+    private val secureRandom = SecureRandom()
+    private val sslContexts = ConcurrentHashMap<String, SSLContext>()
+
+    @Volatile private var cachedCa: CaMaterial? = null
+
+    data class CaMaterial(val cert: X509Certificate, val keyPair: KeyPair)
+
+    fun ensureProvider() {
+        if (java.security.Security.getProvider(BC_PROVIDER) == null) {
+            java.security.Security.addProvider(BouncyCastleProvider())
+        }
+    }
+
+    /** Create or load the app's local CA. Thread-safe. */
+    fun ca(context: Context): CaMaterial {
+        cachedCa?.let { return it }
+        synchronized(this) {
+            cachedCa?.let { return it }
+            ensureProvider()
+            val dir = File(context.applicationContext.filesDir, "gst-ca").apply { mkdirs() }
+            val certFile = File(dir, "ca.crt")
+            val keyFile = File(dir, "ca.key")
+            if (certFile.isFile && keyFile.isFile) {
+                runCatching {
+                    val cert = loadCertificate(certFile)
+                    val key = loadPrivateKey(keyFile)
+                    val material = CaMaterial(cert, KeyPair(cert.publicKey, key))
+                    cachedCa = material
+                    return material
+                }
+            }
+            val keyPairGenerator = KeyPairGenerator.getInstance("RSA", BC_PROVIDER)
+            keyPairGenerator.initialize(2048, secureRandom)
+            val keyPair = keyPairGenerator.generateKeyPair()
+            val now = System.currentTimeMillis()
+            val name = X500Principal("CN=$CA_COMMON_NAME")
+            val builder = JcaX509v3CertificateBuilder(
+                name,
+                BigInteger(128, secureRandom),
+                Date(now - 60_000),
+                Date(now + CA_VALIDITY_DAYS * 86_400_000L),
+                name,
+                keyPair.public,
+            )
+            builder.addExtension(org.bouncycastle.asn1.x509.Extension.basicConstraints, true, BasicConstraints(true))
+            builder.addExtension(
+                org.bouncycastle.asn1.x509.Extension.keyUsage,
+                true,
+                KeyUsage(KeyUsage.keyCertSign or KeyUsage.cRLSign),
+            )
+            val signer = JcaContentSignerBuilder("SHA256withRSA").setProvider(BC_PROVIDER).build(keyPair.private)
+            val holder: X509CertificateHolder = builder.build(signer)
+            val cert = JcaX509CertificateConverter().setProvider(BC_PROVIDER).getCertificate(holder)
+            certFile.writeBytes(cert.encoded)
+            keyFile.writeBytes(keyPair.private.encoded) // PKCS#8
+            keyFile.setReadable(false, false)
+            keyFile.setReadable(true, true)
+            val material = CaMaterial(cert, keyPair)
+            cachedCa = material
+            return material
+        }
+    }
+
+    /** SSLContext that serves a leaf certificate for [host] signed by the local CA. */
+    fun serverContext(context: Context, host: String): SSLContext {
+        sslContexts[host]?.let { return it }
+        synchronized(sslContexts) {
+            sslContexts[host]?.let { return it }
+            val caMaterial = ca(context)
+            ensureProvider()
+            val leafKeys = KeyPairGenerator.getInstance("RSA", BC_PROVIDER)
+                .apply { initialize(2048, secureRandom) }
+                .generateKeyPair()
+            val now = System.currentTimeMillis()
+            val issuer = caMaterial.cert.subjectX500Principal
+            val subject = X500Principal("CN=${host.take(64)}")
+            val builder = JcaX509v3CertificateBuilder(
+                issuer,
+                BigInteger(128, secureRandom),
+                Date(now - 60_000),
+                Date(now + LEAF_VALIDITY_DAYS * 86_400_000L),
+                subject,
+                leafKeys.public,
+            )
+            val isIp = parseIpv4Literal(host) != null || ':' in host
+            val san = GeneralNames(
+                if (isIp) GeneralName(GeneralName.iPAddress, host) else GeneralName(GeneralName.dNSName, host),
+            )
+            builder.addExtension(org.bouncycastle.asn1.x509.Extension.subjectAlternativeName, false, san)
+            builder.addExtension(org.bouncycastle.asn1.x509.Extension.basicConstraints, true, BasicConstraints(false))
+            builder.addExtension(
+                org.bouncycastle.asn1.x509.Extension.keyUsage,
+                true,
+                KeyUsage(KeyUsage.digitalSignature or KeyUsage.keyEncipherment),
+            )
+            builder.addExtension(
+                org.bouncycastle.asn1.x509.Extension.extendedKeyUsage,
+                false,
+                ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth),
+            )
+            val signer: ContentSigner = JcaContentSignerBuilder("SHA256withRSA")
+                .setProvider(BC_PROVIDER)
+                .build(caMaterial.keyPair.private)
+            val leafHolder = builder.build(signer)
+            val leaf = JcaX509CertificateConverter().setProvider(BC_PROVIDER).getCertificate(leafHolder)
+            val chain = arrayOf<Certificate>(leaf, caMaterial.cert)
+            val keyStore = KeyStore.getInstance("PKCS12")
+            keyStore.load(null, null)
+            keyStore.setKeyEntry("leaf", leafKeys.private, CharArray(0), chain)
+            val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+            kmf.init(keyStore, CharArray(0))
+            val ctx = SSLContext.getInstance("TLS")
+            ctx.init(kmf.keyManagers, null, secureRandom)
+            sslContexts[host] = ctx
+            return ctx
+        }
+    }
+
+    /** Dotted-quad literals only (never DNS). Returns the 4 address bytes or null. */
+    private fun parseIpv4Literal(host: String): ByteArray? {
+        val parts = host.split('.')
+        if (parts.size != 4) return null
+        val out = ByteArray(4)
+        for (i in 0..3) {
+            val v = parts[i].toIntOrNull() ?: return null
+            if (v !in 0..255) return null
+            out[i] = v.toByte()
+        }
+        return out
+    }
+
+    /** PEM text of the CA certificate — what the user installs into the system. */
+    fun caPem(context: Context): String {
+        val cert = ca(context).cert
+        return buildString {
+            append("-----BEGIN CERTIFICATE-----\n")
+            val b64 = android.util.Base64.encodeToString(cert.encoded, android.util.Base64.NO_WRAP)
+            b64.chunked(64).forEach { append(it).append('\n') }
+            append("-----END CERTIFICATE-----\n")
+        }
+    }
+
+    private fun loadCertificate(file: File): X509Certificate {
+        val cf = java.security.cert.CertificateFactory.getInstance("X.509")
+        file.inputStream().use { return cf.generateCertificate(it) as X509Certificate }
+    }
+
+    private fun loadPrivateKey(file: File): java.security.PrivateKey {
+        val spec = java.security.spec.PKCS8EncodedKeySpec(file.readBytes())
+        return java.security.KeyFactory.getInstance("RSA", BC_PROVIDER).generatePrivate(spec)
+    }
+}
