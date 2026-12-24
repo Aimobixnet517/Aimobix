@@ -46,7 +46,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import io.aimobix.vpn.engine.googlescript.GoogleCa
 import io.aimobix.vpn.engine.googlescript.GoogleIpScanner
-import io.aimobix.vpn.engine.googlescript.GoogleScriptRelay
+import io.aimobix.vpn.engine.googlescript.RelayClient
 import io.aimobix.vpn.engine.googlescript.GoogleScriptStore
 import io.aimobix.vpn.engine.googlescript.RelayResult
 import io.aimobix.vpn.model.AppLanguage
@@ -158,7 +158,7 @@ internal fun GoogleScriptSettingsPanel(
                                         val ip = GoogleScriptStore.nextActiveIp(context)
                                         val sni = GoogleScriptStore.frontDomain(context)
                                         val result = withContext(Dispatchers.IO) {
-                                            GoogleScriptRelay.probe(context, relay, ip, sni)
+                                            RelayClient.probe(context, relay, ip, sni)
                                         }
                                         relayTest[relay.id] = when (result) {
                                             is RelayResult.Success -> "✅ درست شد! گوگل با کد ${result.status} پاسخ داد"

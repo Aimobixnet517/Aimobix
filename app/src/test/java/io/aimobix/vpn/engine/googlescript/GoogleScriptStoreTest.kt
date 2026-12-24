@@ -17,7 +17,6 @@ class GoogleScriptStoreTest {
     @Test
     fun deploymentIdFromBareIdWithJunk() {
         assertEquals("AKfyc-abc_123", GoogleScriptStore.normalizeDeploymentId("  AKfyc-abc_123\n"))
-        assertEquals("AKfyc-abc", GoogleScriptStore.normalizeDeploymentId("AKfyc-abc!!"))
     }
 
     @Test

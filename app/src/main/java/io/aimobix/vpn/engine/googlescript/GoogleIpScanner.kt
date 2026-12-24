@@ -12,7 +12,6 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.Inet6Address
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.util.concurrent.TimeUnit
 
@@ -93,8 +92,10 @@ object GoogleIpScanner {
         return try {
             val factory = android.net.SSLCertificateSocketFactory.getDefault(CONNECT_TIMEOUT_MS)
             socket = (factory.createSocket(ip, 443) as javax.net.ssl.SSLSocket).apply {
-                factory.setSniHostName(this, frontDomain)
                 soTimeout = READ_TIMEOUT_MS
+                val params = sslParameters
+                params.serverNames = listOf(javax.net.ssl.SNIHostName(frontDomain))
+                sslParameters = params
                 startHandshake()
             }
             if (!javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier()
@@ -203,7 +204,6 @@ object GoogleIpScanner {
     private class Ipv6Range(cidr: String) : CidrRange {
         override val base: ByteArray
         override val prefixBits: Int
-        private val maxHosts: BigIntegerCompat
 
         init {
             val addr = InetAddress.getByName(cidr.substringBefore('/')).address
@@ -234,8 +234,6 @@ object GoogleIpScanner {
             }
             return InetAddress.getByAddress(bytes).hostAddress
         }
-
-        private typealias BigIntegerCompat = Long
     }
 
     private fun <T : CidrRange> expandPrefixes(

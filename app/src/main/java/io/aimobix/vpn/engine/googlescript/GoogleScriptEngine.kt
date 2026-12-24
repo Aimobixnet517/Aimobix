@@ -75,7 +75,7 @@ class GoogleScriptEngine : VpnMethodEngine {
         for (relay in relays.take(3)) {
             val ip = GoogleScriptStore.nextActiveIp(context)
             val result = withTimeoutOrNull(18_000) {
-                withContext(Dispatchers.IO) { GoogleScriptRelay.probe(context, relay, ip, sni) }
+                withContext(Dispatchers.IO) { RelayClient.probe(context, relay, ip, sni) }
             }
             when (result) {
                 is RelayResult.Success -> {
@@ -164,7 +164,7 @@ class GoogleScriptEngine : VpnMethodEngine {
         val sni = GoogleScriptStore.frontDomain(appContext)
         val relay = GoogleScriptStore.nextRelay(appContext)
             ?: return@withContext Result.failure(IllegalStateException("no relay configured"))
-        val result = GoogleScriptRelay.relay(
+        val result = RelayClient.relay(
             relay = relay,
             method = "GET",
             url = "https://api.ipify.org",
@@ -200,7 +200,7 @@ class GoogleScriptEngine : VpnMethodEngine {
         val sni = GoogleScriptStore.frontDomain(context)
         val start = System.nanoTime()
         val result = withTimeoutOrNull(15_000) {
-            withContext(Dispatchers.IO) { GoogleScriptRelay.probe(context, relay, ip, sni) }
+            withContext(Dispatchers.IO) { RelayClient.probe(context, relay, ip, sni) }
         }
         return if (result is RelayResult.Success) (System.nanoTime() - start) / 1_000_000 else -1L
     }

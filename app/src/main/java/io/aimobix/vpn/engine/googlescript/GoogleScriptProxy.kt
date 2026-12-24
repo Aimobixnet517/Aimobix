@@ -306,7 +306,7 @@ class GoogleScriptProxy(private val context: Context) : AutoCloseable {
         val order = healthy.shuffled().take(3)
         for (relay in order) {
             val ip = GoogleScriptStore.nextActiveIp(context)
-            when (val result = GoogleScriptRelay.relay(relay, method, url, headers, body, ip, sni)) {
+            when (val result = RelayClient.relay(relay, method, url, headers, body, ip, sni)) {
                 is RelayResult.Success -> {
                     GoogleScriptStore.markRelayOk(context, relay)
                     return RelayOutcome.Ok(result.status, result.headers, result.body)

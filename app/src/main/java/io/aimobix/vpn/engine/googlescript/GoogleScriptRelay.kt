@@ -2,7 +2,6 @@ package io.aimobix.vpn.engine.googlescript
 
 import android.content.Context
 import org.json.JSONObject
-import java.net.InetSocketAddress
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Base64
@@ -31,7 +30,7 @@ sealed class RelayResult {
  * Nothing here is copied from any third-party implementation; only the public protocol shape
  * (JSON envelope) is shared with the reference works that document it.
  */
-object GoogleScriptRelay {
+object RelayClient {
 
     /** Probe endpoint relayed by the "Test relay" button — tiny, always-on, HTTP 204. */
     const val PROBE_TARGET = "https://www.gstatic.com/generate_204"
@@ -181,8 +180,10 @@ object GoogleScriptRelay {
             // domain (not the IP) before the handshake.
             val factory = android.net.SSLCertificateSocketFactory.getDefault(CONNECT_TIMEOUT_MS)
             socket = (factory.createSocket(ip, 443) as javax.net.ssl.SSLSocket).apply {
-                factory.setSniHostName(this, sni)
                 soTimeout = READ_TIMEOUT_MS
+                val params = sslParameters
+                params.serverNames = listOf(javax.net.ssl.SNIHostName(sni))
+                sslParameters = params
                 startHandshake()
             }
             if (!javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier()
