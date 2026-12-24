@@ -107,14 +107,6 @@ class AimobixApp : Application() {
         if (current.dailyEngineSync) {
             EngineUpdateWorker.schedule(this)
         }
-        // SlipNet's own worker checks its per-method toggle inside doWork, so the
-        // schedule survives the user flipping the setting on after app start.
-        io.aimobix.vpn.worker.SlipnetUpdateWorker.schedule(this)
-        // Bundled public-config snapshot — keeps SlipNet connectable from the very
-        // first launch, even with a cold cache and zero network (total blackout).
-        startupScope.launch {
-            runCatching { io.aimobix.vpn.engine.slipnet.SlipnetSources.importSeed(this@AimobixApp) }
-        }
         if (current.blockAds) {
             AdBlockUpdateWorker.schedule(this)
         }

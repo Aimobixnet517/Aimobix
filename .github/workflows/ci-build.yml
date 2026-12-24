@@ -688,97 +688,6 @@ jobs:
             app/libs/iptproxy-shaded.aar
           key: tor-engine-${{ hashFiles('scripts/prepare-tor-engine.sh', 'scripts/prepare-tor-compat.py', 'scripts/extract-tor-native.py', 'scripts/extract-tor-geoip.py', 'scripts/shade-iptproxy-aar.py') }}
 
-      - name: Restore cached pinned SlipNet CLI
-        id: slipnet-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: app/build/generated/aimobix-slipnet/jni
-          key: slipnet-cli-v2.5.6-envkey1-${{ runner.os }}
-
-      - name: Set up Go for SlipNet CLI
-        if: steps.slipnet-cache.outputs.cache-hit != 'true'
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27.x"
-          cache: false
-
-      - name: Build pinned SlipNet CLI for Android
-        if: steps.slipnet-cache.outputs.cache-hit != 'true'
-        env:
-          SLIPNET_REF: v2.5.6
-          # Optional: upstream embeds its slipnet-enc:// decryption key at build time.
-          # When the secret exists, encrypted profiles work; otherwise the CLI build
-          # stays keyless and only plain slipnet:// configs can be opened.
-          SLIPNET_CONFIG_KEY: ${{ secrets.SLIPNET_CONFIG_ENCRYPTION_KEY }}
-        run: |
-          set -uo pipefail
-          LOG=/tmp/slipnet-build.log
-          : > "$LOG"
-          # 4-space indented body keeps the heredoc-free YAML block scalar valid.
-          fail() {
-            echo "::error title=SlipNet build failed::$1"
-            echo "----- last log lines -----"
-            tail -20 "$LOG" || true
-            exit 1
-          }
-          OUT="${GITHUB_WORKSPACE}/app/build/generated/aimobix-slipnet/jni"
-          mkdir -p "${OUT}/arm64-v8a" "${OUT}/armeabi-v7a"
-          rm -rf /tmp/slipnet-src
-          git clone --quiet --depth 1 --branch "${SLIPNET_REF}" \
-            https://github.com/anonvector/SlipNet /tmp/slipnet-src >>"$LOG" 2>&1 \
-            || fail "clone of ${SLIPNET_REF} failed: $(tail -2 "$LOG" | tr '\n' ' ')"
-          cd /tmp/slipnet-src
-          # Only the Go tunnel deps the CLI's go.mod replaces are needed; the two
-          # Rust submodules stay untouched (no shallow flags: submodule commits are
-          # pinned to specific SHAs, which a shallow fetch may not be able to get).
-          git submodule update --init --recursive dnstt noizdns vaydns vaydns-mobile \
-            >>"$LOG" 2>&1 \
-            || fail "submodule update failed: $(tail -3 "$LOG" | tr '\n' ' ')"
-          cd cli
-          # Aimobix modification (AGPL): runtime config key via SLIPNET_CONFIG_KEY.
-          # See scripts/slipnet-cli/key_stub.go — the app passes the user-entered
-          # key to the CLI's environment, so slipnet-enc:// profiles work without
-          # rebuilding. When the secret exists the CLI also carries the key at
-          # build time (the env key takes precedence over it, by design).
-          cp "${GITHUB_WORKSPACE}/scripts/slipnet-cli/key_stub.go" key_stub.go \
-            || fail "key_stub.go replacement is missing from the repository"
-          go version >>"$LOG" 2>&1 || fail "go is unavailable"
-          head -3 go.mod >>"$LOG" 2>&1
-          # cli/embed_resolvers.go has //go:embed resolvers.txt, which upstream's
-          # Makefile fills from the app's bundled resolver list before building.
-          cp ../app/src/main/res/raw/resolvers.txt resolvers.txt \
-            || fail "resolver list is missing from the clone"
-          LDFLAGS="-s -w -X main.version=${SLIPNET_REF}"
-          if [ -n "${SLIPNET_CONFIG_KEY:-}" ]; then
-            LDFLAGS="${LDFLAGS} -X main.configKey=${SLIPNET_CONFIG_KEY}"
-            echo "config key: embedded" >>"$LOG"
-          else
-            echo "config key: absent (plain slipnet:// only)" >>"$LOG"
-          fi
-          for abi in arm64-v8a armeabi-v7a; do
-            # 32-bit android/arm requires external (cgo) linking, so the v7a build
-            # targets pure-Go linux/arm instead: with CGO_ENABLED=0 that binary is
-            # fully static and runs unchanged on Android (no libc dependency).
-            case "$abi" in
-              arm64-v8a) goos=android goarch=arm64 ;;
-              *) goos=linux goarch=arm ;;
-            esac
-            # Named lib*.so so Android extracts it to nativeLibraryDir, where
-            # SlipnetEngine exec's it (same route as the SNI component).
-            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
-              go build -trimpath -ldflags "${LDFLAGS}" \
-              -o "${OUT}/${abi}/libslipnet.so" . >>"$LOG" 2>&1 \
-              || fail "go build ${abi} failed: $(tail -3 "$LOG" | tr '\n' ' ')"
-          done
-          ls -l "${OUT}"/*/libslipnet.so
-
-      - name: Save pinned SlipNet CLI
-        if: steps.slipnet-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: app/build/generated/aimobix-slipnet/jni
-          key: slipnet-cli-v2.5.6-envkey1-${{ runner.os }}
-
       - name: Set up Go for Tor transports
         if: steps.tor-cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
@@ -953,7 +862,7 @@ jobs:
               assert all(z.getinfo(n).compress_type == 0 for n in names if n == 'resources.arsc')
               mos = [n for n in names if n.startswith('lib/') and n.endswith('libmozgo.so')]
               for abi in [x for x in want.split(',') if x]:
-                  for lib in ('libciadpi.so', 'libtor.so', 'libslipnet.so'):
+                  for lib in ('libciadpi.so', 'libtor.so'):
                       assert f'lib/{abi}/{lib}' in names, f'{path}: lib/{abi}/{lib} missing'
               assert mos, f'{path}: libmozgo.so missing from APK (shade did not ship): {sorted(n for n in names if n.endswith(".so"))[:12]}'
               for n in mos:

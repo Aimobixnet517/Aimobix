@@ -6,8 +6,7 @@
 
 ### Features
 
-- Connect through **Lantern, Proton VPN, Mozilla VPN, Tor, and SlipNet**
-- SlipNet supports DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS and DoH profiles, refreshed daily from its config channels and GitHub collectors (cached on-device, so they keep working during an internet outage)
+- Connect through **Lantern, Proton VPN, Mozilla VPN, and Tor**
 - Choose a connection method and server, and switch between methods
 - Manage Mozilla accounts and view usage information when available
 - Display the public IP address and connection location when available
@@ -25,8 +24,7 @@
 
 ### Возможности
 
-- Подключение через **Lantern, Proton VPN, Mozilla VPN, Tor и SlipNet**
-- SlipNet поддерживает профили DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS и DoH; они ежедневно обновляются из его каналов и GitHub-коллекций и кэшируются на устройстве, поэтому работают даже при отключении интернета
+- Подключение через **Lantern, Proton VPN, Mozilla VPN и Tor**
 - Выбор способа подключения и сервера, а также переключение между способами
 - Управление учётными записями Mozilla и просмотр информации об использовании, если она доступна
 - Отображение публичного IP-адреса и местоположения подключения, если они доступны
@@ -44,8 +42,7 @@
 
 ### امکانات
 
-- اتصال از طریق **Lantern، Proton VPN، Mozilla VPN، Tor و اسلیپ‌نت (SlipNet)**
-- اسلیپ‌نت انواع DNSTT، NoizDNS، VayDNS، SSH، SOCKS5، VLESS و DoH را پشتیبانی می‌کند؛ کانفیگ‌ها روزانه از کانال‌ها و مخازن گیت‌هاب آن بروزرسانی و روی دستگاه ذخیره می‌شوند تا حتی هنگام قطعی اینترنت هم قابل استفاده باشند
+- اتصال از طریق **Lantern، Proton VPN، Mozilla VPN و Tor**
 - انتخاب متود و سرور و جابه‌جایی بین روش‌های اتصال
 - مدیریت حساب‌های موزیلا و مشاهدهٔ اطلاعات مصرف، در صورت در دسترس بودن
 - نمایش IP عمومی و اطلاعات موقعیت اتصال، در صورت دسترسی

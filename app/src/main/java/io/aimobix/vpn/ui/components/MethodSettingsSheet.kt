@@ -87,7 +87,6 @@ import kotlinx.coroutines.launch
  *
  *  - Lantern: Smart Routing (`.ir` domain bypass)
  *  - Proton VPN: Transport Mode (Auto Race / Stealth TLS 443 / UDP), IP Priority (Auto IPv6-first / IPv6 / IPv4),
- *  - SlipNet: source sync, profile picker, and the CLI connection overrides (DNS, direct, query size, uTLS, MTU)
  *    NetShield level, Moderate NAT, Allow LAN, MTU override, Persistent Keepalive,
  *    Free-only / Hide high-load / IPv6-only filters, Sync IPv6, Renew WG cert, Reset route cache,
  *    Re-login, Import `.conf`, Sign out (zero cosmetic toggles!)
@@ -105,7 +104,6 @@ fun MethodSettingsSheet(
     onUpdateMozillaSettings: (MozillaSettings) -> Unit,
     onTorSettingsChanged: () -> Unit = {},
     onTorReconnect: () -> Unit = {},
-    onSlipnetSettingsChanged: () -> Unit = {},
     copy: AimobixCopy,
     onToggleSmartRouting: (Boolean) -> Unit,
     onUpdateProtonSettings: (ProtonSettings) -> Unit,
@@ -267,11 +265,6 @@ fun MethodSettingsSheet(
                 ) {
                     if (activeMethod.id == "tor") {
                         TorSettingsPanel(language = language, onChanged = onTorSettingsChanged, onReconnect = onTorReconnect)
-                    } else if (activeMethod.id == io.aimobix.vpn.engine.slipnet.SlipnetEngine.ID) {
-                        SlipnetSettingsPanel(
-                            language = language,
-                            onChanged = onSlipnetSettingsChanged,
-                        )
                     } else if (activeMethod.id == LanternEngine.ID) {
                         // Lantern-specific method settings (Split Tunnel lives in global Settings!)
                         MethodToggleCard(

@@ -14,10 +14,6 @@ val hasLanternAar = lanternAarFile.exists()
 val mozillaCoreAarFile = file("libs/core.aar")
 val hasMozillaCoreAar = mozillaCoreAarFile.exists()
 val torGenerated = file("build/generated/aimobix-tor")
-// SlipNet method: the Go CLI built by CI into a native library per ABI.
-val slipnetGenerated = file("build/generated/aimobix-slipnet")
-val hasSlipnetCore = file("${slipnetGenerated}/jni/arm64-v8a/libslipnet.so").isFile &&
-    file("${slipnetGenerated}/jni/armeabi-v7a/libslipnet.so").isFile
 val torPtAar = file("libs/iptproxy-shaded.aar")
 val hasTorCore = torPtAar.isFile && file("${torGenerated}/compat/java/org/torproject/jni/TorService.java").isFile &&
     file("${torGenerated}/jni/arm64-v8a/libtor.so").isFile && file("${torGenerated}/jni/armeabi-v7a/libtor.so").isFile
@@ -127,9 +123,6 @@ android {
                 jniLibs.srcDir("${torGenerated}/jni")
                 assets.srcDir("${torGenerated}/assets")
             }
-            if (hasSlipnetCore) {
-                jniLibs.srcDir("${slipnetGenerated}/jni")
-            }
         }
     }
 
@@ -188,11 +181,6 @@ android {
         jniLibs {
             useLegacyPackaging = true
             excludes += listOf("**/x86/**", "**/x86_64/**", "**/mips/**", "**/mips64/**")
-            // The SlipNet CLI is exec'd from nativeLibraryDir; stripping would also
-            // drop the Go build id the binary needs for its own panic traces.
-            if (hasSlipnetCore) {
-                keepDebugSymbols += "**/libslipnet.so"
-            }
         }
         resources {
             excludes += listOf(

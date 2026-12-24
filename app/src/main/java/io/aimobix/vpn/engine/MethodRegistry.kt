@@ -17,9 +17,6 @@ object MethodRegistry {
         // Mozilla: bundled core.aar + hev-socks5-tunnel (preview stub reports unavailable).
         io.aimobix.vpn.mozilla.MozillaEngine(),
         io.aimobix.vpn.engine.tor.TorEngine(),
-        // SlipNet: upstream Go CLI (libslipnet.so) exec'd from nativeLibraryDir,
-        // local SOCKS5 bridged into the TUN by hev-socks5-tunnel (Tor's shape).
-        io.aimobix.vpn.engine.slipnet.SlipnetEngine(),
         // DnsScannerEngine temporarily removed from the roster (user request, 2026-12-15):
         // its classes stay in the tree, only the method entry is unregistered.
         // Future methods plug in here seamlessly without modifying UI screens.
