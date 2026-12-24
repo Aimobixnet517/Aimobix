@@ -92,11 +92,13 @@ class SlipnetEngine : VpnMethodEngine {
         val settings = SlipnetStore.loadSettings(context)
         var uri = SlipnetStore.selectedUri(context, settings)
         if (uri == null) {
-            // First run / wiped cache: give the GitHub collectors one bounded shot —
-            // raw GitHub is usually reachable even where Telegram is filtered. If it
-            // still finds nothing, fail fast with the actionable message below instead
-            // of looping the caller's automatic retry attempts.
-            AppLog.info(LogCategory.SLIPNET, "SlipNet cache is empty; trying GitHub sources once before failing")
+            // First run / wiped cache: the APK bundles a public-config snapshot —
+            // import it so even a fully offline fresh install has profiles. Then a
+            // bounded one-shot refresh from the GitHub collectors (raw GitHub is
+            // usually reachable even where Telegram is filtered). If both come up
+            // empty, fail fast with the actionable message below.
+            AppLog.info(LogCategory.SLIPNET, "SlipNet cache is empty; importing bundled seed + trying GitHub sources once")
+            runCatching { withTimeoutOrNull(5_000) { SlipnetSources.importSeed(context) } }
             runCatching { withTimeoutOrNull(20_000) { SlipnetSources.syncGitHub(context) } }
             uri = SlipnetStore.selectedUri(context, settings)
                 ?: throw EngineConfigurationException(
@@ -279,9 +281,25 @@ class SlipnetEngine : VpnMethodEngine {
 
     override suspend fun testServerConfigs(protocolFilter: String) = withContext(Dispatchers.IO) {
         val context = AimobixApp.appContextOrNull ?: return@withContext
-        val selected = SlipnetStore.loadSettings(context).selectedProfileId
+        val settings = SlipnetStore.loadSettings(context)
+        val keySet = settings.configKey.length == 64
+        val selected = settings.selectedProfileId
         val profiles = SlipnetStore.loadProfiles(context)
+        // ENC profiles carry no readable host, so a TCP connect probe is meaningless
+        // for them. Verify them through the CLI instead (bounded: at most a dozen
+        // newest, four at a time) — everything else stays TCP-probed.
+        val encVerifyIds = if (keySet) {
+            profiles.filter { it.isEncrypted && it.isSupportedByCli }
+                .sortedByDescending { it.lastSeenMs }
+                .take(12)
+                .map { it.id }
+                .toSet()
+        } else {
+            emptySet()
+        }
         val gate = kotlinx.coroutines.sync.Semaphore(16)
+        val handshakeGate = kotlinx.coroutines.sync.Semaphore(4)
+        val binary = File(context.applicationInfo.nativeLibraryDir, "libslipnet.so")
         // Mark everyone as testing first so the sheet can show progress.
         profiles.forEach { profile ->
             VpnStateBus.updateServerConfig(ID, toItem(profile, selected).copy(isTesting = true))
@@ -290,11 +308,27 @@ class SlipnetEngine : VpnMethodEngine {
         coroutineScope {
             profiles.map { profile ->
                 async {
-                    gate.acquire()
-                    val result = try {
-                        probeProfile(profile, 3_000)
-                    } finally {
-                        gate.release()
+                    val result: Pair<Int, Int> = when {
+                        !profile.isEncrypted -> {
+                            gate.acquire()
+                            try {
+                                probeProfile(profile, 3_000)
+                            } finally {
+                                gate.release()
+                            }
+                        }
+                        profile.id in encVerifyIds && binary.isFile -> {
+                            handshakeGate.acquire()
+                            val started = SystemClock.elapsedRealtime()
+                            val up = try {
+                                handshakeOnce(context, binary, profile, settings, timeoutMs = 10_000)
+                            } finally {
+                                handshakeGate.release()
+                            }
+                            if (up) ((SystemClock.elapsedRealtime() - started).toInt() to 0) else (0 to 1)
+                        }
+                        // ENC without a key (or beyond the verify budget): leave as UNTESTED.
+                        else -> 0 to 0
                     }
                     VpnStateBus.updateServerConfig(
                         ID,
@@ -311,11 +345,27 @@ class SlipnetEngine : VpnMethodEngine {
 
     override suspend fun testSingleServerConfig(tag: String) = withContext(Dispatchers.IO) {
         val context = AimobixApp.appContextOrNull ?: return@withContext
-        val selected = SlipnetStore.loadSettings(context).selectedProfileId
+        val settings = SlipnetStore.loadSettings(context)
+        val selected = settings.selectedProfileId
         val profile = SlipnetStore.loadProfiles(context).firstOrNull { it.id == tag }
             ?: return@withContext
         VpnStateBus.updateServerConfig(ID, toItem(profile, selected).copy(isTesting = true))
-        val result = probeProfile(profile)
+        val result: Pair<Int, Int> = if (profile.isEncrypted) {
+            val keySet = settings.configKey.length == 64
+            val binary = File(context.applicationInfo.nativeLibraryDir, "libslipnet.so")
+            if (keySet && binary.isFile) {
+                val started = SystemClock.elapsedRealtime()
+                if (handshakeOnce(context, binary, profile, settings, timeoutMs = 10_000)) {
+                    ((SystemClock.elapsedRealtime() - started).toInt() to 0)
+                } else {
+                    0 to 1
+                }
+            } else {
+                0 to 0 // UNTESTED — needs the decryption key
+            }
+        } else {
+            probeProfile(profile)
+        }
         VpnStateBus.updateServerConfig(
             ID,
             toItem(profile, selected).copy(
@@ -337,7 +387,8 @@ class SlipnetEngine : VpnMethodEngine {
     }
 
     /**
-     * «تست و انتخاب خودکار»: probes every cached profile (TCP, bounded-parallel),
+     * «تست و انتخاب خودکار»: probes every cached profile (NS-delegation for DNS
+     * tunnels, TCP for direct types; bounded-parallel),
      * then asks the top few candidates to actually come up — spawn the CLI, wait
      * for its SOCKS listener, tear it down — and selects the first that connects.
      * Falls back to the fastest TCP responder (clearly reported as such) when no
@@ -364,8 +415,8 @@ class SlipnetEngine : VpnMethodEngine {
         val label: (SlipnetProfile) -> String = { p ->
             (p.name.ifBlank { p.domain.ifBlank { p.tunnelType } }).take(48)
         }
-        // Plain profiles can be TCP-probed; ENC payloads carry no readable host, so they
-        // go straight to a CLI handshake attempt (freshness first).
+        // Plain profiles: DNS-tunnel types via NS-delegation probe, direct types via TCP.
+        // ENC payloads carry no readable host, so they go straight to a CLI handshake attempt.
         val plain = usable.filterNot { it.isEncrypted }
         val enc = if (keySet) usable.filter { it.isEncrypted }.sortedByDescending { it.lastSeenMs } else emptyList()
         val gate = kotlinx.coroutines.sync.Semaphore(16)
@@ -387,7 +438,7 @@ class SlipnetEngine : VpnMethodEngine {
             scored.filter { it.second.first > 0 }.sortedBy { it.second.first }
         }
         if (online.isEmpty() && enc.isEmpty()) {
-            return@withContext "هیچ‌یک از ${usable.size} کانفیگ پاسخ TCP نداد — احتمالاً همه مرده‌اند؛ بروزرسانی بزنید"
+            return@withContext "هیچ‌یک از ${usable.size} کانفیگ پاسخ نداد — احتمالاً همه مرده‌اند؛ بروزرسانی بزنید"
         }
         val binary = File(context.applicationInfo.nativeLibraryDir, "libslipnet.so")
         if (binary.isFile) {
@@ -421,7 +472,7 @@ class SlipnetEngine : VpnMethodEngine {
     ): Boolean {
         val port = ServerSocket(0).use { it.localPort }
         val args = buildCliArgs(binary.absolutePath, settings, profile.uri, port)
-        val log = File(context.cacheDir, "slipnet-autotest.log")
+        val log = File(context.cacheDir, "slipnet-autotest-$port.log")
         val child = cliProcessBuilder(args, log, settings).start()
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         return try {
@@ -637,9 +688,24 @@ class SlipnetEngine : VpnMethodEngine {
         add(uri)
     }
 
+    /**
+     * Types whose server is reached through recursive DNS resolvers, not by direct TCP.
+     * A TCP connect to the config domain is guaranteed to fail for these even when the
+     * tunnel is healthy — which is why «Test» used to show everything as dead.
+     */
+    private val dnsTunnelTypes = setOf(
+        "dnstt", "dnstt_ssh", "sayedns", "sayedns_ssh", "vaydns", "vaydns_ssh",
+    )
+
+    /** Public resolvers used for the NS-delegation liveness probe. */
+    private val probeResolvers = listOf("8.8.8.8", "1.1.1.1", "9.9.9.9", "208.67.222.222")
+
     /** @return (delayMs, consecutiveFailures) — 0/1 when the profile cannot be probed. */
     private fun probeProfile(profile: SlipnetProfile, timeoutMs: Int = 4_000): Pair<Int, Int> {
         if (profile.domain.isBlank()) return 0 to 1
+        if (profile.tunnelType.lowercase(Locale.US) in dnsTunnelTypes) {
+            return nsDelegationProbe(profile.domain, timeoutMs)
+        }
         val target = profile.port.takeIf { it in 1..65535 } ?: 443
         val started = SystemClock.elapsedRealtime()
         return try {
@@ -652,6 +718,43 @@ class SlipnetEngine : VpnMethodEngine {
         } catch (_: Exception) {
             0 to 1
         }
+    }
+
+    /**
+     * Liveness signal for DNS-tunnel configs: the tunnel domain must be delegated
+     * (NS records present) on at least one public recursor. Works under filtering and
+     * does not reveal or probe the hidden tunnel server. NOERROR + ≥1 answer ⇒ alive.
+     * This is a reachability check, not an end-to-end tunnel handshake (the CLI's own
+     * bootstrap does that at connect time).
+     */
+    private fun nsDelegationProbe(domain: String, timeoutMs: Int): Pair<Int, Int> {
+        val perTry = (timeoutMs / 2).coerceIn(800, 2_000)
+        for (resolver in probeResolvers) {
+            val query = io.aimobix.vpn.engine.dnsscanner.DnsPacketCodec.buildQuery(
+                domain,
+                io.aimobix.vpn.engine.dnsscanner.DnsPacketCodec.QTYPE_NS,
+                (System.nanoTime() and 0x7FFF).toInt(),
+            )
+            val started = SystemClock.elapsedRealtime()
+            try {
+                java.net.DatagramSocket().use { sock ->
+                    sock.soTimeout = perTry
+                    val target = InetSocketAddress(resolver, 53)
+                    sock.send(java.net.DatagramPacket(query, query.size, target))
+                    val buf = ByteArray(512)
+                    val resp = java.net.DatagramPacket(buf, buf.size)
+                    sock.receive(resp)
+                    val reply = io.aimobix.vpn.engine.dnsscanner.DnsPacketCodec.parseReply(resp.data, resp.length)
+                    if (reply != null && reply.rcode == 0 && reply.hasAnswerRecords) {
+                        val delay = (SystemClock.elapsedRealtime() - started).toInt().coerceAtLeast(1)
+                        return delay to 0
+                    }
+                }
+            } catch (_: Exception) {
+                // try the next resolver
+            }
+        }
+        return 0 to 1
     }
 
     private fun publishSnapshot(context: android.content.Context): List<ServerConfigItem> {

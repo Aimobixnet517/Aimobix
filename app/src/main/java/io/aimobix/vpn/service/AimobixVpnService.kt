@@ -25,6 +25,8 @@ import io.aimobix.vpn.engine.core.runAbandonable
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.lantern.LanternEngine
 import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.slipnet.SlipnetEngine
+import io.aimobix.vpn.engine.slipnet.SlipnetStore
 import io.aimobix.vpn.engine.proton.ProtonEngine
 import io.aimobix.vpn.engine.proton.ProtonProtocol
 import io.aimobix.vpn.engine.proton.ProtonStore
@@ -72,6 +74,8 @@ class AimobixVpnService : VpnService() {
     @Volatile private var ownedMethodId: String? = null
     @Volatile private var activeTestJob: kotlinx.coroutines.Job? = null
     @Volatile private var networkRecoveryJob: Job? = null
+    @Volatile private var sleepTimerJob: Job? = null
+    @Volatile private var notificationTickerJob: Job? = null
     @Volatile private var lastTunnelRecoveryAtMs: Long = 0L
     @Volatile private var startRequestGeneration: Long = 0L
     private val userStopInProgress = AtomicBoolean(false)
@@ -102,6 +106,69 @@ class AimobixVpnService : VpnService() {
 
     private fun connectedNotificationText(methodId: String): String =
         getString(R.string.vpn_notification_connected, methodName(methodId))
+
+    /**
+     * SlipNet «Sleep timer»: disconnects after the configured number of minutes.
+     * Armed only on a fully established SlipNet session; any user/system stop cancels it.
+     */
+    private fun armSlipnetSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        val minutes = runCatching { SlipnetStore.loadSettings(applicationContext).sleepTimerMinutes }.getOrDefault(0)
+        if (minutes <= 0) return
+        sleepTimerJob = serviceScope.launch {
+            delay(minutes * 60_000L)
+            AppLog.info(LogCategory.VPN, "SlipNet sleep timer fired after ${minutes} min; disconnecting")
+            userDisconnected = true
+            startRequestGeneration++
+            stopTunnel(stopServiceAfter = true, methodId = ownedMethodId)
+        }
+    }
+
+    /**
+     * Upstream «Notification traffic counter»: refreshes the ongoing notification every
+     * 2 s with real UID byte rates + totals (the SlipNet CLI runs under this UID, so
+     * TrafficStats reflects the tunnel's outer traffic). Only when the user opts in.
+     */
+    private fun startSlipnetNotificationTicker(methodId: String) {
+        notificationTickerJob?.cancel()
+        notificationTickerJob = null
+        val enabled = runCatching { SlipnetStore.loadSettings(applicationContext).showNotificationTraffic }.getOrDefault(false)
+        if (!enabled) return
+        notificationTickerJob = serviceScope.launch {
+            val notificationManager = getSystemService(NotificationManager::class.java)
+            while (true) {
+                val snap = LiveTelemetryTracker.snapshot.value
+                val down = formatByteRate(snap.currentRxBps)
+                val up = formatByteRate(snap.currentTxBps)
+                val totalRx = formatByteCount(snap.totalRxBytes)
+                val totalTx = formatByteCount(snap.totalTxBytes)
+                val text = "${connectedNotificationText(methodId)}\n↓ $down • ↑ $up • Σ $totalRx / $totalTx"
+                runCatching { notificationManager?.notify(NOTIFICATION_ID, buildNotification(text)) }
+                delay(2_000L)
+            }
+        }
+    }
+
+    private fun formatByteRate(bytesPerSec: Long): String = when {
+        bytesPerSec >= 1_048_576L -> String.format(java.util.Locale.US, "%.1f MB/s", bytesPerSec / 1_048_576.0)
+        bytesPerSec >= 1_024L -> String.format(java.util.Locale.US, "%.0f KB/s", bytesPerSec / 1_024.0)
+        else -> "$bytesPerSec B/s"
+    }
+
+    private fun formatByteCount(bytes: Long): String = when {
+        bytes >= 1_073_741_824L -> String.format(java.util.Locale.US, "%.2f GB", bytes / 1_073_741_824.0)
+        bytes >= 1_048_576L -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1_048_576.0)
+        bytes >= 1_024L -> String.format(java.util.Locale.US, "%.0f KB", bytes / 1_024.0)
+        else -> "$bytes B"
+    }
+
+    private fun cancelSlipnetJobs() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        notificationTickerJob?.cancel()
+        notificationTickerJob = null
+    }
 
     private fun currentPolicy(): GlobalVpnPolicy {
         val settings = preferencesStore.reloadFromDisk()
@@ -431,6 +498,10 @@ class AimobixVpnService : VpnService() {
                     }
                     promoteForeground(connectedNotificationText(methodId))
                     refreshQuickTile()
+                    if (methodId == SlipnetEngine.ID) {
+                        armSlipnetSleepTimer()
+                        startSlipnetNotificationTicker(methodId)
+                    }
                 }
                 if (!published) {
                     ConnectTrace.record("Start finished after cancel; stopping engine")
@@ -579,6 +650,7 @@ class AimobixVpnService : VpnService() {
                 ConnectTrace.record("Stop warning: ${describeThrowable(t)}")
             }
             LiveTelemetryTracker.stop()
+            cancelSlipnetJobs()
             powerLock.release()
             ConnectTrace.record("Disconnected")
             // During a method switch the button must keep showing the new attempt, not "off".
@@ -615,6 +687,7 @@ class AimobixVpnService : VpnService() {
         networkRecoveryJob = null
         UnderlyingNetworkMonitor.stop()
         LiveTelemetryTracker.stop()
+        cancelSlipnetJobs()
         teardownScope.launch {
             startGate.runStop(onMarkStopping = { VpnStateBus.setDisconnecting() }) {
                 if (currentMethod != null) runCatching { stopEngine(currentMethod) }
@@ -634,6 +707,7 @@ class AimobixVpnService : VpnService() {
         networkRecoveryJob = null
         UnderlyingNetworkMonitor.stop()
         LiveTelemetryTracker.stop()
+        cancelSlipnetJobs()
         powerLock.release()
         val currentMethod = ownedMethodId
         teardownScope.launch {

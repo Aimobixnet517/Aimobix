@@ -1,0 +1,584 @@
+package io.aimobix.vpn.ui.components
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.aimobix.vpn.R
+import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.engine.slipnet.SlipnetEngine
+import io.aimobix.vpn.engine.slipnet.SlipnetSources
+import io.aimobix.vpn.model.AppLanguage
+import io.aimobix.vpn.model.ServerConfigItem
+import io.aimobix.vpn.model.ServerProbeStatus
+import io.aimobix.vpn.service.AimobixVpnService
+import io.aimobix.vpn.service.AppLog
+import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.ui.screens.DnsScannerScreen
+import io.aimobix.vpn.ui.theme.AimobixColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * **تب اسلیپ‌نت / the SlipNet tab** — a dedicated full-screen, in-app tab for the
+ * SlipNet method instead of mixing its UI into the shared Lantern/Proton sheet.
+ *
+ * Three real tabs:
+ *  1. «کانفیگ‌ها» — searchable, filterable (همه/ساده/ENC) config list with per-row
+ *     select + real liveness test (NS-delegation for DNS tunnels, TCP for direct
+ *     types, CLI handshake for ENC when the key is set), auto-test, and manual
+ *     refresh with an inline result message.
+ *  2. «تنظیمات»   — the full upstream-parity settings panel ([SlipnetSettingsPanel]).
+ *  3. «اسکنر DNS» — the built-in DNS resolver scanner ([DnsScannerScreen]).
+ *
+ * Layout notes (crash hygiene): the config list is the only LazyColumn and lives in
+ * a weighted, bounded position — never under a `verticalScroll` Column. The settings
+ * tab uses plain Columns inside one `verticalScroll`. The scanner is hosted directly
+ * (its own internal scroll containers), never inside verticalScroll either.
+ */
+@Composable
+fun SlipnetTab(
+    configs: List<ServerConfigItem>,
+    selectedTag: String,
+    isTesting: Boolean,
+    testingTags: Set<String>,
+    language: AppLanguage,
+    slipnetAutoRunning: Boolean,
+    onSlipnetAuto: () -> Unit,
+    onSelectConfig: (String) -> Unit,
+    onTestAll: () -> Unit,
+    onTestSingle: (String) -> Unit,
+    onSlipnetSettingsChanged: () -> Unit,
+    onOpenGlobalSettings: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    val isFa = language == AppLanguage.FA
+    BackHandler { onDismiss() }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var tab by remember { mutableStateOf(0) }
+    var searchQuery by remember { mutableStateOf("") }
+    var encFilter by remember { mutableStateOf("all") } // all | plain | enc
+    var syncing by remember { mutableStateOf(false) }
+    var syncMessage by remember { mutableStateOf("") }
+
+    fun refreshNow() {
+        if (syncing) return
+        syncing = true
+        syncMessage = if (isFa) "در حال بروزرسانی منابع…" else "Refreshing sources…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { SlipnetSources.syncAll(context) }.getOrNull()
+            }
+            // Republish from the updated cache — no network needed for this step.
+            runCatching {
+                MethodRegistry.engineFor(SlipnetEngine.ID).refreshServerConfigs(fetchRemote = false)
+            }
+            syncing = false
+            syncMessage = when {
+                result == null ->
+                    if (isFa) "بروزرسانی ناموفق بود؛ کانفیگ‌های ذخیره‌شده حفظ شدند"
+                    else "Refresh failed — saved configs were kept"
+                else -> {
+                    val base = if (isFa) "+${result.added} جدید • مجموع ${result.total}"
+                        else "+${result.added} new • ${result.total} total"
+                    if (result.failedSources > 0) base + if (isFa) " • ${result.failedSources} منبع در دسترس نبود" else " • ${result.failedSources} source(s) unreachable" else base
+                }
+            }
+            AppLog.info(LogCategory.SLIPNET, "SlipNet tab refresh: $syncMessage")
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0B0E18))
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+
+            // ── Header: logo + title + close ───────────────────────────────
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SlipnetGlassBadge(size = 38.dp)
+                    Column {
+                        Text(
+                            text = if (isFa) "اسلیپ‌نت" else "SlipNet",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = AimobixColors.TextPrimary,
+                        )
+                        Text(
+                            text = if (isFa) "تب اختصاصی • کانفیگ‌های رسمی و تلگرام" else "Dedicated tab • official & Telegram configs",
+                            fontSize = 9.5.sp,
+                            color = AimobixColors.TextSecondary,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_ui_close),
+                        contentDescription = if (isFa) "بستن" else "Close",
+                        tint = AimobixColors.TextPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            // ── Tab strip ──────────────────────────────────────────────────
+            val tabs = listOf(
+                if (isFa) "کانفیگ‌ها (${configs.size})" else "Configs (${configs.size})",
+                if (isFa) "تنظیمات" else "Settings",
+                if (isFa) "اسکنر DNS" else "DNS scanner",
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.05f))
+                    .border(0.7.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                    .padding(4.dp),
+            ) {
+                tabs.forEachIndexed { index, label ->
+                    val selected = tab == index
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (selected) AimobixColors.AmberGold else Color.Transparent)
+                            .clickable { tab = index }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) Color.Black else AimobixColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+
+            when (tab) {
+                0 -> {
+                    // ── Configs tab ─────────────────────────────────────────
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = if (isFa) "جستجو در کانفیگ‌ها…" else "Search configs…",
+                                    fontSize = 11.5.sp,
+                                    color = AimobixColors.TextSecondary.copy(alpha = 0.72f),
+                                )
+                            }
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = androidx.compose.ui.text.TextStyle(
+                                    color = AimobixColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                ),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(AimobixColors.AmberGold),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        // Manual refresh — shows the outcome inline, never silently fails.
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF1D4ED8).copy(alpha = if (syncing) 0.6f else 1f))
+                                .clickable(enabled = !syncing) { refreshNow() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (syncing) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Text(text = "⟳", fontSize = 18.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (syncMessage.isNotBlank()) {
+                        Text(
+                            text = syncMessage,
+                            fontSize = 10.sp,
+                            color = AimobixColors.TextSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+
+                    // Filter chips: all / plain / enc
+                    val encCount = configs.count { it.protocolBadge.contains("ENC", ignoreCase = true) }
+                    val plainCount = configs.size - encCount
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "all" to if (isFa) "همه (${configs.size})" else "All (${configs.size})",
+                            "plain" to if (isFa) "ساده ($plainCount)" else "Plain ($plainCount)",
+                            "enc" to if (isFa) "رمزنگاری ENC ($encCount)" else "ENC ($encCount)",
+                        ).forEach { (key, label) ->
+                            val sel = encFilter == key
+                            Text(
+                                text = label,
+                                fontSize = 10.sp,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                color = if (sel) Color.Black else AimobixColors.TextSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .background(if (sel) AimobixColors.AmberGold else Color.White.copy(alpha = 0.08f))
+                                    .border(0.7.dp, AimobixColors.AmberGold.copy(alpha = if (sel) 0.9f else 0.3f), RoundedCornerShape(percent = 50))
+                                    .clickable { encFilter = key }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        // Test-all button
+                        Text(
+                            text = if (isTesting) (if (isFa) "در حال تست…" else "testing…") else (if (isFa) "⚡ تست همه" else "⚡ Test all"),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AimobixColors.ConnectedGreen,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(AimobixColors.ConnectedGreen.copy(alpha = if (isTesting) 0.08f else 0.18f))
+                                .border(0.8.dp, AimobixColors.ConnectedGreen.copy(alpha = 0.5f), RoundedCornerShape(percent = 50))
+                                .clickable(enabled = !isTesting && configs.isNotEmpty()) { onTestAll() }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+
+                    // Auto pick
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (slipnetAutoRunning) AimobixColors.AmberGold.copy(alpha = 0.16f) else Color(0xFF0E7490).copy(alpha = 0.35f))
+                            .border(0.9.dp, if (slipnetAutoRunning) AimobixColors.AmberGold.copy(alpha = 0.65f) else Color(0xFF22D3EE).copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                            .clickable(enabled = !slipnetAutoRunning) { onSlipnetAuto() }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        Text(text = if (slipnetAutoRunning) "⏳" else "⚡", fontSize = 14.sp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (slipnetAutoRunning) (if (isFa) "در حال تست خودکار…" else "Auto-testing…") else (if (isFa) "تست و انتخاب خودکار" else "Auto test & pick"),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AimobixColors.TextPrimary,
+                            )
+                            Text(
+                                text = if (isFa) "همه را امتحان و بهترین/سریع‌ترین را انتخاب می‌کند" else "Tries them all and picks the fastest that connects",
+                                fontSize = 9.sp,
+                                color = AimobixColors.TextSecondary,
+                            )
+                        }
+                    }
+
+                    val query = searchQuery.trim().lowercase()
+                    val visible = configs
+                        .filter { item ->
+                            val badge = item.protocolBadge.uppercase()
+                            when (encFilter) {
+                                "enc" -> badge.contains("ENC")
+                                "plain" -> !badge.contains("ENC")
+                                else -> true
+                            }
+                        }
+                        .filter { item ->
+                            query.isEmpty() ||
+                                item.serverName.lowercase().contains(query) ||
+                                item.serverHost.lowercase().contains(query) ||
+                                item.protocolBadge.lowercase().contains(query) ||
+                                item.tag.lowercase().contains(query)
+                        }
+                        .sortedWith(
+                            compareByDescending<ServerConfigItem> { it.delayMs > 0 }
+                                .thenBy { if (it.delayMs > 0) it.delayMs else Int.MAX_VALUE },
+                        )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (visible.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(text = "∅", fontSize = 30.sp, color = AimobixColors.TextSecondary)
+                                Text(
+                                    text = if (query.isNotBlank()) {
+                                        if (isFa) "نتیجه‌ای برای «$searchQuery» نبود" else "No match for «$searchQuery»"
+                                    } else if (isFa) "هنوز کانفیگی در کش نیست — بروزرسانی (⟳) بزنید" else "No configs cached yet — tap refresh (⟳)",
+                                    fontSize = 12.sp,
+                                    color = AimobixColors.TextSecondary,
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(visible, key = { it.tag }) { item ->
+                                SlipnetConfigRow(
+                                    item = item,
+                                    isSelected = item.tag == selectedTag,
+                                    isRowTesting = item.isTesting || item.tag in testingTags,
+                                    isFa = isFa,
+                                    onSelect = { onSelectConfig(item.tag) },
+                                    onTest = { onTestSingle(item.tag) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                1 -> Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .padding(bottom = 24.dp),
+                ) {
+                    SlipnetSettingsPanel(
+                        language = language,
+                        onChanged = onSlipnetSettingsChanged,
+                        onAutoTest = onSlipnetAuto,
+                        autoTesting = slipnetAutoRunning,
+                        onOpenGlobalSettings = {
+                            // Leave the tab and land on the app-level Settings page.
+                            onOpenGlobalSettings()
+                        },
+                        onOpenDnsScanner = { tab = 2 },
+                    )
+                }
+
+                else -> Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 2.dp),
+                ) {
+                    DnsScannerScreen(language = language)
+                }
+            }
+        }
+    }
+}
+
+/** One config row: status dot + name/host + latency/test + select. */
+@Composable
+private fun SlipnetConfigRow(
+    item: ServerConfigItem,
+    isSelected: Boolean,
+    isRowTesting: Boolean,
+    isFa: Boolean,
+    onSelect: () -> Unit,
+    onTest: () -> Unit,
+) {
+    val status = item.status
+    val dotColor = when (status) {
+        ServerProbeStatus.ONLINE_FAST -> AimobixColors.ConnectedGreen
+        ServerProbeStatus.ONLINE_SLOW -> Color(0xFFFFD166)
+        ServerProbeStatus.FAILED -> Color(0xFFFF5C5C)
+        ServerProbeStatus.TESTING -> AimobixColors.AmberGold
+        ServerProbeStatus.UNTESTED -> Color.White.copy(alpha = 0.28f)
+    }
+    val delayText = when {
+        isRowTesting -> "…"
+        item.delayMs > 0 -> "${item.delayMs}ms"
+        status == ServerProbeStatus.FAILED -> if (isFa) "ناموفق" else "fail"
+        else -> if (isFa) "بدون تست" else "untested"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isSelected) AimobixColors.ConnectedGreen.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.045f))
+            .border(
+                if (isSelected) 1.1.dp else 0.7.dp,
+                if (isSelected) AimobixColors.ConnectedGreen.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f),
+                RoundedCornerShape(14.dp),
+            )
+            .clickable { onSelect() }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        // Status dot / spinner
+        Box(modifier = Modifier.size(10.dp), contentAlignment = Alignment.Center) {
+            if (isRowTesting) {
+                CircularProgressIndicator(
+                    color = AimobixColors.AmberGold,
+                    strokeWidth = 1.6.dp,
+                    modifier = Modifier.size(10.dp),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.serverName.ifBlank { item.serverHost },
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AimobixColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = item.protocolBadge.ifBlank { "?" },
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (item.protocolBadge.uppercase().contains("ENC")) Color(0xFFC4B5FD) else AimobixColors.ConnectedGreen,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.White.copy(alpha = 0.07f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+                Text(
+                    text = buildString {
+                        append(item.serverHost)
+                        if (item.serverPort > 0) append(":${item.serverPort}")
+                    },
+                    fontSize = 8.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = AimobixColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text(
+            text = delayText,
+            fontSize = 9.5.sp,
+            fontFamily = FontFamily.Monospace,
+            color = when (status) {
+                ServerProbeStatus.ONLINE_FAST -> AimobixColors.ConnectedGreen
+                ServerProbeStatus.FAILED -> Color(0xFFFF8A8A)
+                else -> AimobixColors.TextSecondary
+            },
+            maxLines = 1,
+        )
+        // Per-row real test button
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(AimobixColors.AmberGold.copy(alpha = 0.16f))
+                .border(0.7.dp, AimobixColors.AmberGold.copy(alpha = 0.45f), CircleShape)
+                .clickable(enabled = !isRowTesting) { onTest() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text = "⚡", fontSize = 12.sp)
+        }
+        if (isSelected) {
+            Icon(
+                painter = painterResource(R.drawable.ic_ui_check),
+                contentDescription = if (isFa) "انتخاب‌شده" else "selected",
+                tint = AimobixColors.ConnectedGreen,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}

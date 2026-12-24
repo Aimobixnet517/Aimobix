@@ -25,7 +25,32 @@ import java.util.concurrent.TimeUnit
  */
 internal object SlipnetSources {
 
-    data class Source(val id: String, val name: String, val kind: String, val url: String)
+    data class Source(val id: String, val name: String, val kind: String, val url: String) {
+        /**
+         * Fallback mirrors tried in order when the primary fails. GitHub raw is
+         * mirrored on jsDelivr (itself usually reachable where GitHub is throttled);
+         * Telegram previews are mirrored through public read-proxies because t.me is
+         * filtered on most Iranian lines and users asked for the configs anyway.
+         * Mirrors are public-web proxies of public content — no credentials involved.
+         */
+        val mirrors: List<String>
+            get() = when {
+                kind == "github" -> gitHubMirror(url)?.let { listOf(it) }.orEmpty()
+                kind == "telegram" -> listOf(
+                    "https://r.jina.ai/" + url,
+                    "https://api.allorigins.win/raw?url=" + java.net.URLEncoder.encode(url, "UTF-8"),
+                )
+                else -> emptyList()
+            }
+
+        private fun gitHubMirror(raw: String): String? {
+            val prefix = "https://raw.githubusercontent.com/"
+            if (!raw.startsWith(prefix)) return null
+            val parts = raw.removePrefix(prefix).split('/', limit = 4)
+            if (parts.size != 4) return null
+            return "https://cdn.jsdelivr.net/gh/${parts[0]}/${parts[1]}@${parts[2]}/${parts[3]}"
+        }
+    }
 
     data class SyncResult(val added: Int, val total: Int, val failedSources: Int, val atMs: Long)
 
@@ -162,8 +187,39 @@ internal object SlipnetSources {
         return null
     }
 
-    suspend fun syncAll(context: Context): SyncResult =
-        sync(context, DEFAULT, quick = false)
+    /**
+     * Imports the public-config snapshot bundled in the APK (assets/slipnet_seed.txt).
+     * Runs offline — this is what lets a fresh install (or a total blackout with a
+     * cold cache) connect, ping and handshake-test without any reachable source.
+     * Idempotent: existing cache entries keep their addedMs, and the user's picked
+     * profile is never displaced by the seed.
+     */
+    suspend fun importSeed(context: Context): Int = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val profiles = runCatching {
+            appContext.assets.open("slipnet_seed.txt")
+                .bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    val now = System.currentTimeMillis()
+                    lines.mapNotNull { line ->
+                        LINK.find(line)?.value?.let { SlipnetProfile.parse(it, "seed", now) }
+                    }.toList()
+                }
+        }.getOrElse {
+            AppLog.warn(LogCategory.SLIPNET, "SlipNet seed import failed: ${it.message}")
+            emptyList()
+        }
+        if (profiles.isEmpty()) return@withContext 0
+        val added = SlipnetStore.upsertProfiles(appContext, profiles)
+        if (added > 0) {
+            AppLog.info(LogCategory.SLIPNET, "SlipNet seed: +$added config(s) imported from bundled snapshot")
+        }
+        added
+    }
+
+    suspend fun syncAll(context: Context): SyncResult {
+        importSeed(context)
+        return sync(context, DEFAULT, quick = false)
+    }
 
     /**
      * Bounded refresh of only the GitHub collectors — used as a one-shot fallback
@@ -171,8 +227,10 @@ internal object SlipnetSources {
      * reachable even where Telegram is filtered, so a fresh install can connect
      * without the user hunting for the Refresh button first.
      */
-    suspend fun syncGitHub(context: Context): SyncResult =
-        sync(context, DEFAULT.filter { it.kind == "github" }, quick = true)
+    suspend fun syncGitHub(context: Context): SyncResult {
+        importSeed(context)
+        return sync(context, DEFAULT.filter { it.kind == "github" }, quick = true)
+    }
 
     /**
      * Telegram preview pages only — meant to run once the SlipNet (or Tor) tunnel
@@ -245,19 +303,37 @@ internal object SlipnetSources {
         httpClient: OkHttpClient,
         proxy: Proxy?,
     ): Result<List<String>> = runCatching {
-        val request = Request.Builder()
-            .url(source.url)
-            .header("User-Agent", "Aimobix/SlipnetSync")
-            .build()
-        val call = if (proxy != null) httpClient.newBuilder().proxy(proxy).build().newCall(request)
-        else httpClient.newCall(request)
-        call.execute().use { response ->
-            if (!response.isSuccessful) error("HTTP ${response.code}")
-            response.body?.string().orEmpty()
+        val candidates = listOf(source.url) + source.mirrors
+        var body: String? = null
+        var lastError: String? = null
+        // Try the primary, then each mirror — the line decides which survive.
+        for (url in candidates) {
+            body = runCatching {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Aimobix/SlipnetSync")
+                    .build()
+                val call = if (proxy != null) httpClient.newBuilder().proxy(proxy).build().newCall(request)
+                else httpClient.newCall(request)
+                call.execute().use { response ->
+                    if (!response.isSuccessful) error("HTTP ${response.code}")
+                    response.body?.string().orEmpty()
+                }
+            }.onFailure { lastError = it.message ?: it::class.java.simpleName }.getOrNull()
+            if (body != null) {
+                if (url != source.url) {
+                    // Debug-grade signal for support logs: which mirror saved the day.
+                    AppLog.info(LogCategory.SLIPNET, "${source.id}: via mirror ${url.substringBefore('?')}")
+                }
+                return@runCatching body
+            }
         }
+        error(lastError ?: "unreachable")
     }.mapCatching { body ->
-        LINK.findAll(body).map { it.value }.toList()
+        // Read-proxy mirrors (r.jina.ai) backslash-escape base64 punctuation in
+        // markdown — strip \ so a config URI survives intact.
+        LINK.findAll(body.replace("\\", "")).map { it.value }.toList()
     }.onFailure {
-        AppLog.warn(LogCategory.SLIPNET, "SlipNet source ${source.id} failed: ${it.message}")
+        AppLog.warn(LogCategory.SLIPNET, "SlipNet source ${source.id} failed (${source.mirrors.size} mirrors tried): ${it.message}")
     }
 }

@@ -39,17 +39,35 @@ object AdBlockRepository {
         val id: String,
         val name: String,
         val url: String,
+        /** CDN mirror tried when the primary is unreachable (DNS-filtered lines). */
+        val mirrorUrl: String? = null,
     )
 
     val SOURCES: List<BlocklistSource> = listOf(
         BlocklistSource("adaway", "AdAway", "https://adaway.org/hosts.txt"),
-        BlocklistSource("stevenblack", "StevenBlack", "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"),
+        BlocklistSource(
+            "stevenblack", "StevenBlack",
+            "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
+            "https://cdn.jsdelivr.net/gh/StevenBlack/hosts@master/hosts",
+        ),
         BlocklistSource("peterlowe", "Peter Lowe", "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext"),
-        BlocklistSource("hagezi_light", "Hagezi Light", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt"),
-        BlocklistSource("onehosts_lite", "1Hosts Lite", "https://o0.pages.dev/Lite/hosts.txt"),
+        BlocklistSource(
+            "hagezi_light", "Hagezi Light",
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt",
+            "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@main/wildcard/light-onlydomains.txt",
+        ),
+        // 1Hosts Lite — the o0.pages.dev copy resolves to a poisoned address on
+        // filtered DNS; upstream's own GitHub repo carries the identical file.
+        BlocklistSource(
+            "onehosts_lite", "1Hosts Lite",
+            "https://raw.githubusercontent.com/badmojr/1Hosts/master/Lite/hosts.txt",
+            "https://cdn.jsdelivr.net/gh/badmojr/1Hosts@master/Lite/hosts.txt",
+        ),
     )
 
     private const val PREFS_NAME = "aimobix_adblock_v1"
+    private const val BACKOFF_KEY = "backoff:"
+    private const val BACKOFF_MS = 6L * 3_600_000L
     private const val KEY_ACTIVE_SOURCES = "active_sources"
     private const val KEY_LAST_UPDATED_MS = "last_updated_ms"
     private const val KEY_IS_BASELINE = "is_baseline"
@@ -72,7 +90,7 @@ object AdBlockRepository {
         "api.github.com",
         "adaway.org",
         "pgl.yoyo.org",
-        "o0.pages.dev",
+        "jsdelivr.net",
         "cloudflare.com",
         "cloudflare-dns.com",
         "gstatic.com",
@@ -357,8 +375,28 @@ object AdBlockRepository {
             _status.update { it.copy(isUpdating = true, lastError = null) }
             AppLog.info(LogCategory.ADBLOCK, "Updating ${SOURCES.size} blocklists ($reason)…")
 
+            // The 15-minute worker used to re-hit dead sources forever, spamming
+            // the log every quarter hour. A source that failed goes into a 6-hour
+            // backoff; manual refresh ("manual"/"toggle-on") always tries it again.
+            val backoffPrefs = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val auto = reason == "auto-15m"
+            val nowMs = System.currentTimeMillis()
+            val skipped = mutableListOf<String>()
+            val toFetch = ArrayList<BlocklistSource>(SOURCES.size)
+            for (src in SOURCES) {
+                if (auto && backoffPrefs.getLong(BACKOFF_KEY + src.id, 0L).let { it != 0L && nowMs - it < BACKOFF_MS }) {
+                    skipped.add(src.name)
+                } else {
+                    toFetch.add(src)
+                }
+            }
+            if (skipped.isNotEmpty()) {
+                AppLog.info(LogCategory.ADBLOCK, "Backoff skip (${BACKOFF_MS / 3_600_000}h): ${skipped.joinToString()}")
+            }
+
             val results = coroutineScope {
-                SOURCES.map { src ->
+                toFetch.map { src ->
                     async { fetchSource(src) }
                 }.awaitAll()
             }
@@ -371,12 +409,14 @@ object AdBlockRepository {
             for ((src, domains, err) in results) {
                 if (domains != null && domains.isNotEmpty()) {
                     okSources++
+                    backoffPrefs.edit().remove(BACKOFF_KEY + src.id).apply()
                     for (d in domains) {
                         if (merged.size >= MAX_DOMAINS) break
                         merged.add(d)
                     }
                     AppLog.info(LogCategory.ADBLOCK, "Source OK: ${src.name} (+${domains.size} domains)")
                 } else {
+                    backoffPrefs.edit().putLong(BACKOFF_KEY + src.id, System.currentTimeMillis()).apply()
                     val msg = "${src.name}: ${err ?: "empty"}"
                     errors.add(msg)
                     AppLog.warn(LogCategory.ADBLOCK, "Source failed: $msg")
@@ -439,6 +479,11 @@ object AdBlockRepository {
                 )
                 return@withContext updated
             } else {
+                if (errors.isEmpty() && skipped.isNotEmpty()) {
+                    // Nothing tried — everything is in backoff; keep the cached list.
+                    AppLog.info(LogCategory.ADBLOCK, "All sources in backoff (${skipped.joinToString()}); keeping cached list")
+                    return@withContext _status.value.copy(isUpdating = false)
+                }
                 val errSummary = errors.joinToString("; ").take(180)
                 prefs.edit().putString(KEY_LAST_ERROR, errSummary).apply()
                 val failed = _status.value.copy(
@@ -461,29 +506,59 @@ object AdBlockRepository {
     )
 
     private fun fetchSource(source: BlocklistSource): SourceResult = try {
-        val req = Request.Builder()
-            .url(source.url)
-            .header("User-Agent", "Aimobix/1.0.0")
-            .header("Cache-Control", "no-cache")
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                return SourceResult(source, null, "HTTP ${resp.code}")
+        // Primary, then the CDN mirror — one dead host must not take the source down.
+        val candidates = listOfNotNull(source.url, source.mirrorUrl?.takeIf { it != source.url })
+        var body: okhttp3.ResponseBody? = null
+        var responseToClose: okhttp3.Response? = null
+        var error: String? = null
+        for (url in candidates) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Aimobix/1.0.0")
+                    .header("Cache-Control", "no-cache")
+                    .build()
+                val resp = client.newCall(req).execute()
+                if (!resp.isSuccessful) {
+                    resp.close()
+                    error = "HTTP ${resp.code}"
+                    continue
+                }
+                body = resp.body
+                if (body != null) {
+                    responseToClose = resp
+                    if (url != source.url) {
+                        AppLog.info(LogCategory.ADBLOCK, "${source.name}: using mirror ${url.substringBefore('?')}")
+                    }
+                    break
+                }
+                resp.close()
+                error = "empty body"
+            } catch (t: Throwable) {
+                error = t.message ?: t::class.java.simpleName
             }
-            val body = resp.body ?: return SourceResult(source, null, "empty body")
-            val collected = ArrayList<String>(4096)
+        }
+        if (body == null) {
+            return SourceResult(source, null, error ?: "unreachable")
+        }
+        val collected = try {
+            val list = ArrayList<String>(4096)
             var bytesRead = 0L
             body.byteStream().bufferedReader(Charsets.UTF_8).useLines { lines ->
                 for (line in lines) {
                     bytesRead += line.length + 1
                     if (bytesRead > MAX_SINGLE_SOURCE_BYTES) break
                     val domain = parseBlocklistLine(line) ?: continue
-                    collected.add(domain)
-                    if (collected.size >= MAX_DOMAINS) break
+                    list.add(domain)
+                    if (list.size >= MAX_DOMAINS) break
                 }
             }
-            SourceResult(source, collected, null)
+            list
+        } finally {
+            // Returns the connection to the pool (and releases it on parse errors).
+            runCatching { responseToClose?.close() }
         }
+        SourceResult(source, collected, null)
     } catch (t: Throwable) {
         SourceResult(source, null, t.message ?: t::class.java.simpleName)
     }

@@ -515,14 +515,18 @@ fun SettingsScreen(
                                 .thenBy { it.label.lowercase() }
                         )
                     }
-                    // Compose and load icons only for visible rows, rather than
-                    // launching a PackageManager/icon job for every installed app.
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 280.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                    // LazyColumn is only legal with a FINITE max height. This list sits
+                    // inside a verticalScroll Column, whose children otherwise measure
+                    // with an infinite max — that combination crashed with
+                    // IllegalStateException on 2026-12-23. A fixed 280.dp box guarantees
+                    // a finite constraint on every Compose version.
+                    Box(modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp)) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                         items(filtered, key = { it.packageName }) { app ->
                             val isEx = settings.excludedPackages.contains(app.packageName)
                             CompactAppToggleRow(
@@ -535,6 +539,7 @@ fun SettingsScreen(
                                     onUpdateExcludedPackages(next)
                                 },
                             )
+                        }
                         }
                     }
                 }

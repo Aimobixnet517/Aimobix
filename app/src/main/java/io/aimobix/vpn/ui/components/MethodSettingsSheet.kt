@@ -108,6 +108,8 @@ fun MethodSettingsSheet(
     onSlipnetSettingsChanged: () -> Unit = {},
     onSlipnetAutoTest: () -> Unit = {},
     slipnetAutoTesting: Boolean = false,
+    onOpenSlipnetGlobalSettings: (() -> Unit)? = null,
+    onOpenSlipnetDnsScanner: (() -> Unit)? = null,
     copy: AimobixCopy,
     onToggleSmartRouting: (Boolean) -> Unit,
     onUpdateProtonSettings: (ProtonSettings) -> Unit,
@@ -275,6 +277,8 @@ fun MethodSettingsSheet(
                             onChanged = onSlipnetSettingsChanged,
                             onAutoTest = onSlipnetAutoTest,
                             autoTesting = slipnetAutoTesting,
+                            onOpenGlobalSettings = onOpenSlipnetGlobalSettings,
+                            onOpenDnsScanner = onOpenSlipnetDnsScanner,
                         )
                     } else if (activeMethod.id == LanternEngine.ID) {
                         // Lantern-specific method settings (Split Tunnel lives in global Settings!)

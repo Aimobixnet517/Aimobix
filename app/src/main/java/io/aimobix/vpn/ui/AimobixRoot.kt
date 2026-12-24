@@ -92,6 +92,7 @@ import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.AmbientGlassBackdrop
 import io.aimobix.vpn.ui.components.CircularBottomDock
 import io.aimobix.vpn.ui.components.LanternConfigsSheet
+import io.aimobix.vpn.ui.components.SlipnetTab
 import io.aimobix.vpn.ui.components.MethodSettingsSheet
 import io.aimobix.vpn.ui.components.MozillaBrowserSignIn
 import io.aimobix.vpn.ui.components.MozillaAccountsDialog
@@ -152,6 +153,7 @@ fun AimobixRoot(
 
     var showSplash by remember { mutableStateOf(true) }
     var currentScreen by remember { mutableStateOf(AppScreen.HOME) }
+    var slipnetTabOpen by remember { mutableStateOf(false) }
     var methodsOpen by remember { mutableStateOf(false) }
     var configsOpen by remember { mutableStateOf(false) }
     var methodSettingsOpen by remember { mutableStateOf(false) }
@@ -331,6 +333,7 @@ fun AimobixRoot(
         methodsOpen = false
         configsOpen = false
         methodSettingsOpen = false
+        slipnetTabOpen = false
         currentScreen = AppScreen.HOME
         if (pendingSettingsRestart && isConnected) {
             showReconnectNotice = true
@@ -483,7 +486,7 @@ fun AimobixRoot(
     }
     val isProtonSelected = activeMethod.id == ProtonEngine.ID
 
-    val anyOverlayOpen = methodsOpen || configsOpen || methodSettingsOpen || youtubeChooserOpen ||
+    val anyOverlayOpen = methodsOpen || configsOpen || methodSettingsOpen || youtubeChooserOpen || slipnetTabOpen ||
         mozAccountsOpen || mozSignInOpen || mozBrowserOpen || protonAuthOpen || protonAccessStep != ProtonAccessStep.IDLE
     val backdropBlurModifier = if (anyOverlayOpen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Modifier.blur(18.dp)
@@ -569,7 +572,14 @@ fun AimobixRoot(
                             onOpenConfigs = {
                                 methodsOpen = false
                                 methodSettingsOpen = false
-                                configsOpen = true
+                                // SlipNet gets its own dedicated tab («تب خودش»), not the shared sheet.
+                                if (settings.selectedMethodId == SlipnetEngine.ID) {
+                                    configsOpen = false
+                                    slipnetTabOpen = true
+                                } else {
+                                    slipnetTabOpen = false
+                                    configsOpen = true
+                                }
                                 AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = false)
                             },
                             onOpenMethodSettings = {
@@ -842,6 +852,52 @@ fun AimobixRoot(
                 onDismiss = { configsOpen = false },
             )
 
+            // ── SlipNet's own dedicated tab (full-screen) ──────────────────
+            // «من گفتم بره تو تب خودش» — وقتی روش اسلیپ‌نت انتخاب است، بجای شیت
+            // مشترک یک صفحه‌ی کاملِ تب‌دار باز می‌شود.
+            if (slipnetTabOpen) {
+                SlipnetTab(
+                    configs = serverConfigs,
+                    selectedTag = selectedConfigTag,
+                    isTesting = isTestingConfigs,
+                    testingTags = testingServerTags,
+                    language = settings.language,
+                    slipnetAutoRunning = slipnetAutoTesting,
+                    onSlipnetAuto = {
+                        if (!slipnetAutoTesting) {
+                            slipnetAutoTesting = true
+                            scope.launch {
+                                val engine = MethodRegistry.engineFor(SlipnetEngine.ID) as? SlipnetEngine
+                                if (engine != null) {
+                                    val message = engine.autoSelectProfile()
+                                    AimobixVpnService.refreshServers(context, SlipnetEngine.ID, fetchRemote = false)
+                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                }
+                                slipnetAutoTesting = false
+                            }
+                        }
+                    },
+                    onSelectConfig = { tag ->
+                        AimobixVpnService.selectServer(context, settings.selectedMethodId, tag)
+                        if (isConnected && settings.autoRefreshIp) {
+                            refreshIpNow(settleDelayMs = 850L)
+                        }
+                    },
+                    onTestAll = { AimobixVpnService.testServers(context, SlipnetEngine.ID, "all") },
+                    onTestSingle = { tag -> AimobixVpnService.testSingleServer(context, SlipnetEngine.ID, tag) },
+                    onSlipnetSettingsChanged = {
+                        if (isConnected && vpnState.activeMethodId == SlipnetEngine.ID) {
+                            pendingSettingsRestart = true
+                        }
+                    },
+                    onOpenGlobalSettings = {
+                        slipnetTabOpen = false
+                        currentScreen = AppScreen.SETTINGS
+                    },
+                    onDismiss = { slipnetTabOpen = false },
+                )
+            }
+
             // Per-method settings sheet (deferred notice on close when connected!)
             MethodSettingsSheet(
                 visible = methodSettingsOpen,
@@ -859,6 +915,15 @@ fun AimobixRoot(
                     if (isConnected && vpnState.activeMethodId == SlipnetEngine.ID) {
                         pendingSettingsRestart = true
                     }
+                },
+                onOpenSlipnetGlobalSettings = {
+                    methodSettingsOpen = false
+                    slipnetTabOpen = false
+                    currentScreen = AppScreen.SETTINGS
+                },
+                onOpenSlipnetDnsScanner = {
+                    methodSettingsOpen = false
+                    slipnetTabOpen = true
                 },
                 onSlipnetAutoTest = {
                     if (!slipnetAutoTesting) {
@@ -1162,8 +1227,8 @@ fun AimobixRoot(
                 onDismiss = { methodsOpen = false },
             )
 
-            // Hide bottom dock while full-screen Proton WebView is visible
-            if (!protonAuthOpen) {
+            // Hide bottom dock while full-screen Proton WebView or the SlipNet tab is visible
+            if (!protonAuthOpen && !slipnetTabOpen) {
                 CircularBottomDock(
                     currentScreen = currentScreen,
                     methodsOpen = methodsOpen,

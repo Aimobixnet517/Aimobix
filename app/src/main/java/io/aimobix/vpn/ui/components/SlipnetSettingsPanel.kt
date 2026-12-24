@@ -3,6 +3,8 @@ package io.aimobix.vpn.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -61,6 +63,10 @@ internal fun SlipnetSettingsPanel(
     onChanged: () -> Unit,
     onAutoTest: () -> Unit = {},
     autoTesting: Boolean = false,
+    /** When non-null, shows the pointer rows to global Settings (split tunneling / routing). */
+    onOpenGlobalSettings: (() -> Unit)? = null,
+    /** When non-null, shows the «DNS resolver scanner» row (opens the scanner UI). */
+    onOpenDnsScanner: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -204,6 +210,199 @@ internal fun SlipnetSettingsPanel(
                 subtitle = if (fa) "هر ۲۴ ساعت، در صورت اتصال اینترنت" else "Every 24 hours while online",
                 checked = settings.autoUpdateSources,
             ) { persist(settings.copy(autoUpdateSources = it)) }
+        }
+
+
+        // ---------- System & lifecycle (upstream parity — every row genuinely wired) ----------
+        SlipnetCard {
+            Text(
+                text = if (fa) "اتصال و سیستم" else "Connection & system",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = AimobixColors.TextPrimary,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            SlipnetToggle(
+                title = if (fa) "اتصال خودکار هنگام روشن‌شدن گوشی" else "Auto-connect on boot",
+                subtitle = if (fa) "بعد از ریبوت، اسلیپ‌نت خودش وصل می‌شود" else "SlipNet reconnects automatically after reboot",
+                checked = settings.autoConnectOnBoot,
+            ) { persist(settings.copy(autoConnectOnBoot = it)) }
+
+            Text(
+                text = if (fa) "تایمر خواب (Sleep timer)" else "Sleep timer",
+                fontSize = 11.sp,
+                color = AimobixColors.TextSecondary,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            SlipnetChipRow(
+                options = listOf(
+                    0 to if (fa) "خاموش" else "Off",
+                    15 to "۱۵ دقیقه",
+                    30 to "۳۰ دقیقه",
+                    60 to "۶۰ دقیقه",
+                    90 to "۹۰ دقیقه",
+                    120 to "۱۲۰ دقیقه",
+                ),
+                selected = settings.sleepTimerMinutes,
+            ) { persist(settings.copy(sleepTimerMinutes = it)) }
+            Text(
+                text = if (fa) "با اتصال کامل، شمارش معکوس شروع می‌شود و اتصال خودبه‌خود قطع می‌شود."
+                    else "Starts counting down on a live connection; disconnects by itself.",
+                fontSize = 9.sp,
+                color = AimobixColors.TextSecondary,
+            )
+
+            SlipnetToggle(
+                title = if (fa) "شمارنده مصرف در اعلان" else "Traffic counter in notification",
+                subtitle = if (fa) "↓↑ سرعت لحظه‌ای و مجموع مصرف در اعلان اتصال" else "Live ↓↑ rate and totals in the ongoing notification",
+                checked = settings.showNotificationTraffic,
+            ) { persist(settings.copy(showNotificationTraffic = it)) }
+
+            // Battery optimization exemption — same intent the upstream app opens.
+            val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+            val isExempt = runCatching { pm?.isIgnoringBatteryOptimizations(context.packageName) == true }.getOrDefault(false)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.05f))
+                    .clickable {
+                        val intent = runCatching {
+                            if (!isExempt) {
+                                android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                    data = android.net.Uri.parse("package:${context.packageName}")
+                                }
+                            } else {
+                                android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            }
+                        }.getOrNull()
+                        if (intent != null) {
+                            runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(text = "🔋", fontSize = 15.sp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (fa) "بهینه‌سازی باتری" else "Battery optimization",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AimobixColors.TextPrimary,
+                    )
+                    Text(
+                        text = if (isExempt) {
+                            if (fa) "مستثنی هستید — اتصال در پس‌زمینه پایدار می‌ماند" else "Exempted — the tunnel survives in background"
+                        } else {
+                            if (fa) "مستثنی نشده‌اید — اندروید ممکن است اتصال را قطع کند؛ ضربه بزنید" else "Not exempted — Android may kill the tunnel; tap to fix"
+                        },
+                        fontSize = 9.sp,
+                        color = if (isExempt) AimobixColors.ConnectedGreen else AimobixColors.AmberGold,
+                    )
+                }
+                Text(text = "›", fontSize = 16.sp, color = AimobixColors.TextSecondary)
+            }
+        }
+
+        // ---------- Remote DNS quick presets (feeds --dns directly) ----------
+        SlipnetCard {
+            Text(
+                text = if (fa) "سرور DNS ریموت" else "Remote DNS server",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = AimobixColors.TextPrimary,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            SlipnetChipRow(
+                options = listOf(
+                    "" to if (fa) "پیش‌فرض" else "Default",
+                    "8.8.8.8" to "Google",
+                    "1.1.1.1" to "Cloudflare",
+                    "9.9.9.9" to "Quad9",
+                    "178.22.122.100" to if (fa) "شکن" else "Shecan",
+                    "10.202.10.202" to if (fa) "رادار" else "Radar",
+                ),
+                selected = settings.dnsOverride,
+            ) { persist(settings.copy(dnsOverride = it)) }
+            Text(
+                text = if (fa) "ایران: شکن (178.22.122.100) یا رادار (10.202.10.202) معمولاً سریع‌تر و بازتر است."
+                    else "In Iran, Shecan (178.22.122.100) / Radar (10.202.10.202) are usually fastest.",
+                fontSize = 9.sp,
+                color = AimobixColors.TextSecondary,
+            )
+            if (onOpenDnsScanner != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF0E7490).copy(alpha = 0.22f))
+                        .border(0.8.dp, Color(0xFF22D3EE).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .clickable { onOpenDnsScanner() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(text = "📡", fontSize = 15.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (fa) "اسکنر DNS — پیدا کردن رزولوورهای سالم" else "DNS Resolver Scanner",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AimobixColors.TextPrimary,
+                        )
+                        Text(
+                            text = if (fa) "رزولوورهای عمومیِ پاسخ‌گو را برای این تونل اسکن می‌کند" else "Scans public resolvers against this tunnel",
+                            fontSize = 9.sp,
+                            color = AimobixColors.TextSecondary,
+                        )
+                    }
+                    Text(text = "›", fontSize = 16.sp, color = AimobixColors.TextSecondary)
+                }
+            }
+        }
+
+        // ---------- Routing pointers (implemented at app level — no fake toggles) ----------
+        if (onOpenGlobalSettings != null) {
+            SlipnetCard {
+                Text(
+                    text = if (fa) "مسیریابی و ابزارها" else "Routing & tools",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AimobixColors.TextPrimary,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+                listOf(
+                    (if (fa) "Split Tunneling — انتخاب برنامه‌ها" else "Split tunneling — pick apps") to
+                        (if (fa) "کدوم برنامه‌ها از تونل رد شوند — تنظیمات کلی اپ" else "Which apps ride the tunnel — app-level Settings"),
+                    (if (fa) "Domain Routing / Geo-Bypass" else "Domain routing / Geo-bypass") to
+                        (if (fa) "مسیریابی دامنه‌ای و معافیت جغرافیایی — تنظیمات کلی اپ" else "Domain-based routing and geo exemption — app-level Settings"),
+                ).forEach { (title, subtitle) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.05f))
+                            .clickable { onOpenGlobalSettings() }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(text = "🧭", fontSize = 15.sp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AimobixColors.TextPrimary,
+                            )
+                            Text(text = subtitle, fontSize = 9.sp, color = AimobixColors.TextSecondary)
+                        }
+                        Text(text = "›", fontSize = 16.sp, color = AimobixColors.TextSecondary)
+                    }
+                }
+            }
         }
 
         // ---------- Profile picker ----------
@@ -782,7 +981,9 @@ private fun SlipnetTextField(label: String, value: String, placeholder: String, 
 @Composable
 private fun <T> SlipnetChipRow(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         options.forEach { (value, label) ->

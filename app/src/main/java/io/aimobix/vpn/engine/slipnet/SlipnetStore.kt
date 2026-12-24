@@ -65,6 +65,12 @@ internal object SlipnetStore {
         val vaydnsMaxLabels: Int = 0,
         /** `--vaydns-client-id-size`; 0 = profile default. */
         val vaydnsClientIdSize: Int = 0,
+        /** Auto-disconnect after N minutes (0 = off) — SlipNet upstream «Sleep timer». */
+        val sleepTimerMinutes: Int = 0,
+        /** Auto-connect after device boot (SlipNet upstream «Auto-connect on boot»). */
+        val autoConnectOnBoot: Boolean = false,
+        /** Show traffic in the ongoing notification (↓↑ rate + totals). */
+        val showNotificationTraffic: Boolean = false,
     )
 
     fun loadSettings(context: Context): Settings {
@@ -95,6 +101,9 @@ internal object SlipnetStore {
             vaydnsUdpTimeout = prefs.getInt("vay_udp", 0).coerceIn(0, 600000),
             vaydnsMaxLabels = prefs.getInt("vay_labels", 0).coerceIn(0, 63),
             vaydnsClientIdSize = prefs.getInt("vay_cid", 0).coerceIn(0, 64),
+            sleepTimerMinutes = prefs.getInt("sleep_timer", 0).coerceIn(0, 120),
+            autoConnectOnBoot = prefs.getBoolean("auto_boot", false),
+            showNotificationTraffic = prefs.getBoolean("notif_traffic", false),
         )
     }
 
@@ -121,6 +130,9 @@ internal object SlipnetStore {
             .putInt("vay_udp", settings.vaydnsUdpTimeout)
             .putInt("vay_labels", settings.vaydnsMaxLabels)
             .putInt("vay_cid", settings.vaydnsClientIdSize)
+            .putInt("sleep_timer", settings.sleepTimerMinutes.coerceIn(0, 120))
+            .putBoolean("auto_boot", settings.autoConnectOnBoot)
+            .putBoolean("notif_traffic", settings.showNotificationTraffic)
             .apply()
     }
 

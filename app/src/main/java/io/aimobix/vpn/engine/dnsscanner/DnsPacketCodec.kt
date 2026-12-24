@@ -10,6 +10,8 @@ import java.io.ByteArrayOutputStream
 object DnsPacketCodec {
 
     const val QTYPE_A = 1
+    const val QTYPE_NS = 2
+    const val QTYPE_AAAA = 28
     const val QCLASS_IN = 1
     const val RCODE_NOERROR = 0
     const val RCODE_SERVFAIL = 2
@@ -27,7 +29,11 @@ object DnsPacketCodec {
     )
 
     /** Encodes a minimal standard recursion-desired (`RD=1`) IPv4 `A` query packet. */
-    fun buildQueryA(domain: String, transactionId: Int): ByteArray {
+    fun buildQueryA(domain: String, transactionId: Int): ByteArray =
+        buildQuery(domain, QTYPE_A, transactionId)
+
+    /** Encodes a minimal standard recursion-desired (`RD=1`) query packet for any `qtype`. */
+    fun buildQuery(domain: String, qtype: Int, transactionId: Int): ByteArray {
         val out = ByteArrayOutputStream(64)
         // Header (12 bytes)
         out.write((transactionId ushr 8) and 0xFF)
@@ -47,7 +53,7 @@ object DnsPacketCodec {
             out.write(bytes)
         }
         out.write(0x00) // Root terminator
-        out.write(0x00); out.write(QTYPE_A)
+        out.write(0x00); out.write(qtype and 0xFF)
         out.write(0x00); out.write(QCLASS_IN)
         return out.toByteArray()
     }
