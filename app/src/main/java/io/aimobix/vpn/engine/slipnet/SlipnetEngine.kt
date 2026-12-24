@@ -118,13 +118,15 @@ class SlipnetEngine : VpnMethodEngine {
         // fake connection.
         run {
             val sel = profile
-            val selectedLooksAlive = sel != null && sel.consecutiveFailures == 0 && sel.delayMs > 0
+            val verdict = sel?.let { probeVerdicts[it.id] }
+            val selectedLooksAlive = verdict != null && verdict.second == 0 && verdict.first > 0
             if (!selectedLooksAlive && sel != null) {
                 val keySet = settings.configKey.length == 64
                 val binaryForGate = File(context.applicationInfo.nativeLibraryDir, "libslipnet.so")
                 if (binaryForGate.isFile && profiles.isNotEmpty()) {
+                    fun verdictOf(p: SlipnetProfile) = probeVerdicts[p.id]
                     val plain = profiles.filter { !it.isEncrypted }
-                        .sortedWith(compareBy({ it.consecutiveFailures }, { if (it.delayMs > 0) it.delayMs else Int.MAX_VALUE }))
+                        .sortedWith(compareBy({ verdictOf(it)?.second ?: 0 }, { verdictOf(it)?.first?.takeIf { d -> d > 0 } ?: Int.MAX_VALUE }))
                     val enc = if (keySet) profiles.filter { it.isEncrypted && it.isSupportedByCli }
                         .sortedByDescending { it.lastSeenMs }.take(2) else emptyList()
                     val candidates = (listOf(sel) + plain + enc)
@@ -136,6 +138,7 @@ class SlipnetEngine : VpnMethodEngine {
                     var found: SlipnetProfile? = null
                     for (c in candidates) {
                         val (ms, fail) = verifyThroughCli(context, binaryForGate, c, settings, timeoutMs = 10_000)
+                        probeVerdicts[c.id] = ms to fail
                         val name = (c.name.ifBlank { c.domain }).take(44)
                         if (fail == 0 && ms > 0) {
                             VpnStateBus.recordTestEvent("✓ $name · ${ms}ms · داده رد کرد")
@@ -179,7 +182,8 @@ class SlipnetEngine : VpnMethodEngine {
         val port = settings.localPort.takeIf { it in 1..65535 }
             ?: ServerSocket(0).use { it.localPort }
         val log = File(context.cacheDir, "slipnet.log")
-        val args = buildCliArgs(binary.absolutePath, settings, uri, port)
+        val startUri = checkNotNull(uri) { "SlipNet: no config URI after selection gate" }
+        val args = buildCliArgs(binary.absolutePath, settings, startUri, port)
 
         userStop = false
         ConnectTrace.record(
@@ -438,6 +442,7 @@ class SlipnetEngine : VpnMethodEngine {
                         // ENC without a key (or beyond the verify budget): leave as UNTESTED.
                         else -> 0 to 0
                     }
+                    probeVerdicts[profile.id] = result
                     val name = (profile.name.ifBlank { profile.domain.ifBlank { profile.tunnelType } }).take(44)
                     when {
                         !profile.isEncrypted -> {
@@ -932,6 +937,14 @@ class SlipnetEngine : VpnMethodEngine {
      * A TCP connect to the config domain is guaranteed to fail for these even when the
      * tunnel is healthy — which is why «Test» used to show everything as dead.
      */
+    /**
+     * In-process memory of the last probe verdict per profile id (id -> delayMs to
+     * consecutiveFailures; delayMs <= 0 means dead). Unlike [ServerConfigItem] this
+     * lives on the profile side, which is what the engine can consult at connect time.
+     * Cold start simply means "no idea" and forces a deep verify of the selection.
+     */
+    private val probeVerdicts = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
+
     private val dnsTunnelTypes = setOf(
         "dnstt", "dnstt_ssh", "sayedns", "sayedns_ssh", "vaydns", "vaydns_ssh",
     )
