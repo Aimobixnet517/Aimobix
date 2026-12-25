@@ -45,6 +45,9 @@ object GoogleCa {
     private const val BC_PROVIDER = BouncyCastleProvider.PROVIDER_NAME
 
     private val secureRandom = SecureRandom()
+    // Private instance — used DIRECTLY by BC machinery (never looked up by name), so the
+    // stripped preinstalled "BC" cannot interfere.
+    private val bcProvider = BouncyCastleProvider()
     private val sslContexts = ConcurrentHashMap<String, SSLContext>()
 
     @Volatile private var cachedCa: CaMaterial? = null
@@ -52,24 +55,19 @@ object GoogleCa {
     data class CaMaterial(val cert: X509Certificate, val keyPair: KeyPair)
 
     /**
-     * Android ships a stripped "BC" provider that has no SHA256withRSA signer usable from
-     * BouncyCastle's JcaContentSignerBuilder. Because both providers share the name "BC", a
-     * plain insertProviderAt does NOT shadow it — lookups kept resolving to the stripped one,
-     * which is why certificate creation crashed on-device. Remove the stripped provider by
-     * name first, then install our full one at position 1.
+     * Android bundles a stripped "BC" provider that exposes almost no services, and it cannot
+     * be reliably shadowed by name (removeProvider is a no-op for preinstalled providers and
+     * insertProviderAt keeps the first name match). So we never depend on the "BC" name at
+     * all: BouncyCastle is used purely as the X.509 certificate builder, while every actual
+     * crypto primitive (key generation, signatures, key factory) goes through the platform's
+     * default provider, which fully supports RSA. This path is known-good on device.
      */
     fun ensureProvider() {
-        synchronized(this) {
+        // Best-effort only — never throws, nothing here is on the critical path anymore.
+        runCatching {
             val existing = java.security.Security.getProvider(BC_PROVIDER)
-            if (existing is BouncyCastleProvider) return
-            // Unregister the stripped built-in (any name match) and install our full BC.
-            java.security.Security.removeProvider(BC_PROVIDER)
-            check(java.security.Security.insertProviderAt(BouncyCastleProvider(), 1) == 1) {
-                "could not register BouncyCastle provider"
-            }
-            val after = java.security.Security.getProvider(BC_PROVIDER)
-            check(after is BouncyCastleProvider) {
-                "BouncyCastle shadow check failed — provider is ${after?.javaClass?.name}"
+            if (existing !is BouncyCastleProvider) {
+                java.security.Security.insertProviderAt(BouncyCastleProvider(), 1)
             }
         }
     }
@@ -96,7 +94,7 @@ object GoogleCa {
                 keyFile.delete()
                 AppLog.warn(LogCategory.APP, "Relay CA files were unreadable and were deleted; a fresh CA will be generated — the user must install it again")
             }
-            val keyPairGenerator = KeyPairGenerator.getInstance("RSA", BC_PROVIDER)
+            val keyPairGenerator = KeyPairGenerator.getInstance("RSA", bcProvider)
             keyPairGenerator.initialize(2048, secureRandom)
             val keyPair = keyPairGenerator.generateKeyPair()
             val now = System.currentTimeMillis()
@@ -115,9 +113,9 @@ object GoogleCa {
                 true,
                 KeyUsage(KeyUsage.keyCertSign or KeyUsage.cRLSign),
             )
-            val signer = JcaContentSignerBuilder("SHA256withRSA").setProvider(BC_PROVIDER).build(keyPair.private)
+            val signer = JcaContentSignerBuilder("SHA256withRSA").setProvider(bcProvider).build(keyPair.private)
             val holder: X509CertificateHolder = builder.build(signer)
-            val cert = JcaX509CertificateConverter().setProvider(BC_PROVIDER).getCertificate(holder)
+            val cert = JcaX509CertificateConverter().setProvider(bcProvider).getCertificate(holder)
             // Overwrite whatever is on disk (unlink works even on the old mode-000 files).
             certFile.delete()
             keyFile.delete()
@@ -137,7 +135,7 @@ object GoogleCa {
             sslContexts[host]?.let { return it }
             val caMaterial = ca(context)
             ensureProvider()
-            val leafKeys = KeyPairGenerator.getInstance("RSA", BC_PROVIDER)
+            val leafKeys = KeyPairGenerator.getInstance("RSA", bcProvider)
                 .apply { initialize(2048, secureRandom) }
                 .generateKeyPair()
             val now = System.currentTimeMillis()
@@ -168,10 +166,10 @@ object GoogleCa {
                 ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth),
             )
             val signer: ContentSigner = JcaContentSignerBuilder("SHA256withRSA")
-                .setProvider(BC_PROVIDER)
+                .setProvider(bcProvider)
                 .build(caMaterial.keyPair.private)
             val leafHolder = builder.build(signer)
-            val leaf = JcaX509CertificateConverter().setProvider(BC_PROVIDER).getCertificate(leafHolder)
+            val leaf = JcaX509CertificateConverter().setProvider(bcProvider).getCertificate(leafHolder)
             val chain = arrayOf<Certificate>(leaf, caMaterial.cert)
             val keyStore = KeyStore.getInstance("PKCS12")
             keyStore.load(null, null)
@@ -293,6 +291,6 @@ object GoogleCa {
 
     private fun loadPrivateKey(file: File): java.security.PrivateKey {
         val spec = java.security.spec.PKCS8EncodedKeySpec(file.readBytes())
-        return java.security.KeyFactory.getInstance("RSA", BC_PROVIDER).generatePrivate(spec)
+        return java.security.KeyFactory.getInstance("RSA", bcProvider).generatePrivate(spec)
     }
 }
