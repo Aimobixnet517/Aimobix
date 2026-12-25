@@ -52,15 +52,24 @@ object GoogleCa {
     data class CaMaterial(val cert: X509Certificate, val keyPair: KeyPair)
 
     /**
-     * Android ≤ 13 ships a stripped "BC" provider that lacks the certificate factories we need.
-     * Always insert our full BouncyCastle at position 1 so lookups resolve to it — it shadows
-     * the built-in one (multiple providers may share the name).
+     * Android ships a stripped "BC" provider that has no SHA256withRSA signer usable from
+     * BouncyCastle's JcaContentSignerBuilder. Because both providers share the name "BC", a
+     * plain insertProviderAt does NOT shadow it — lookups kept resolving to the stripped one,
+     * which is why certificate creation crashed on-device. Remove the stripped provider by
+     * name first, then install our full one at position 1.
      */
     fun ensureProvider() {
         synchronized(this) {
             val existing = java.security.Security.getProvider(BC_PROVIDER)
-            if (existing !is BouncyCastleProvider) {
-                java.security.Security.insertProviderAt(BouncyCastleProvider(), 1)
+            if (existing is BouncyCastleProvider) return
+            // Unregister the stripped built-in (any name match) and install our full BC.
+            java.security.Security.removeProvider(BC_PROVIDER)
+            check(java.security.Security.insertProviderAt(BouncyCastleProvider(), 1) == 1) {
+                "could not register BouncyCastle provider"
+            }
+            val after = java.security.Security.getProvider(BC_PROVIDER)
+            check(after is BouncyCastleProvider) {
+                "BouncyCastle shadow check failed — provider is ${after?.javaClass?.name}"
             }
         }
     }
