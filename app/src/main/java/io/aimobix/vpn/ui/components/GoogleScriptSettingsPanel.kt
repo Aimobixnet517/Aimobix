@@ -23,6 +23,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,8 @@ import io.aimobix.vpn.engine.googlescript.RelayClient
 import io.aimobix.vpn.engine.googlescript.GoogleScriptStore
 import io.aimobix.vpn.engine.googlescript.RelayResult
 import io.aimobix.vpn.model.AppLanguage
+import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.ui.theme.AimobixColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -87,10 +90,16 @@ internal fun GoogleScriptSettingsPanel(
     var scanFound by remember { mutableStateOf(-1) }
     var addOpen by remember { mutableStateOf(false) }
     var wizardOpen by remember { mutableStateOf(false) }
+    var caHealth by remember { mutableStateOf("در حال بررسی گواهی…") }
     val relayTest = remember { mutableStateMapOf<String, String>() }
     var testingId by remember { mutableStateOf("") }
 
     val dateFmt = remember { SimpleDateFormat("MM/dd HH:mm", Locale.US) }
+
+    // Re-check CA health on every refresh (e.g. right after export / save actions).
+    LaunchedEffect(tick) {
+        caHealth = withContext(Dispatchers.IO) { GoogleCa.describeHealth(context) }
+    }
 
     // The host settings sheet already provides vertical scroll; a nested
     // verticalScroll here crashes with infinity-max-height constraints.
@@ -262,6 +271,17 @@ internal fun GoogleScriptSettingsPanel(
             Text("گواهی ریشهٔ ریلی (برای https و برنامه‌ها)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
             Spacer4()
             Text(
+                caHealth,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = when {
+                    caHealth.startsWith("✅") -> AimobixColors.ConnectedGreen
+                    caHealth.startsWith("⚠️") || caHealth.startsWith("فایل") -> Color(0xFFFFB74D)
+                    else -> AimobixColors.TextSecondary
+                },
+            )
+            Spacer4()
+            Text(
                 "اپز اسکریپت فقط درخواست HTTP را داخل شبکهٔ گوگل اجرا می‌کند؛ پس HTTPS باید همین‌جا باز شود و دوباره قفل شود. برای همین یک گواهی CA محلی لازم است — یک‌بار نصب می‌کنید و تمام سایت‌ها و برنامه‌هایی که به CAهای کاربر اعتماد دارند، از تونل رد می‌شوند.",
                 fontSize = 10.sp, color = AimobixColors.TextSecondary,
             )
@@ -413,31 +433,52 @@ private fun copyAssetToClipboard(context: Context, assetName: String) {
     android.widget.Toast.makeText(context, "کد اسکریپت کپی شد — در ویرایشگر بچسبانید", android.widget.Toast.LENGTH_LONG).show()
 }
 
+private fun toast(context: Context, text: String) =
+    android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show()
+
+private fun copyPem(context: Context, pem: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        ?: error("clipboard unavailable")
+    cm.setPrimaryClip(ClipData.newPlainText("Aimobix Relay CA", pem))
+}
+
 /**
- * Save the CA PEM. On API 29+ this writes straight into the public Downloads folder via
- * MediaStore — no permission, no share-sheet MIME roulette. Older devices fall back to the
- * FileProvider share sheet. Never throws.
+ * Export the CA PEM with three independent paths:
+ *   1. MediaStore → public Downloads folder (API 29+, no permission, no share sheet)
+ *   2. FileProvider + share sheet (all devices)
+ *   3. clipboard (always possible)
+ * Every failure is logged with a full stack trace to the app log — the user can share it
+ * from Settings if anything still goes wrong.
  */
 private fun exportAndShareCa(context: Context) {
-    try {
-        val pem = GoogleCa.caPem(context)
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
+    val pem = try {
+        GoogleCa.caPem(context)
+    } catch (e: Exception) {
+        AppLog.warn(LogCategory.APP, "CA export failed while building the PEM: ${e.stackTraceToString()}")
+        toast(context, "خروجی گواهی شکست خورد: ${e.message ?: e.javaClass.simpleName}")
+        return
+    }
+    if (android.os.Build.VERSION.SDK_INT >= 29) {
+        try {
             val values = android.content.ContentValues().apply {
                 put(android.provider.MediaStore.Downloads.DISPLAY_NAME, "aimobix-relay-ca.crt")
                 put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/x-x509-ca-cert")
                 put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
             }
-            val uri = context.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("MediaStore refused the file")
-            context.contentResolver.openOutputStream(uri)?.use { it.write(pem.toByteArray(Charsets.UTF_8)) }
-                ?: error("could not open output stream")
-            android.widget.Toast.makeText(
-                context,
-                "گواهی ذخیره شد: Downloads/aimobix-relay-ca.crt — برای نصب: تنظیمات ← امنیت ← نصب گواهی CA",
-                android.widget.Toast.LENGTH_LONG,
-            ).show()
+            val uri = context.contentResolver.insert(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values,
+            ) ?: error("MediaStore refused the file")
+            val stream = context.contentResolver.openOutputStream(uri)
+                ?: error("could not open the output stream")
+            stream.use { it.write(pem.toByteArray(Charsets.UTF_8)) }
+            AppLog.info(LogCategory.APP, "Relay CA exported to Downloads/aimobix-relay-ca.crt")
+            toast(context, "گواهی ذخیره شد: Downloads/aimobix-relay-ca.crt")
             return
+        } catch (e: Exception) {
+            AppLog.warn(LogCategory.APP, "CA MediaStore export failed (falling back to share sheet): ${e.stackTraceToString()}")
         }
+    }
+    try {
         val dir = File(context.cacheDir, "gst").apply { mkdirs() }
         val file = File(dir, "aimobix-relay-ca.crt")
         file.writeText(pem)
@@ -449,27 +490,27 @@ private fun exportAndShareCa(context: Context) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(share, "ذخیرهٔ گواهی CA"))
+        AppLog.info(LogCategory.APP, "Relay CA exported via share sheet")
+        return
     } catch (e: Exception) {
-        android.widget.Toast.makeText(
-            context,
-            "خروجی گواهی شکست خورد: ${e.message ?: e.javaClass.simpleName}",
-            android.widget.Toast.LENGTH_LONG,
-        ).show()
+        AppLog.warn(LogCategory.APP, "CA share-sheet export failed (falling back to clipboard): ${e.stackTraceToString()}")
+    }
+    try {
+        copyPem(context, pem)
+        toast(context, "گواهی در کلیپ‌بورد کپی شد — حالا جایی ذخیره‌اش کن")
+    } catch (e: Exception) {
+        AppLog.error(LogCategory.APP, "CA export failed on ALL paths: ${e.stackTraceToString()}")
+        toast(context, "خروجی گواهی شکست خورد: ${e.message ?: e.javaClass.simpleName}")
     }
 }
 
 private fun copyCaToClipboard(context: Context) {
     try {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            ?: error("clipboard unavailable")
-        cm.setPrimaryClip(ClipData.newPlainText("Aimobix Relay CA", GoogleCa.caPem(context)))
-        android.widget.Toast.makeText(context, "متن گواهی کپی شد", android.widget.Toast.LENGTH_LONG).show()
+        copyPem(context, GoogleCa.caPem(context))
+        toast(context, "متن گواهی کپی شد")
     } catch (e: Exception) {
-        android.widget.Toast.makeText(
-            context,
-            "کپی گواهی شکست خورد: ${e.message ?: e.javaClass.simpleName}",
-            android.widget.Toast.LENGTH_LONG,
-        ).show()
+        AppLog.warn(LogCategory.APP, "CA clipboard copy failed: ${e.stackTraceToString()}")
+        toast(context, "کپی گواهی شکست خورد: ${e.message ?: e.javaClass.simpleName}")
     }
 }
 

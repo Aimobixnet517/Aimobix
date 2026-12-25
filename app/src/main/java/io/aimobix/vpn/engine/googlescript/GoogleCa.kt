@@ -26,6 +26,8 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.security.auth.x500.X500Principal
+import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.service.AppLog
 
 /**
  * Local certificate authority used by the MITM proxy. Google Apps Script cannot tunnel raw
@@ -83,6 +85,7 @@ object GoogleCa {
                 // A previous build locked the key file with mode 000 — unlink both and mint fresh.
                 certFile.delete()
                 keyFile.delete()
+                AppLog.warn(LogCategory.APP, "Relay CA files were unreadable and were deleted; a fresh CA will be generated — the user must install it again")
             }
             val keyPairGenerator = KeyPairGenerator.getInstance("RSA", BC_PROVIDER)
             keyPairGenerator.initialize(2048, secureRandom)
@@ -184,6 +187,83 @@ object GoogleCa {
             out[i] = v.toByte()
         }
         return out
+    }
+
+    /** Host used exclusively by the self-check; never served to users. */
+    const val CANARY_DOMAIN = "ca.aimobix.local"
+
+    /**
+     * Live proof that the user store trusts our CA: a loopback TLS handshake in which the
+     * client uses the app's default trust for the canary domain (network_security_config
+     * grants user-CA trust for exactly this name and nothing else).
+     */
+    fun checkSystemTrust(context: Context): Boolean {
+        ensureProvider()
+        var server: java.net.ServerSocket? = null
+        var clientSocket: javax.net.ssl.SSLSocket? = null
+        return try {
+            val srv = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+            server = srv
+            val serverThread = Thread {
+                runCatching {
+                    val accepted = srv.accept()
+                    val ctx = serverContext(context, CANARY_DOMAIN)
+                    val sslServer = ctx.socketFactory
+                        .createSocket(accepted, CANARY_DOMAIN, srv.localPort, true) as javax.net.ssl.SSLSocket
+                    sslServer.useClientMode = false
+                    sslServer.startHandshake()
+                    runCatching { sslServer.close() }
+                }.onFailure {
+                    AppLog.warn(LogCategory.APP, "CA self-check: server side failed: ${it.message ?: it.javaClass.simpleName}")
+                }
+                runCatching { srv.close() }
+            }
+            serverThread.isDaemon = true
+            serverThread.start()
+
+            val raw = java.net.Socket()
+            raw.connect(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), srv.localPort), 3000)
+            raw.soTimeout = 5000
+            val client = (javax.net.ssl.SSLContext.getDefault().socketFactory
+                .createSocket(raw, CANARY_DOMAIN, srv.localPort, true) as javax.net.ssl.SSLSocket).apply {
+                soTimeout = 5000
+                val params = sslParameters
+                params.serverNames = listOf(javax.net.ssl.SNIHostName(CANARY_DOMAIN))
+                sslParameters = params
+                startHandshake()
+            }
+            clientSocket = client
+            runCatching { client.close() }
+            serverThread.join(2000)
+            true
+        } catch (e: Exception) {
+            runCatching { clientSocket?.close() }
+            false
+        } finally {
+            runCatching { server?.close() }
+        }
+    }
+
+    /** One Persian status line for the settings panel. */
+    fun describeHealth(context: Context): String {
+        val dir = File(context.applicationContext.filesDir, "gst-ca")
+        val certFile = File(dir, "ca.crt")
+        val keyFile = File(dir, "ca.key")
+        if (!certFile.isFile || !keyFile.isFile) {
+            return "گواهی CA ساخته نشده — «خروجی گواهی» را بزن تا ساخته شود"
+        }
+        val filesOk = runCatching {
+            val cert = loadCertificate(certFile)
+            cert.checkValidity()
+        }.isSuccess
+        if (!filesOk) {
+            return "فایل‌های گواهی خراب‌اند — برنامه نسخهٔ تازه می‌سازد؛ باید دوباره نصب کنی"
+        }
+        return if (checkSystemTrust(context)) {
+            "✅ گواهی CA روی این گوشی نصب است و کار می‌کند"
+        } else {
+            "⚠️ گواهی CA نصب نشده یا حذف شده — «خروجی گواهی» را بزن و از تنظیمات گوشی نصبش کن"
+        }
     }
 
     /** PEM text of the CA certificate — what the user installs into the system. */

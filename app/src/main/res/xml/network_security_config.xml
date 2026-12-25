@@ -7,6 +7,14 @@
         <domain includeSubdomains="false">localhost</domain>
         <domain includeSubdomains="false">[::1]</domain>
     </domain-config>
+    <!-- Canary domain consulted ONLY by the app's self-check ("is our Relay CA really installed?").
+         User CAs are trusted for nothing else. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">ca.aimobix.local</domain>
+        <trust-anchors>
+            <certificates src="user" />
+        </trust-anchors>
+    </domain-config>
     <!-- Strictly HTTPS-only across the entire app; system CAs only (user CAs rejected in release). -->
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>

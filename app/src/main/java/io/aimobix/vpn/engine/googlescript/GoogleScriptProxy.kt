@@ -2,6 +2,7 @@ package io.aimobix.vpn.engine.googlescript
 
 import android.content.Context
 import io.aimobix.vpn.service.AppLog
+import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.model.LogCategory
 import java.io.EOFException
 import java.io.InputStream
@@ -28,6 +29,9 @@ import javax.net.ssl.SSLSocket
  * only ever sees TLS to a Google frontend.
  */
 class GoogleScriptProxy(private val context: Context) : AutoCloseable {
+
+    /** Notify the user about a broken Relay CA at most once per connection attempt cycle. */
+    private val caFailureNotified = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private var serverSocket: ServerSocket? = null
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
@@ -193,7 +197,10 @@ class GoogleScriptProxy(private val context: Context) : AutoCloseable {
         val sslContext = try {
             GoogleCa.serverContext(context, host)
         } catch (e: Exception) {
-            AppLog.warn(LogCategory.VPN, "GS CA failed for $host: ${e.message}")
+            AppLog.warn(LogCategory.VPN, "GS CA failed for $host: ${e.message ?: e.javaClass.simpleName}")
+            if (caFailureNotified.compareAndSet(false, true)) {
+                VpnStateBus.setError("گواهی CA این برنامه کار نمی‌کند؛ از تنظیمات متد «گوگل اسکریپت» گواهی تازه بگیر و دوباره نصب کن")
+            }
             return
         }
         val tls = sslContext.socketFactory.createSocket(socket as Socket, socket.inetAddress.hostAddress, socket.port, false) as SSLSocket
