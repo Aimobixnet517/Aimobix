@@ -417,8 +417,12 @@ class AimobixVpnService : VpnService() {
                             onUnderlyingNetworkChanged(methodId, online, reason)
                         }
                     }
+                    // App UID bypasses the TUN for all of these (own-UID exclusion prevents loops),
+                    // so a direct probe would measure the physical line and could trigger
+                    // bogus DNS-failover / recovery actions. Do not probe.
                     LiveTelemetryTracker.start(
-                        probeAppRoute = methodId != MozillaEngine.ID && methodId != "tor",
+                        probeAppRoute = methodId != MozillaEngine.ID && methodId != "tor" &&
+                            methodId != LanternEngine.ID && methodId != "googlescript",
                     ) {
                         if (methodId == LanternEngine.ID) {
                             requestDnsFailover(this@AimobixVpnService)

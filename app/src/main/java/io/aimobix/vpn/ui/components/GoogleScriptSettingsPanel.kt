@@ -271,6 +271,10 @@ internal fun GoogleScriptSettingsPanel(
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("📤 خروجی گواهی (aimobix-relay-ca.crt)", fontSize = 12.sp) }
             Spacer4()
+            TextButton(onClick = { copyCaToClipboard(context) }, modifier = Modifier.fillMaxWidth()) {
+                Text("📋 کپی متن گواهی (PEM) — اگر اشتراک‌گذاری کار نکرد", fontSize = 11.sp)
+            }
+            Spacer4()
             Text(
                 "نصب: تنظیمات گوشی ← امنیت ← «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی» ← «گواهی CA» ← فایل را انتخاب کنید.",
                 fontSize = 9.5.sp, color = AimobixColors.TextSecondary.copy(alpha = 0.75f),
@@ -409,11 +413,34 @@ private fun copyAssetToClipboard(context: Context, assetName: String) {
     android.widget.Toast.makeText(context, "کد اسکریپت کپی شد — در ویرایشگر بچسبانید", android.widget.Toast.LENGTH_LONG).show()
 }
 
+/**
+ * Save the CA PEM. On API 29+ this writes straight into the public Downloads folder via
+ * MediaStore — no permission, no share-sheet MIME roulette. Older devices fall back to the
+ * FileProvider share sheet. Never throws.
+ */
 private fun exportAndShareCa(context: Context) {
     try {
+        val pem = GoogleCa.caPem(context)
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, "aimobix-relay-ca.crt")
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/x-x509-ca-cert")
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+            }
+            val uri = context.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("MediaStore refused the file")
+            context.contentResolver.openOutputStream(uri)?.use { it.write(pem.toByteArray(Charsets.UTF_8)) }
+                ?: error("could not open output stream")
+            android.widget.Toast.makeText(
+                context,
+                "گواهی ذخیره شد: Downloads/aimobix-relay-ca.crt — برای نصب: تنظیمات ← امنیت ← نصب گواهی CA",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
         val dir = File(context.cacheDir, "gst").apply { mkdirs() }
         val file = File(dir, "aimobix-relay-ca.crt")
-        file.writeText(GoogleCa.caPem(context))
+        file.writeText(pem)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val share = Intent(Intent.ACTION_SEND).apply {
             type = "application/x-x509-ca-cert"
@@ -423,10 +450,24 @@ private fun exportAndShareCa(context: Context) {
         }
         context.startActivity(Intent.createChooser(share, "ذخیرهٔ گواهی CA"))
     } catch (e: Exception) {
-        // Never take the whole app down for a share-sheet failure — show the reason instead.
         android.widget.Toast.makeText(
             context,
             "خروجی گواهی شکست خورد: ${e.message ?: e.javaClass.simpleName}",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+    }
+}
+
+private fun copyCaToClipboard(context: Context) {
+    try {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: error("clipboard unavailable")
+        cm.setPrimaryClip(ClipData.newPlainText("Aimobix Relay CA", GoogleCa.caPem(context)))
+        android.widget.Toast.makeText(context, "متن گواهی کپی شد", android.widget.Toast.LENGTH_LONG).show()
+    } catch (e: Exception) {
+        android.widget.Toast.makeText(
+            context,
+            "کپی گواهی شکست خورد: ${e.message ?: e.javaClass.simpleName}",
             android.widget.Toast.LENGTH_LONG,
         ).show()
     }
@@ -452,7 +493,7 @@ private fun GoogleScriptWizard(
             Step("قدم ۷ — نوع استقرار", "کنار «انتخاب نوع» (Select type) روی چرخ‌دنده ⚙ بزنید و «برنامهٔ وب» (Web app) را انتخاب کنید.\n\nتنظیمات:\n• Execute as → «من» (Me)\n• Who has access → «هر کسی» (Anyone)\n\nبعد «استقرار» (Deploy) را بزنید."),
             Step("قدم ۸ — اجازهٔ دسترسی", "گوگل می‌پرسد: «Google hasn't verified this app».\nروی «Advanced» بزنید ← «Go to … (unsafe)» ← «Allow».\nاین فقط برای اسکریپت خودتان است؛ اسکریپت فقط همان چیزی را می‌خواند که برنامه بفرستد."),
             Step("قدم ۹ — شناسهٔ استقرار را بردارید", "بعد از استقرار، گوگل یک آدرس می‌دهد:\nhttps://script.google.com/macros/s/AKfyc…/exec\n\nشناسهٔ AKfyc… را کپی کنید: در برنامه ← تنظیمات متد «گوگل اسکریپت» ← «+ افزودن رله» ← لینک یا شناسه را بچسبانید + همان رمز AUTH_KEY ← «افزودن» ← بعد ردیف ← دکمهٔ «تست». باید بنویسد ✅ درست شد."),
-            Step("قدم ۱۰ — نصب گواهی CA (برای https)", "در برنامه دکمهٔ «📤 خروجی گواهی» را بزنید و فایل aimobix-relay-ca.crt را جایی ذخیره کنید. بعد:\n\n۱) تنظیمات گوشی ← «امنیت و حریم خصوصی»\n۲) «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی»\n۳) «گواهی CA» ← فایل را انتخاب کنید ← تأیید\n\nبدون این قدم، سایت‌ها با خطای «اتصال خصوصی نیست» باز می‌شوند."),
+            Step("قدم ۱۰ — نصب گواهی CA (برای https)", "در برنامه دکمهٔ «📤 خروجی گواهی» را بزنید؛ فایل aimobix-relay-ca.crt در پوشهٔ Download ذخیره می‌شود (یا دکمهٔ کپی را بزنید). بعد:\n\n۱) تنظیمات گوشی ← «امنیت و حریم خصوصی»\n۲) «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی»\n۳) «گواهی CA» ← فایل را انتخاب کنید ← تأیید\n\nبدون این قدم، سایت‌ها با خطای «اتصال خصوصی نیست» باز می‌شوند."),
             Step("قدم ۱۱ — اتصال", "در صفحهٔ اصلی Aimobix، متد «گوگل اسکریپت» را انتخاب کنید و دکمهٔ اتصال را بزنید.\n\nبرنامه خودش: آی‌پی‌های پاسخ‌گوی گوگل را روی اینترنت شما اسکن می‌کند ← سریع‌ترین را انتخاب می‌کند ← ترافیک را از رلهٔ شما عبور می‌دهد.\n\nاگر «تست رله» سبز بود ولی متصل نشد: «🔍 اسکن آی‌پی‌های گوگل» را بزنید؛ اگر آی‌پی‌ای نیافت، فرانت‌دامین را عوض کنید (drive.google.com یا translate.google.com)."),
             Step("قدم ۱۲ — نکته‌های حرفه‌ای", "• چند رله بسازید (۲–۳ حساب گوگل/استقرار) و همه را در برنامه اضافه کنید: کوتا تقسیم می‌شود و اگر یکی مرد، بقیه می‌مانند.\n• سقف هر رلهٔ شخصی ≈ ۲۰هزار درخواست در روز. برای مرور عادتی کافی است؛ پخش ویدیو زیاد مصرف می‌کند.\n• اپ‌های بانکی و Pin‌شده کار نمی‌کنند — این محدودیتِ معماری اپز اسکریپت است، نه باگ برنامه.\n• اگر IP عوض شد یا کند شد: اسکن را تکرار کنید."),
         )

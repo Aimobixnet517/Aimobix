@@ -103,7 +103,7 @@ class GoogleScriptEngine : VpnMethodEngine {
         tunConfig = config
 
         val builder = createBuilder().setSession("Aimobix")
-            .setMtu(8500)
+            .setMtu(1400)
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
             .addDnsServer("172.19.0.2")
@@ -207,7 +207,7 @@ class GoogleScriptEngine : VpnMethodEngine {
 
     private fun hevConfig(port: Int) = """
         tunnel:
-          mtu: 8500
+          mtu: 1400
         socks5:
           address: '127.0.0.1'
           port: $port
