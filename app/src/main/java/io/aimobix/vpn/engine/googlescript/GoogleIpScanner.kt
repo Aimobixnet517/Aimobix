@@ -97,7 +97,7 @@ object GoogleIpScanner {
             // dial with an explicit connect timeout, then layer TLS on the raw socket.
             val raw = java.net.Socket()
             raw.connect(java.net.InetSocketAddress(ip, 443), CONNECT_TIMEOUT_MS)
-            val factory = javax.net.ssl.SSLSocketFactory.getDefault()
+            val factory = javax.net.ssl.SSLContext.getDefault().socketFactory
             socket = (factory.createSocket(raw, ip, 443, true) as javax.net.ssl.SSLSocket).apply {
                 soTimeout = READ_TIMEOUT_MS
                 val params = sslParameters
