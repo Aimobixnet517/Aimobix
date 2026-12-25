@@ -178,8 +178,11 @@ object RelayClient {
         return try {
             // Android's public TLS socket factory: SNI must be pinned to the cover
             // domain (not the IP) before the handshake.
-            val factory = android.net.SSLCertificateSocketFactory.getDefault(CONNECT_TIMEOUT_MS)
-            socket = (factory.createSocket(ip, 443) as javax.net.ssl.SSLSocket).apply {
+            // Dial with explicit timeout — createSocket(host, port) has no connect timeout.
+            val raw = java.net.Socket()
+            raw.connect(java.net.InetSocketAddress(ip, 443), CONNECT_TIMEOUT_MS)
+            val factory = android.net.SSLCertificateSocketFactory.getDefault(READ_TIMEOUT_MS)
+            socket = (factory.createSocket(raw, ip, 443, true) as javax.net.ssl.SSLSocket).apply {
                 soTimeout = READ_TIMEOUT_MS
                 val params = sslParameters
                 params.serverNames = listOf(javax.net.ssl.SNIHostName(sni))

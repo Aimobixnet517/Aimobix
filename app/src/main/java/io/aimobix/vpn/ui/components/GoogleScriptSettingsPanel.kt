@@ -410,17 +410,26 @@ private fun copyAssetToClipboard(context: Context, assetName: String) {
 }
 
 private fun exportAndShareCa(context: Context) {
-    val dir = File(context.cacheDir, "gst").apply { mkdirs() }
-    val file = File(dir, "aimobix-relay-ca.crt")
-    file.writeText(GoogleCa.caPem(context))
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-    val share = Intent(Intent.ACTION_SEND).apply {
-        type = "application/x-x509-ca-cert"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, "Aimobix Relay CA")
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        val dir = File(context.cacheDir, "gst").apply { mkdirs() }
+        val file = File(dir, "aimobix-relay-ca.crt")
+        file.writeText(GoogleCa.caPem(context))
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "application/x-x509-ca-cert"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Aimobix Relay CA")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(share, "ذخیرهٔ گواهی CA"))
+    } catch (e: Exception) {
+        // Never take the whole app down for a share-sheet failure — show the reason instead.
+        android.widget.Toast.makeText(
+            context,
+            "خروجی گواهی شکست خورد: ${e.message ?: e.javaClass.simpleName}",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
     }
-    context.startActivity(Intent.createChooser(share, "ذخیرهٔ گواهی CA"))
 }
 
 /** گام‌به‌گام از صفر تا اتصال — همان ترتیبی که کاربر در گوشی طی می‌کند. */

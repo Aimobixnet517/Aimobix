@@ -49,9 +49,17 @@ object GoogleCa {
 
     data class CaMaterial(val cert: X509Certificate, val keyPair: KeyPair)
 
+    /**
+     * Android ≤ 13 ships a stripped "BC" provider that lacks the certificate factories we need.
+     * Always insert our full BouncyCastle at position 1 so lookups resolve to it — it shadows
+     * the built-in one (multiple providers may share the name).
+     */
     fun ensureProvider() {
-        if (java.security.Security.getProvider(BC_PROVIDER) == null) {
-            java.security.Security.addProvider(BouncyCastleProvider())
+        synchronized(this) {
+            val existing = java.security.Security.getProvider(BC_PROVIDER)
+            if (existing !is BouncyCastleProvider) {
+                java.security.Security.insertProviderAt(BouncyCastleProvider(), 1)
+            }
         }
     }
 
@@ -72,6 +80,9 @@ object GoogleCa {
                     cachedCa = material
                     return material
                 }
+                // A previous build locked the key file with mode 000 — unlink both and mint fresh.
+                certFile.delete()
+                keyFile.delete()
             }
             val keyPairGenerator = KeyPairGenerator.getInstance("RSA", BC_PROVIDER)
             keyPairGenerator.initialize(2048, secureRandom)
@@ -95,10 +106,12 @@ object GoogleCa {
             val signer = JcaContentSignerBuilder("SHA256withRSA").setProvider(BC_PROVIDER).build(keyPair.private)
             val holder: X509CertificateHolder = builder.build(signer)
             val cert = JcaX509CertificateConverter().setProvider(BC_PROVIDER).getCertificate(holder)
+            // Overwrite whatever is on disk (unlink works even on the old mode-000 files).
+            certFile.delete()
+            keyFile.delete()
             certFile.writeBytes(cert.encoded)
             keyFile.writeBytes(keyPair.private.encoded) // PKCS#8
-            keyFile.setReadable(false, false)
-            keyFile.setReadable(true, true)
+            keyFile.setReadable(true, true) // owner-only readable
             val material = CaMaterial(cert, keyPair)
             cachedCa = material
             return material

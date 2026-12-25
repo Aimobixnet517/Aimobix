@@ -42,6 +42,8 @@ object GoogleIpScanner {
     private const val MAX_CANDIDATES_V6 = 384
     private const val HOSTS_PER_V4_PREFIX = 48
     private const val CONCURRENCY = 48
+    /** Once this many healthy Google IPs are known there is no reason to keep probing. */
+    private const val MAX_FOUND = 32
 
     suspend fun scan(
         context: Context,
@@ -59,6 +61,7 @@ object GoogleIpScanner {
             val jobs = candidates.map { ip ->
                 async(Dispatchers.IO) {
                     sem.withPermit {
+                        if (found.size >= MAX_FOUND) return@withPermit
                         val rtt = probe(ip, frontDomain)
                         synchronized(this@GoogleIpScanner) {
                             done++
@@ -90,8 +93,12 @@ object GoogleIpScanner {
         val start = System.nanoTime()
         var socket: javax.net.ssl.SSLSocket? = null
         return try {
-            val factory = android.net.SSLCertificateSocketFactory.getDefault(CONNECT_TIMEOUT_MS)
-            socket = (factory.createSocket(ip, 443) as javax.net.ssl.SSLSocket).apply {
+            // createSocket(host, port) can block FOREVER on blackholed IPs — always
+            // dial with an explicit connect timeout, then layer TLS on the raw socket.
+            val raw = java.net.Socket()
+            raw.connect(java.net.InetSocketAddress(ip, 443), CONNECT_TIMEOUT_MS)
+            val factory = android.net.SSLCertificateSocketFactory.getDefault(READ_TIMEOUT_MS)
+            socket = (factory.createSocket(raw, ip, 443, true) as javax.net.ssl.SSLSocket).apply {
                 soTimeout = READ_TIMEOUT_MS
                 val params = sslParameters
                 params.serverNames = listOf(javax.net.ssl.SNIHostName(frontDomain))
@@ -143,8 +150,8 @@ object GoogleIpScanner {
     private fun fetchGoogJson(): Pair<List<String>, List<String>>? {
         return try {
             val client = OkHttpClient.Builder()
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
                 .build()
             val request = okhttp3.Request.Builder().url(GOOG_JSON_URL)
                 .header("Accept", "application/json")
