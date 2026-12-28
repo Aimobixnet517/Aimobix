@@ -575,6 +575,13 @@ class MozillaEngine : VpnMethodEngine {
         vpnService: VpnService,
         createBuilder: () -> VpnService.Builder,
         policy: GlobalVpnPolicy,
+    ) = startWithRelay(vpnService, createBuilder, policy, null)
+
+    internal suspend fun startWithRelay(
+        vpnService: VpnService,
+        createBuilder: () -> VpnService.Builder,
+        policy: GlobalVpnPolicy,
+        relay: io.aimobix.vpn.engine.googlescript.GoogleScriptProxy?,
     ) = withContext(Dispatchers.IO) {
         val context = vpnService.applicationContext
         if (!ensureCore(context, on = false)) {
@@ -623,7 +630,11 @@ class MozillaEngine : VpnMethodEngine {
         val mtu = mobile.Mobile.tunMTU().takeIf { it > 0 } ?: 1400
         val coreConfigPath = mobile.Mobile.tunConfig(mtu)
             ?: throw IllegalStateException("Mozilla core did not produce a TUN config")
-        val configPath = if (customDns) withoutMappedDns(context, coreConfigPath) else coreConfigPath
+        val basePath = if (customDns) withoutMappedDns(context, coreConfigPath) else coreConfigPath
+        val configPath = if (relay == null) basePath else {
+            val merged = relay.bridge.attachTo(File(basePath).readText(), relay.port)
+            File(context.noBackupFilesDir, "aimobix-hybrid.yml").apply { writeText(merged) }.absolutePath
+        }
 
         val builder = createBuilder()
             .setSession("Aimobix")

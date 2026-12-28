@@ -7,10 +7,10 @@ import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.VpnMethodEngine
 import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.IpInfo
-import io.aimobix.vpn.model.LogCategory
+import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.mozilla.MozillaEngine
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.mozilla.Tun2Socks
-import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
 import kotlinx.coroutines.Dispatchers
@@ -20,17 +20,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Google Apps Script relay method.
- *
- * Shape mirrors Tor: a loopback SOCKS5 server is bridged into the TUN by hev-socks5-tunnel,
- * but each connection goes through the user's own Apps Script deployment (SNI-fronted to a
- * Google edge IP) instead of a Tor circuit. HTTPS is terminated locally by the app's own CA
- * and re-assembled as plain HTTP requests inside Google's network.
- *
- * No server list exists — the control plane is the user's deployment id + AUTH_KEY, managed
- * in the method's settings panel.
- */
+/** One Android TUN. In hybrid mode only TCP/80 uses the user's Apps Script. */
 class GoogleScriptEngine : VpnMethodEngine {
 
     override val descriptor = VpnMethodDescriptor(
@@ -49,6 +39,8 @@ class GoogleScriptEngine : VpnMethodEngine {
     )
     override val isCoreBundled = true
 
+    @Volatile private var companionEngine: MozillaEngine? = null
+    val hybridActive: Boolean get() = companionEngine != null
     private val running = AtomicBoolean(false)
     @Volatile private var proxy: GoogleScriptProxy? = null
     @Volatile private var tun: ParcelFileDescriptor? = null
@@ -104,12 +96,27 @@ class GoogleScriptEngine : VpnMethodEngine {
             )
         }
 
-        val proxyInstance = GoogleScriptProxy(context)
+        val hybrid = GoogleScriptStore.hybrid(context)
+        val mozilla = if (hybrid) MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine else null
+        if (hybrid && (mozilla == null || !mozilla.isCoreBundled || !mozilla.hasUsableAccount(context))) {
+            throw EngineConfigurationException("برای حالت ترکیبی ابتدا در متد موزیلا وارد حساب شوید.")
+        }
+        val proxyInstance = GoogleScriptProxy(context, httpOnly = hybrid)
         val socksPort = proxyInstance.start()
         proxy = proxyInstance
+        withContext(Dispatchers.IO) { proxyInstance.bridge.verifyListener(socksPort) }
+        if (mozilla != null) {
+            companionEngine = mozilla
+            tunConfig = File(vpnService.noBackupFilesDir, "aimobix-hybrid.yml")
+            mozilla.startWithRelay(vpnService, createBuilder, policy, proxyInstance)
+            check(mozilla.isRunning() && Tun2Socks.running) { "Hybrid TUN stopped during startup" }
+            running.set(true)
+            ConnectTrace.record("Google Script HTTP + Mozilla VPN")
+            return
+        }
 
         val config = File(vpnService.noBackupFilesDir, HEV_CONFIG_NAME)
-        config.writeText(hevConfig(socksPort), Charsets.UTF_8)
+        config.writeText(hevConfig(socksPort, proxyInstance.bridge.token), Charsets.UTF_8)
         tunConfig = config
 
         val builder = createBuilder().setSession("Aimobix")
@@ -152,24 +159,45 @@ class GoogleScriptEngine : VpnMethodEngine {
 
     override suspend fun stop() {
         running.set(false)
-        runCatching { Tun2Socks.stop() }
-        runCatching { proxy?.close() }
-        proxy = null
-        runCatching { tun?.close() }
-        tun = null
+        val mozilla = companionEngine
+        companionEngine = null
+        try {
+            if (mozilla != null) mozilla.stop()
+            else if (tun != null) runCatching { Tun2Socks.stop() }
+        } finally {
+            runCatching { proxy?.close() }
+            proxy = null
+            tunConfig?.delete()
+            tunConfig = null
+            runCatching { tun?.close() }
+            tun = null
+        }
     }
 
     override suspend fun refreshConfig() {
         // Nothing to fetch — the user's deployment is the source of truth.
     }
 
-    override fun isRunning(): Boolean = running.get()
+    override fun onPhysicalNetworkChanged(online: Boolean) {
+        companionEngine?.onPhysicalNetworkChanged(online)
+    }
 
-    override fun currentLocation(): String = "گوگل اسکریپت (رلهٔ حساب شما)"
+    override fun isRunning(): Boolean = running.get() && Tun2Socks.running &&
+        (companionEngine?.isRunning() ?: true)
+
+    override fun currentLocation(): String = if (hybridActive)
+        "گوگل اسکریپت + موزیلا" else "گوگل اسکریپت (فقط وب)"
 
     /** Public exit address, read through the relay — the app UID bypasses the TUN. */
     suspend fun readExitIp(context: Context): Result<IpInfo> = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
+        companionEngine?.let { engine ->
+            for (attempt in 1..5) {
+                val answer = engine.readExitIp(appContext)
+                if (answer.isSuccess || attempt == 5) return@withContext answer
+                delay(1200)
+            }
+        }
         val ip = GoogleScriptStore.relayIp(appContext)
         val sni = GoogleScriptStore.frontDomain(appContext)
         val relay = GoogleScriptStore.nextRelay(appContext)
@@ -186,12 +214,12 @@ class GoogleScriptEngine : VpnMethodEngine {
         when (result) {
             is RelayResult.Success -> {
                 val body = String(result.body, Charsets.UTF_8).trim()
-                if (body.isBlank()) Result.failure(IllegalStateException("empty exit IP answer"))
+                if (result.status != 200 || body.isBlank() || ':' in body || !GoogleScriptStore.validPin(body))
+                    Result.failure(IllegalStateException("invalid exit IP answer"))
                 else Result.success(
                     IpInfo(
                         ip = body,
-                        ipV4 = if ('.' in body) body else "",
-                        ipV6 = if (':' in body) body else "",
+                        ipV4 = body,
                         latencyMs = 0L,
                         updatedAtEpochMs = System.currentTimeMillis(),
                     ),
@@ -203,12 +231,14 @@ class GoogleScriptEngine : VpnMethodEngine {
         }
     }
 
-    private fun hevConfig(port: Int) = """
+    private fun hevConfig(port: Int, token: String) = """
         tunnel:
           mtu: 1400
         socks5:
           address: '127.0.0.1'
           port: $port
+          username: 'relay'
+          password: '$token'
           udp: 'reject'
         mapdns:
           address: 172.19.0.2

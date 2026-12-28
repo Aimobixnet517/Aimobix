@@ -79,6 +79,7 @@ internal fun GoogleScriptSettingsPanel(
     fun refresh(changed: Boolean = true) { tick++; if (changed) onChanged() }
 
     val relays = remember(tick) { GoogleScriptStore.relays(context) }
+    val hybrid = remember(tick) { GoogleScriptStore.hybrid(context) }
     val standard = remember(tick) { GoogleScriptStore.standardHttps(context) }
     val frontDomain = remember(tick) { GoogleScriptStore.frontDomain(context) }
     val pinnedIp = remember(tick) { GoogleScriptStore.pinnedIp(context) }
@@ -105,8 +106,8 @@ internal fun GoogleScriptSettingsPanel(
         caRevision++
         onPauseOrDispose { }
     }
-    LaunchedEffect(caRevision) {
-        caHealth = withContext(Dispatchers.IO) { GoogleCa.describeHealth(context) }
+    LaunchedEffect(caRevision, hybrid) {
+        if (!hybrid) caHealth = withContext(Dispatchers.IO) { GoogleCa.describeHealth(context) }
     }
     val exportCa = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/x-x509-ca-cert"),
@@ -165,6 +166,27 @@ internal fun GoogleScriptSettingsPanel(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        PanelCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("برنامه‌ها و وب با موزیلا", fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                    color = AimobixColors.TextPrimary, modifier = Modifier.weight(1f))
+                androidx.compose.material3.Switch(
+                    checked = hybrid,
+                    enabled = testingId.isEmpty() && !scanning,
+                    onCheckedChange = {
+                        GoogleScriptStore.setHybrid(context, it)
+                        refresh()
+                    },
+                )
+            }
+            Text(if (hybrid)
+                "HTTP روی پورت ۸۰ از اسکریپت شما می‌گذرد. HTTPS، سایر اتصال‌های TCP و UDP به موزیلا سپرده می‌شوند. IP نمایش‌داده‌شده مربوط به موزیلاست. به حساب موزیلا نیاز دارید و نصب گواهی لازم نیست."
+            else
+                "حالت وب فقط HTTP و HTTPS سازگار را پوشش می‌دهد. برای برنامه‌ها، حالت ترکیبی را روشن کنید. در هر دو حالت، برنامه‌های مستثنا از VPN خارج‌اند.",
+                fontSize = 11.sp, color = AimobixColors.TextSecondary)
+            Text("پس از تغییر حالت دوباره وصل شوید.", fontSize = 11.sp, color = AimobixColors.AmberGold)
+        }
+
         // ── وضعیت کلی ───────────────────────────────────────────
         PanelCard {
             Text("گوگل اسکریپت — رلهٔ شخصی شما", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AimobixColors.TextPrimary)
@@ -372,57 +394,59 @@ internal fun GoogleScriptSettingsPanel(
             }
         }
 
-        // ── گواهی CA ─────────────────────────────────────────────
-        PanelCard {
-            Text("گواهی ریشهٔ ریلی (برای https و برنامه‌ها)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
-            Spacer4()
-            Text(
-                caHealth,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Medium,
-                color = when {
-                    caHealth.startsWith("✅") -> AimobixColors.ConnectedGreen
-                    caHealth.startsWith("⚠️") || caHealth.startsWith("فایل") -> Color(0xFFFFB74D)
-                    else -> AimobixColors.TextSecondary
-                },
-            )
-            Spacer4()
-            Text(
-                "برای HTTPS سازگار، Aimobix محتوای رمزگشایی‌شده را به اسکریپت شما می‌فرستد. نصب CA روی اعتماد برنامه‌های دیگر هم اثر می‌گذارد. اثر انگشت را مقایسه کنید و پس از پایان استفاده، گواهی را حذف کنید.",
-                fontSize = 10.sp, color = AimobixColors.TextSecondary,
-            )
-            Spacer8()
-            Button(
-                onClick = { saveCertificate() },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("📤 خروجی گواهی (aimobix-relay-ca.crt)", fontSize = 12.sp) }
-            Spacer4()
-            if (caHealth.startsWith("فایل")) {
-                TextButton(onClick = { confirmRepair = true }) { Text("بازسازی گواهی خراب") }
-            }
-            TextButton(onClick = {
-                scope.launch {
-                    try {
-                        copyPem(context, withContext(Dispatchers.IO) { GoogleCa.caPem(context) })
-                        toast(context, "متن گواهی کپی شد")
-                    } catch (e: Exception) {
-                        toast(context, "کپی گواهی انجام نشد")
-                    } finally {
-                        caRevision++
-                    }
+        if (!hybrid) {
+            // ── گواهی CA ─────────────────────────────────────────────
+            PanelCard {
+                Text("گواهی ریشه برای HTTPS سازگار", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
+                Spacer4()
+                Text(
+                    caHealth,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = when {
+                        caHealth.startsWith("✅") -> AimobixColors.ConnectedGreen
+                        caHealth.startsWith("⚠️") || caHealth.startsWith("فایل") -> Color(0xFFFFB74D)
+                        else -> AimobixColors.TextSecondary
+                    },
+                )
+                Spacer4()
+                Text(
+                    "برای HTTPS سازگار، Aimobix محتوای رمزگشایی‌شده را به اسکریپت شما می‌فرستد. نصب CA روی اعتماد برنامه‌های دیگر هم اثر می‌گذارد. اثر انگشت را مقایسه کنید و پس از پایان استفاده، گواهی را حذف کنید.",
+                    fontSize = 10.sp, color = AimobixColors.TextSecondary,
+                )
+                Spacer8()
+                Button(
+                    onClick = { saveCertificate() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("📤 خروجی گواهی (aimobix-relay-ca.crt)", fontSize = 12.sp) }
+                Spacer4()
+                if (caHealth.startsWith("فایل")) {
+                    TextButton(onClick = { confirmRepair = true }) { Text("بازسازی گواهی خراب") }
                 }
-            }, modifier = Modifier.fillMaxWidth()) {
-                Text("📋 کپی متن گواهی (PEM) — اگر ذخیرهٔ فایل کار نکرد", fontSize = 11.sp)
+                TextButton(onClick = {
+                    scope.launch {
+                        try {
+                            copyPem(context, withContext(Dispatchers.IO) { GoogleCa.caPem(context) })
+                            toast(context, "متن گواهی کپی شد")
+                        } catch (e: Exception) {
+                            toast(context, "کپی گواهی انجام نشد")
+                        } finally {
+                            caRevision++
+                        }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text("📋 کپی متن گواهی (PEM) — اگر ذخیرهٔ فایل کار نکرد", fontSize = 11.sp)
+                }
+                TextButton(onClick = {
+                    runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)) }
+                        .onFailure { toast(context, "تنظیمات امنیت گوشی را باز کنید.") }
+                }) { Text("باز کردن تنظیمات امنیت گوشی") }
+                Spacer4()
+                Text(
+                    "نصب: تنظیمات گوشی ← امنیت ← «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی» ← «گواهی CA» ← فایل را انتخاب کنید.",
+                    fontSize = 9.5.sp, color = AimobixColors.TextSecondary.copy(alpha = 0.75f),
+                )
             }
-            TextButton(onClick = {
-                runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)) }
-                    .onFailure { toast(context, "تنظیمات امنیت گوشی را باز کنید.") }
-            }) { Text("باز کردن تنظیمات امنیت گوشی") }
-            Spacer4()
-            Text(
-                "نصب: تنظیمات گوشی ← امنیت ← «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی» ← «گواهی CA» ← فایل را انتخاب کنید.",
-                fontSize = 9.5.sp, color = AimobixColors.TextSecondary.copy(alpha = 0.75f),
-            )
         }
 
         // ── راهنمای گام‌به‌گام ────────────────────────────────────
@@ -434,10 +458,10 @@ internal fun GoogleScriptSettingsPanel(
         PanelCard {
             Text("محدودیت‌ها — بدانید پیش از شروع", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
             Spacer4()
-            listOf(
-                "رله فقط HTTP روی پورت ۸۰ و HTTPS روی ۴۴۳ را برای سایت‌ها و برنامه‌های سازگار پوشش می‌دهد. اتصال TCP روی پورت‌های دیگر مستقیم و خارج از رله است.",
-                "در HTTPS برنامه باید به گواهی کاربر اعتماد کند. محتوای درخواست در گوشی و اسکریپت قابل خواندن است. فقط از اسکریپت خودتان استفاده کنید.",
-                "برای برنامه‌هایی با گواهی ثابت، UDP، تماس صوتی یا WebSocket از یک متد VPN سازگار مانند Proton استفاده کنید.",
+            listOfNotNull(
+                if (hybrid) null else "رله فقط HTTP روی پورت ۸۰ و HTTPS روی ۴۴۳ را برای سایت‌ها و برنامه‌های سازگار پوشش می‌دهد. در حالت وب، پورت‌های دیگر و UDP مسدود می‌شوند.",
+                if (hybrid) null else "در HTTPS برنامه باید به گواهی کاربر اعتماد کند. محتوای درخواست در گوشی و اسکریپت قابل خواندن است. فقط از اسکریپت خودتان استفاده کنید.",
+                "برای برنامه‌ها و تماس‌ها از حالت ترکیبی یا VPN کامل استفاده کنید.",
                 "سهمیهٔ روزانهٔ گوگل به حساب وابسته است. ساخت چند استقرار با یک حساب سهمیه را بیشتر نمی‌کند.",
                 "حساب گوگل شما: فقط کدِ شما و Fetch شما داخل گوگل اجراست؛ ما به حساب شما دسترسی نداریم.",
             ).forEach { line ->
@@ -490,6 +514,7 @@ internal fun GoogleScriptSettingsPanel(
     // ── راهنمای گام‌به‌گام (تمام‌صفحه) ──────────────────────────
     if (wizardOpen) {
         GoogleScriptWizard(
+            hybrid = hybrid,
             onDismiss = { wizardOpen = false },
             onCopyCode = { copyRelayScript(context, GoogleScriptStore.setupKey(context)) },
             onOpenScriptSite = {
@@ -577,13 +602,14 @@ private fun copyPem(context: Context, pem: String) {
 /** گام‌به‌گام از صفر تا اتصال — همان ترتیبی که کاربر در گوشی طی می‌کند. */
 @Composable
 private fun GoogleScriptWizard(
+    hybrid: Boolean,
     onDismiss: () -> Unit,
     onCopyCode: () -> Unit,
     onOpenScriptSite: () -> Unit,
     onShareCa: () -> Unit,
 ) {
     data class Step(val title: String, val body: String)
-    val steps = remember {
+    val steps = remember(hybrid) {
         listOf(
             Step("قدم ۱ — چرا این روش؟", "این روش فقط درخواست‌های HTTP و HTTPS سازگار را به اسکریپت حساب شما می‌فرستد. محتوای این درخواست‌ها در اسکریپت قابل خواندن است."),
             Step("قدم ۲ — وارد script.google.com شوید", "با حساب گوگل خودتان وارد https://script.google.com شوید. اگر در حال حاضر فیلتر است، یک‌بار با اینترنتِ آزاد (یا یک VPN موقت فقط برای همین صفحه) باز کنید؛ بعد از نصب دیگر لازم نیست — برنامه فقط شناسهٔ استقرار را می‌خواند."),
@@ -594,9 +620,9 @@ private fun GoogleScriptWizard(
             Step("قدم ۷ — نوع استقرار", "کنار «انتخاب نوع» (Select type) روی چرخ‌دنده ⚙ بزنید و «برنامهٔ وب» (Web app) را انتخاب کنید.\n\nتنظیمات:\n• Execute as → «من» (Me)\n• Who has access → «هر کسی» (Anyone)\n\nبعد «استقرار» (Deploy) را بزنید."),
             Step("قدم ۸ — اجازهٔ دسترسی", "کد و مجوزهای درخواستی را بررسی کنید. فقط به پروژهٔ خودتان و در صورت اعتماد مجوز بدهید."),
             Step("قدم ۹ — شناسهٔ استقرار را بردارید", "بعد از استقرار، گوگل یک آدرس می‌دهد:\nhttps://script.google.com/macros/s/AKfyc…/exec\n\nشناسهٔ AKfyc… را کپی کنید: در برنامه ← تنظیمات متد «گوگل اسکریپت» ← «+ افزودن رله» ← لینک یا شناسه را بچسبانید و رمز خودکار را نگه دارید ← «افزودن» ← بعد ردیف ← دکمهٔ «تست». باید بنویسد ✅ درست شد."),
-            Step("قدم ۱۰ — نصب گواهی CA (برای https)", "در برنامه دکمهٔ «📤 خروجی گواهی» را بزنید؛ محل ذخیرهٔ فایل aimobix-relay-ca.crt را انتخاب کنید. بعد:\n\n۱) تنظیمات گوشی ← «امنیت و حریم خصوصی»\n۲) «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی»\n۳) «گواهی CA» ← فایل را انتخاب کنید ← تأیید\n\nبدون این قدم، سایت‌ها با خطای «اتصال خصوصی نیست» باز می‌شوند."),
-            Step("قدم ۱۱ — اتصال", "رله را تست کنید و وضعیت گواهی را بررسی کنید. سپس در صفحهٔ اصلی روی اتصال بزنید. موفقیت تست رله به معنی پذیرش گواهی در همهٔ برنامه‌ها نیست."),
-            Step("قدم ۱۲ — نکته‌های حرفه‌ای", "سهمیه به حساب گوگل وابسته است. چند استقرار در یک حساب سهمیه را افزایش نمی‌دهد. برای UDP یا برنامه‌هایی که گواهی کاربر را نمی‌پذیرند، یک متد دیگر انتخاب کنید."),
+            if (hybrid) Step("قدم ۱۰ — حساب موزیلا", "در متد موزیلا وارد حساب شوید. حالت ترکیبی نیازی به نصب گواهی ندارد.") else Step("قدم ۱۰ — فقط در حالت وب، برای HTTPS سازگار", "در برنامه دکمهٔ «📤 خروجی گواهی» را بزنید؛ محل ذخیرهٔ فایل aimobix-relay-ca.crt را انتخاب کنید. بعد:\n\n۱) تنظیمات گوشی ← «امنیت و حریم خصوصی»\n۲) «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی»\n۳) «گواهی CA» ← فایل را انتخاب کنید ← تأیید\n\nدر حالت ترکیبی از این مرحله عبور کنید."),
+            Step("قدم ۱۱ — اتصال", "رله را تست کنید. در حالت وب، وضعیت گواهی را نیز بررسی کنید. سپس در صفحهٔ اصلی روی اتصال بزنید. موفقیت تست رله به معنی پذیرش گواهی در همهٔ برنامه‌ها نیست."),
+            Step("قدم ۱۲ — نکته‌های حرفه‌ای", "سهمیه به حساب گوگل وابسته است. چند استقرار در یک حساب سهمیه را افزایش نمی‌دهد. برای برنامه‌ها و UDP حالت ترکیبی را انتخاب کنید."),
         )
     }
     var index by remember { mutableStateOf(0) }
@@ -638,7 +664,7 @@ private fun GoogleScriptWizard(
                     Spacer4()
                     TextButton(onClick = onOpenScriptSite, modifier = Modifier.fillMaxWidth()) { Text("باز کردن script.google.com ←", fontSize = 12.sp) }
                 }
-                if (index == 9) {
+                if (index == 9 && !hybrid) {
                     Button(onClick = onShareCa, modifier = Modifier.fillMaxWidth()) { Text("📤 خروجی گواهی CA", fontSize = 12.sp) }
                 }
             }

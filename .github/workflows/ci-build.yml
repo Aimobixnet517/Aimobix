@@ -41,6 +41,9 @@ jobs:
       - name: Check Apps Script syntax and relay behavior
         run: node --test tests/google_relay.test.js
 
+      - name: Verify native HTTP relay selection and session reset
+        run: python3 -m unittest discover tests -p test_relay_route.py
+
       - name: Check Mozilla JNI bridge contract
         run: python3 tests/test_mozilla_jni_contract.py
 

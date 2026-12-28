@@ -33,6 +33,7 @@ struct _HevSocks5SessionTCP
     HevTaskMutex *mutex;
     HevRingBuffer *buffer;
     int pcb_eof;
+    unsigned short target_port;
 };
 
 struct _HevSocks5SessionTCPClass

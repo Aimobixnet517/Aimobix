@@ -31,6 +31,7 @@ struct _HevSocks5SessionData
 
 struct _HevSocks5SessionIface
 {
+    unsigned short (*tcp_port) (HevSocks5Session *self);
     void (*splicer) (HevSocks5Session *self);
     HevTask *(*get_task) (HevSocks5Session *self);
     void (*set_task) (HevSocks5Session *self, HevTask *task);

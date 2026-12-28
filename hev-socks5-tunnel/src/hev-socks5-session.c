@@ -35,7 +35,8 @@ hev_socks5_session_run (HevSocks5Session *self)
     if (!hev_socks5_get_timeout (HEV_SOCKS5 (self)))
         return;
 
-    srv = hev_config_get_socks5_server ();
+    iface = HEV_OBJECT_GET_IFACE (self, HEV_SOCKS5_SESSION_TYPE);
+    srv = hev_config_get_session_server (iface->tcp_port ? iface->tcp_port (self) : 0);
 
     res = hev_socks5_client_connect (HEV_SOCKS5_CLIENT (self), srv->addr,
                                      srv->port);
@@ -47,7 +48,6 @@ hev_socks5_session_run (HevSocks5Session *self)
     if (srv->user && srv->pass) {
         hev_socks5_client_set_auth (HEV_SOCKS5_CLIENT (self), srv->user,
                                     srv->pass);
-        LOG_D ("%p socks5 client auth %s:%s", self, srv->user, srv->pass);
     }
 
     res = hev_socks5_client_handshake (HEV_SOCKS5_CLIENT (self), srv->pipeline);
@@ -56,7 +56,6 @@ hev_socks5_session_run (HevSocks5Session *self)
         return;
     }
 
-    iface = HEV_OBJECT_GET_IFACE (self, HEV_SOCKS5_SESSION_TYPE);
     iface->splicer (self);
 }
 

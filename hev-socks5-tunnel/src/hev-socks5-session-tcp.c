@@ -360,6 +360,7 @@ hev_socks5_session_tcp_construct (HevSocks5SessionTCP *self,
 
     tcp_nagle_disable (pcb);
 
+    self->target_port = pcb->local_port;
     self->pcb = pcb;
     self->mutex = mutex;
     self->data.self = self;
@@ -400,6 +401,12 @@ hev_socks5_session_tcp_iface (HevObject *base, void *type)
     return HEV_SOCKS5_CLIENT_TCP_TYPE->iface (base, type);
 }
 
+static unsigned short
+session_tcp_port (HevSocks5Session *base)
+{
+    return HEV_SOCKS5_SESSION_TCP (base)->target_port;
+}
+
 HevObjectClass *
 hev_socks5_session_tcp_class (void)
 {
@@ -423,6 +430,7 @@ hev_socks5_session_tcp_class (void)
         skptr->binder = hev_socks5_session_bind;
 
         siptr = &kptr->session;
+        siptr->tcp_port = session_tcp_port;
         siptr->splicer = hev_socks5_session_tcp_splice;
         siptr->get_task = hev_socks5_session_tcp_get_task;
         siptr->set_task = hev_socks5_session_tcp_set_task;

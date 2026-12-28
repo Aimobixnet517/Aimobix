@@ -390,6 +390,7 @@ class AimobixVpnService : VpnService() {
                                 // dnstt walks a resolver scan and several slow batches after the fast
                                 // transports fail; 900 s was consumed before the tunnel could finish.
                                 "tor" -> 1_800_000L
+                                "googlescript" -> 155_000L
                                 else -> SpeedConfigProfile.CONNECT_TIMEOUT_MS
                             },
                             onDeadline = {
@@ -507,7 +508,7 @@ class AimobixVpnService : VpnService() {
             return
         }
         VpnStateBus.requestIpRefresh()
-        if (methodId == MozillaEngine.ID || methodId == "tor") {
+        if (methodId == MozillaEngine.ID || methodId == "tor" || methodId == "googlescript") {
             // These engines exclude this UID; app-route canaries are not VPN tests.
             AppLog.info(LogCategory.NET, "$methodId excludes the app UID; skipping direct-route recovery probe")
             return

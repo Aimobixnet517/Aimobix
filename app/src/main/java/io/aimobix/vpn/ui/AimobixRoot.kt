@@ -257,6 +257,12 @@ fun AimobixRoot(
         // A slow lookup from the previous engine must never overwrite the newer tunnel's result.
         ipRefreshJob?.cancel()
         ipRefreshJob = scope.launch {
+            val vpnState = VpnStateBus.state.value
+            if (vpnState.activeMethodId == GoogleScriptEngine.ID &&
+                vpnState.phase == ConnectionPhase.CONNECTING) {
+                ipInfo = IpInfo(isRefreshing = true)
+                return@launch
+            }
             val mozillaConnected = vpnState.phase == ConnectionPhase.CONNECTED &&
                 vpnState.activeMethodId == MozillaEngine.ID
             // The app is excluded from Mozilla's VPN to prevent a loop. Its direct
@@ -303,9 +309,13 @@ fun AimobixRoot(
                     }
                     last ?: IpInfo(errorMessage = "Public IP is not available yet")
                 }
+                val live = VpnStateBus.state.value
+                if (live.phase != vpnState.phase || live.activeMethodId != vpnState.activeMethodId ||
+                    live.connectedAtEpochMs != vpnState.connectedAtEpochMs) return@launch
                 ipInfo = if (fresh.ip.isNotBlank() || fresh.ipV4.isNotBlank() || fresh.ipV6.isNotBlank()) {
                     val primary = fresh.ip.ifBlank { fresh.ipV4.ifBlank { fresh.ipV6 } }
-                    preferencesStore.saveLastIp(primary, fresh.countryCode, fresh.countryName, fresh.city)
+                    if (vpnState.phase != ConnectionPhase.CONNECTED || vpnState.activeMethodId != GoogleScriptEngine.ID)
+                        preferencesStore.saveLastIp(primary, fresh.countryCode, fresh.countryName, fresh.city)
                     AppLog.info(
                         LogCategory.NET,
                         "Public IP updated -> $primary (${fresh.countryCode}) | v4=${fresh.ipV4} (${fresh.v4CountryCode}) v6=${fresh.ipV6} (${fresh.v6CountryCode})",
@@ -453,7 +463,15 @@ fun AimobixRoot(
         refreshIpNow(settleDelayMs = 350L)
     }
 
-    LaunchedEffect(ipSignal) {
+    val googlePhase = vpnState.phase.takeIf { vpnState.activeMethodId == GoogleScriptEngine.ID }
+    LaunchedEffect(ipSignal, googlePhase) {
+        if (vpnState.activeMethodId == GoogleScriptEngine.ID &&
+            vpnState.phase in listOf(ConnectionPhase.CONNECTING, ConnectionPhase.CONNECTED)) {
+            ipRefreshJob?.cancel()
+            ipInfo = IpInfo(isRefreshing = true)
+            if (vpnState.phase == ConnectionPhase.CONNECTED) refreshIpNow(settleDelayMs = 450L)
+            return@LaunchedEffect
+        }
         if (ipSignal > 0L && (settings.autoRefreshIp || settings.selectedMethodId == MozillaEngine.ID ||
                 vpnState.activeMethodId == MozillaEngine.ID)) {
             refreshIpNow(settleDelayMs = 450L)
@@ -540,7 +558,9 @@ fun AimobixRoot(
                             vpnState = vpnState,
                             ipInfo = ipInfo,
                             ipMethodName = if (vpnState.phase == ConnectionPhase.CONNECTED) {
-                                MethodRegistry.descriptorFor(vpnState.activeMethodId).localizedName(settings.language)
+                                val active = MethodRegistry.engineFor(vpnState.activeMethodId)
+                                if (active is GoogleScriptEngine && active.hybridActive) "Google Script + Mozilla"
+                                else active.descriptor.localizedName(settings.language)
                             } else if (settings.language.isRtl) {
                                 "بدون VPN"
                             } else {
