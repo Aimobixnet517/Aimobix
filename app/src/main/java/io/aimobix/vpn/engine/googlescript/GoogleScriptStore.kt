@@ -1,4 +1,5 @@
 package io.aimobix.vpn.engine.googlescript
+import io.aimobix.vpn.security.SecureVault
 
 import android.content.Context
 import org.json.JSONArray
@@ -26,13 +27,13 @@ object GoogleScriptStore {
     private const val PREFS = "aimobix_googlescript"
     private const val PENDING_KEY = "pending_script_key"
 
-    fun pendingKey(context: Context) = prefs(context).getString(PENDING_KEY, null).orEmpty()
+    fun pendingKey(context: Context) = SecureVault.decrypt(prefs(context).getString(PENDING_KEY, null).orEmpty())
 
     // Keep repeated copies paired with the add dialog across process restarts.
     @Synchronized
     fun setupKey(context: Context): String = pendingKey(context).ifBlank {
         RelayScript.newKey().also {
-            prefs(context).edit().putString(PENDING_KEY, it).apply()
+            prefs(context).edit().putString(PENDING_KEY, SecureVault.encrypt(it)).apply()
         }
     }
 
@@ -58,10 +59,9 @@ object GoogleScriptStore {
     /** Empty means resolve the official Apps Script hosts using system DNS. */
     fun relayIp(context: Context) = if (standardHttps(context)) "" else nextActiveIp(context)
 
-    private val ipCursor = AtomicInteger(0)
 
     const val DEFAULT_FRONT_DOMAIN = "www.google.com"
-    /** Well-known Google edge frontends (Google's own anycast IPs). Used when goog.json cannot be fetched. */
+    /** Well-known Google edge frontends (Google's own anycast IPs). Fallback when DNS is unavailable. */
     val KNOWN_GOOGLE_FRONTEND_IPS = listOf(
         "216.239.38.120", "216.239.32.120", "216.239.34.120", "216.239.36.120",
         "142.250.186.110", "142.251.37.110", "172.217.18.238", "142.250.181.142", "142.251.32.14",
@@ -79,7 +79,7 @@ object GoogleScriptStore {
     // ── Relays ──────────────────────────────────────────────────────────
 
     fun relays(context: Context): List<GoogleScriptRelay> {
-        val raw = prefs(context).getString(KEY_RELAYS, "[]") ?: "[]"
+        val raw = SecureVault.decrypt(prefs(context).getString(KEY_RELAYS, "[]") ?: "[]")
         val out = mutableListOf<GoogleScriptRelay>()
         runCatching {
             val arr = JSONArray(raw)
@@ -109,7 +109,7 @@ object GoogleScriptStore {
                 put("ok", r.lastOkMs); put("cool", r.cooldownUntilMs)
             })
         }
-        val edit = prefs(context).edit().putString(KEY_RELAYS, arr.toString())
+        val edit = prefs(context).edit().putString(KEY_RELAYS, SecureVault.encrypt(arr.toString()))
         if (consumeKey) edit.remove(PENDING_KEY)
         edit.apply()
     }
@@ -186,7 +186,7 @@ object GoogleScriptStore {
 
     fun lastScanMs(context: Context): Long = prefs(context).getLong(KEY_SCAN_LAST_MS, 0L)
 
-    /** User-pinned single IP; empty = rotate across the scanned pool (falls back to defaults). */
+    /** User-pinned single IP; empty = use the fastest measured address (falls back to defaults). */
     fun pinnedIp(context: Context): String = prefs(context).getString(KEY_PINNED_IP, "") ?: ""
     fun validPin(raw: String): Boolean {
         val value = raw.trim()
@@ -219,7 +219,7 @@ object GoogleScriptStore {
         return true
     }
 
-    /** IPs the tunnel may dial right now, in rotation order. Never empty. */
+    /** IPs the tunnel may dial right now, in ascending response time. Never empty. */
     fun activeIpPool(context: Context): List<String> {
         val pinned = pinnedIp(context)
         if (pinned.isNotBlank() && validPin(pinned)) return listOf(pinned)
@@ -229,8 +229,15 @@ object GoogleScriptStore {
 
     fun nextActiveIp(context: Context): String {
         val pool = activeIpPool(context)
-        if (pool.size == 1) return pool[0]
-        return pool[ipCursor.getAndIncrement().mod(pool.size)]
+        return pool.first()
+    }
+
+    @Synchronized
+    fun penalizeIp(context: Context, ip: String) {
+        if (ip.isBlank() || pinnedIp(context).isNotBlank()) return
+        val pool = activeIpPool(context)
+        if (pool.size > 1 && pool.first() == ip)
+            setWorkingIps(context, pool.drop(1) + ip, lastScanMs(context))
     }
 
     // ── Normalization (pure, unit-tested) ───────────────────────────────

@@ -34,7 +34,7 @@ class PsiphonEngine : VpnMethodEngine {
         withContext(Dispatchers.IO) {
             val ctx = vpnService.applicationContext
             val prefs = ctx.getSharedPreferences("psiphon", 0)
-            fun value(key: String) = prefs.getString(key, "").orEmpty().trim()
+            fun value(key: String) = io.aimobix.vpn.security.SecureVault.decrypt(prefs.getString(key, "").orEmpty()).trim()
             val cfg = JSONObject(ctx.assets.open("psiphon.json").bufferedReader().use { it.readText() })
                 .put("ClientVersion", BuildConfig.VERSION_CODE.toString())
                 .put("DisableLocalHTTPProxy", true)

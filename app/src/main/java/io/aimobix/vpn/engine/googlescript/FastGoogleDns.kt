@@ -13,6 +13,9 @@ object FastGoogleDns : Dns {
     private data class Entry(val time: Long, val addresses: List<InetAddress>)
     private val cache = ConcurrentHashMap<String,Entry>()
 
+    internal fun rank(addresses: List<InetAddress>, times: Map<InetAddress,Long>) =
+        addresses.distinct().sortedBy { times[it] ?: Long.MAX_VALUE }
+
     fun invalidate() = cache.clear()
 
     fun refresh(): Int {
@@ -42,7 +45,7 @@ object FastGoogleDns : Dns {
         } }
         val results = workers.invokeAll(jobs, 2000, TimeUnit.MILLISECONDS)
         val times = addresses.zip(results.map { runCatching { it.get() }.getOrDefault(Long.MAX_VALUE) }).toMap()
-        val ranked = addresses.sortedBy { times.getValue(it) }
+        val ranked = rank(addresses, times)
         if (times.values.any { it != Long.MAX_VALUE }) cache[hostname] = Entry(now,ranked)
         return ranked
     }

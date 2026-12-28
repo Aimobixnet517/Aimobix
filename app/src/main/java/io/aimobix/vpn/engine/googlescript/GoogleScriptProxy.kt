@@ -303,7 +303,10 @@ internal class GoogleScriptProxy(private val context: Context, private val httpO
                     GoogleScriptStore.cooldownRelay(context, relay, 120)
                     lastDetail = result.detail
                 }
-                is RelayResult.Failure -> lastDetail = result.detail
+                is RelayResult.Failure -> {
+                    GoogleScriptStore.penalizeIp(context, ip)
+                    lastDetail = result.detail
+                }
             }
         }
         return RelayOutcome.RelayFailed(lastDetail)

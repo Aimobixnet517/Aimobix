@@ -385,7 +385,14 @@ class AimobixVpnService : VpnService() {
                 recoveryMutex.withLock {
                     if (!current()) return@withLock
                     chainWatch = null
-                    stopTunnel(false, methodId=id, keepForeground=true, switchingTo=backup)
+                    if (!stopTunnel(false, methodId=id, keepForeground=true, switchingTo=backup)) {
+                        if (generation == startRequestGeneration && !userDisconnected) {
+                            VpnStateBus.setError("توقف روش قبلی تأیید نشد")
+                            stopForegroundCompat()
+                            stopSelf()
+                        }
+                        return@withLock
+                    }
                     if (generation == startRequestGeneration && !userDisconnected && activeMethodId == id) {
                         activeMethodId = backup
                         preferencesStore.setSelectedMethod(backup)
@@ -465,14 +472,13 @@ class AimobixVpnService : VpnService() {
                         throw ce
                     } catch (failure: Throwable) {
                         val desc = describeThrowable(failure)
-                        runCatching { stopEngine(methodId) }
                         val retryable = backup == null && !deadlineHit && startAttempt < MAX_START_RETRIES &&
                             !userDisconnected && ownedMethodId == methodId &&
                             !desc.contains("permission", ignoreCase = true) &&
                             // Deterministic config problems (empty cache, unsupported
                             // type, missing core) never fix themselves by retrying.
                             failure !is EngineConfigurationException
-                        if (!retryable) throw failure
+                        if (!retryable || !stopEngine(methodId)) throw failure
                         startAttempt++
                         ConnectTrace.record("Auto-retry $startAttempt/$MAX_START_RETRIES after: $desc")
                         session.publishIfCurrent {
@@ -649,7 +655,8 @@ class AimobixVpnService : VpnService() {
         methodId: String? = ownedMethodId,
         keepForeground: Boolean = false,
         switchingTo: String? = null,
-    ) {
+    ): Boolean {
+        var stopped = false
         chainWatch?.cancel()
         chainWatch = null
         if (!keepUnderlyingMonitor) {
@@ -664,7 +671,7 @@ class AimobixVpnService : VpnService() {
             },
         ) {
             try {
-                if (methodId != null) stopEngine(methodId)
+                stopped = methodId == null || stopEngine(methodId)
                 if (ownedMethodId == methodId) ownedMethodId = null
             } catch (t: Throwable) {
                 if (ownedMethodId == methodId) ownedMethodId = null
@@ -683,6 +690,7 @@ class AimobixVpnService : VpnService() {
                 stopSelf()
             }
         }
+        return stopped
     }
 
     /** A core that will not stop is left behind after a few seconds so the app stays usable. */

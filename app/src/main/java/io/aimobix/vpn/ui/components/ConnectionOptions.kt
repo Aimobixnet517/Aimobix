@@ -1,5 +1,6 @@
 package io.aimobix.vpn.ui.components
 import kotlinx.coroutines.launch
+import io.aimobix.vpn.security.SecureVault
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -103,10 +104,10 @@ fun PsiphonPanel() {
         }
     }
     @Composable fun field(key: String,label: String,secret: Boolean=false) = androidx.compose.runtime.key(key) {
-        var text by remember { mutableStateOf(prefs.getString(key,"").orEmpty()) }
+        var text by remember { mutableStateOf(SecureVault.decrypt(prefs.getString(key,"").orEmpty())) }
         OutlinedTextField(text,{
             text=it
-            prefs.edit().putString(key,it).apply()
+            prefs.edit().putString(key,if (secret) SecureVault.encrypt(it) else it).apply()
         },label={ Text(label) }, singleLine=true,modifier=Modifier.fillMaxWidth(),
             visualTransformation=if(secret) PasswordVisualTransformation() else VisualTransformation.None)
     }

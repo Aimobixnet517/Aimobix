@@ -178,7 +178,7 @@ internal fun GoogleScriptSettingsPanel(
                 )
             } else {
                 Text(
-                    if (standard) "${relays.size} رله با HTTPS مستقیم" else "${relays.size} رله ذخیره شده است · ${GoogleScriptStore.activeIpPool(context).size} آی‌پی گوگل در چرخش · فرانت: $frontDomain",
+                    if (standard) "${relays.size} رله با HTTPS مستقیم" else "${relays.size} رله ذخیره شده است · ${GoogleScriptStore.activeIpPool(context).size} آی‌پی به ترتیب سرعت · فرانت: $frontDomain",
                     fontSize = 11.sp, color = AimobixColors.TextSecondary,
                 )
                 if (!standard && (frontDraft != frontDomain || pinnedDraft != pinnedIp)) {
@@ -275,7 +275,7 @@ internal fun GoogleScriptSettingsPanel(
                     refresh()
                 },
             )
-            Text("در حالت مستقیم، برنامه از آدرس رسمی گوگل استفاده می‌کند و تنظیمات آی‌پی و دامنه اعمال نمی‌شوند.",
+            Text("برنامه آدرس‌های رسمی سرویس را از DNS می‌گیرد و اتصال امن سریع‌تر را در اولویت می‌گذارد. آی‌پی دستی فقط در حالت پیشرفته اعمال می‌شود.",
                 fontSize = 11.sp, color = AimobixColors.TextSecondary)
         }
         if (!standard) {
@@ -284,7 +284,7 @@ internal fun GoogleScriptSettingsPanel(
                 Text("آی‌پی‌های گوگل (چرخش خودکار)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
                 Spacer4()
                 Text(
-                    "اسکنر روی همین اینترنتِ شما آی‌پی‌هایی را که واقعاً TLS گوگل جواب می‌دهند پیدا می‌کند و ترافیک رله از بینشان می‌چرخد.",
+                    "در هر اتصال، آدرس‌های دامنهٔ انتخابی روی شبکهٔ شما سنجیده می‌شوند. سریع‌ترین پاسخ معتبر اولویت دارد، مگر اینکه آی‌پی دستی وارد کنید.",
                     fontSize = 10.sp, color = AimobixColors.TextSecondary,
                 )
                 Spacer8()

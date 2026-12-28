@@ -16,6 +16,17 @@ import org.json.JSONObject
 object InternalUpdate {
     private val lock = Mutex()
     private val client = OkHttpClient()
+    private fun revision(repository: String, pinned: String): String {
+        val request = Request.Builder().url("https://api.github.com/repos/$repository/commits/HEAD")
+            .header("Accept", "application/vnd.github.sha").build()
+        return client.newCall(request).execute().use {
+            check(it.isSuccessful)
+            val latest = it.body!!.string().trim()
+            check(latest.matches(Regex("[0-9a-f]{40}")))
+            if (latest == pinned) "همسان با منبع" else "نسخهٔ منبع متفاوت است (${latest.take(7)})"
+        }
+    }
+
     suspend fun run(app: AimobixApp) = lock.withLock {
         withContext(Dispatchers.IO) {
             suspend fun checkOne(title:String, action:suspend () -> String) = async {
@@ -25,6 +36,9 @@ object InternalUpdate {
                 "$title — $status"
             }
             val results = listOf(
+                checkOne("موتور موزیلا") { revision("armanlife/arman-vpn-client", "d42be7573ae36d512dd178b54b61304174a53c3e") },
+                checkOne("موتور تور") { revision("guardianproject/tor-android", "a51d7e7ef9835258050644d33d27bcc7ccd34f21") },
+                checkOne("OpenVPN") { revision("OpenVPN/openvpn3", "736792f13868fe0a387c98f531a965e16ff4f173") },
                 checkOne("گوگل") { val count=FastGoogleDns.refresh(); check(count>0); "$count آدرس" },
                 checkOne("موزیلا") { val count=MozillaServerList.refresh(app)?.size ?: 0; check(count>0); "$count سرور" },
                 checkOne("تور") { val count=TorBridgeCatalog.refresh(app,null).updatedSources; check(count>0); "$count منبع" },

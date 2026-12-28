@@ -85,3 +85,11 @@ jobs:
             done
           done
           exit "$result"
+      - name: Launch upgrade and check process stability
+        run: |
+          set -euo pipefail
+          adb shell pm grant io.aimobix.vpn android.permission.POST_NOTIFICATIONS
+          adb shell am start -W -n io.aimobix.vpn/.MainActivity
+          sleep 12
+          adb shell pidof io.aimobix.vpn || { adb logcat -d -b crash | tail -70; exit 1; }
+          adb shell dumpsys activity activities | grep -E "ResumedActivity.*io.aimobix.vpn|mResumedActivity.*io.aimobix.vpn" || adb shell dumpsys window | grep "mCurrentFocus.*io.aimobix.vpn"

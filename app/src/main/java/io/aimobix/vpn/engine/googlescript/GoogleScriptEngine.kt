@@ -69,9 +69,15 @@ class GoogleScriptEngine : VpnMethodEngine {
         )
         var pingMs = -1L
         val sni = GoogleScriptStore.frontDomain(context)
+        if (!GoogleScriptStore.standardHttps(context) && GoogleScriptStore.pinnedIp(context).isBlank()) {
+            GoogleIpScanner.scan(context, sni)
+        }
         var preflightOk: GoogleScriptRelay? = null
         val failures = mutableListOf<String>()
-        for (relay in relays.take(3)) {
+        val attempts = if (relays.size == 1 && !GoogleScriptStore.standardHttps(context) &&
+            GoogleScriptStore.pinnedIp(context).isBlank()) List(3) { relays.first() } else relays.take(3)
+        for (relay in attempts) {
+            if (GoogleScriptStore.activeRelays(context).none { it.id == relay.id }) continue
             val ip = GoogleScriptStore.relayIp(context)
             val startedAt = System.nanoTime()
             val result = withTimeoutOrNull(18_000) {
@@ -86,7 +92,7 @@ class GoogleScriptEngine : VpnMethodEngine {
                 }
                 is RelayResult.AuthFailure -> GoogleScriptStore.cooldownRelay(context, relay, 60)
                 is RelayResult.QuotaExhausted -> GoogleScriptStore.cooldownRelay(context, relay, 120)
-                else -> Unit
+                else -> GoogleScriptStore.penalizeIp(context, ip)
             }
             failures.add(result?.detail ?: "زمان تست رله تمام شد")
         }
