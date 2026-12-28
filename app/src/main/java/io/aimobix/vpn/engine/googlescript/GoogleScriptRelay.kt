@@ -1,36 +1,55 @@
 package io.aimobix.vpn.engine.googlescript
 
 import android.content.Context
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import java.net.URI
 import java.security.MessageDigest
 import android.util.Base64
 
 /** Outcome of a single relay round-trip. */
-sealed class RelayResult {
+sealed class RelayResult(open val detail: String = "") {
     /** Upstream answered: HTTP status, lower-cased headers, decoded body. */
     data class Success(val status: Int, val headers: Map<String, String>, val body: ByteArray) : RelayResult()
     /** The deployment rejected us (bad/missing AUTH_KEY — Code.gs served the decoy or an error JSON). */
-    data class AuthFailure(val detail: String) : RelayResult()
+    data class AuthFailure(override val detail: String) : RelayResult(detail)
     /** Google reported its quota is exhausted for this script deployment. */
-    data class QuotaExhausted(val detail: String) : RelayResult()
+    data class QuotaExhausted(override val detail: String) : RelayResult(detail)
     /** Anything else that went wrong (network, TLS, decoding, unexpected redirect). */
-    data class Failure(val detail: String) : RelayResult()
+    data class Failure(override val detail: String) : RelayResult(detail)
 }
 
-/**
- * Low-level client for one's own Google Apps Script relay deployment.
- *
- * The ISP's DPI sees a TLS session to `googleIp` carrying SNI `frontDomain` (a name Google's
- * frontend serves with a valid Google certificate). Inside the encrypted stream the HTTP request
- * addresses the Apps Script web app by `Host: script.google.com`, which Google's frontend routes
- * to the user's own deployment. The relay executes the request inside Google's network and
- * returns the response as `{ s, h, b }` with the body base64-encoded.
- *
- * Nothing here is copied from any third-party implementation; only the public protocol shape
- * (JSON envelope) is shared with the reference works that document it.
- */
+/** HTTPS client for the user's Apps Script web app. */
 object RelayClient {
+    private val direct = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(40, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
+        .build()
+
+    private fun exchange(client: OkHttpClient, host: String, path: String, payload: ByteArray?,
+                         deadline: Long?): Triple<Int, Map<String, String>, ByteArray> {
+        val request = Request.Builder().url("https://$host$path")
+            .header("Accept", "application/json")
+        if (payload != null) request.post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        val call = client.newCall(request.build())
+        if (deadline != null) call.timeout().deadlineNanoTime(deadline)
+        return call.execute().use { response ->
+            val bytes = if (response.isSuccessful) {
+                val source = checkNotNull(response.body).source()
+                if (source.request(Http1.MAX_BODY + 1)) throw java.net.ProtocolException()
+                source.readByteArray()
+            } else ByteArray(0)
+            Triple(response.code, mapOf("location" to response.header("Location").orEmpty()), bytes)
+        }
+    }
 
     /** Probe endpoint relayed by the "Test relay" button — tiny, always-on, HTTP 204. */
     const val PROBE_TARGET = "https://www.gstatic.com/generate_204"
@@ -55,6 +74,8 @@ object RelayClient {
         body: ByteArray?,
         googleIp: String,
         sni: String,
+        client: OkHttpClient = direct,
+        deadline: Long? = null,
     ): RelayResult {
         return try {
             val json = JSONObject().apply {
@@ -71,7 +92,9 @@ object RelayClient {
             var path = "/macros/s/${relay.deploymentId}/exec"
             var redirects = 0
             while (true) {
-                val (status, respHeaders, respBody) = frontedHttpExchange(
+                val (status, respHeaders, respBody) = if (googleIp.isEmpty()) {
+                    exchange(client, targetHost, path, if (redirects == 0) payload else null, deadline)
+                } else frontedHttpExchange(
                     ip = googleIp,
                     sni = sni,
                     method = if (redirects == 0) "POST" else "GET",
@@ -103,29 +126,31 @@ object RelayClient {
                     }
                 }
 
+                when (status) {
+                    401, 403, in 300..399 -> return RelayResult.Failure(
+                        "دسترسی به وب‌اپ رد شد یا تغییر مسیر نامعتبر بود ($status). دسترسی را روی Anyone بگذارید")
+                    404, 410 -> return RelayResult.Failure("استقرار پیدا نشد ($status). لینک /exec را بررسی کنید")
+                    429 -> return RelayResult.Failure("گوگل موقتاً تعداد درخواست‌ها را محدود کرد (429)")
+                    !in 200..299 -> return RelayResult.Failure("خطای وب‌اپ گوگل (HTTP $status)")
+                }
                 val text = String(respBody, Charsets.UTF_8)
-                val trimmed = text.trimStart()
-                if (!trimmed.startsWith("{")) {
-                    // Apps Script serves an HTML shell (sign-in / script-not-found) instead of JSON.
-                    return when {
-                        status == 404 -> RelayResult.Failure("استقرار پیدا نشد (۴۰۴) — شناسهٔ Deployment را بررسی کنید")
-                        status == 401 || status == 403 -> RelayResult.AuthFailure("دسترسی رد شد ($status)")
-                        else -> RelayResult.Failure("پاسخ غیرمنتظره ($status): ${trimmed.take(140)}")
-                    }
+                if (!text.trimStart().startsWith("{")) {
+                    return RelayResult.Failure("پاسخ وب‌اپ JSON نبود. نسخهٔ استقرار، مجوز Anyone و اجرای doPost را بررسی کنید")
                 }
                 val obj = runCatching { JSONObject(text) }.getOrNull()
                     ?: return RelayResult.Failure("پاسخ JSON نامعتبر بود")
                 obj.optString("e").takeIf { it.isNotBlank() }?.let { err ->
                     val lower = err.lowercase()
                     return when {
-                        lower.contains("unauthorized") -> RelayResult.AuthFailure("رمز AUTH_KEY با اسکریپت مطابقت ندارد")
+                        lower == "unauthorized" -> RelayResult.AuthFailure("رمز AUTH_KEY با اسکریپت مطابقت ندارد")
                         lower.contains("quota") || lower.contains("too many") || lower.contains("exceeded") ->
                             RelayResult.QuotaExhausted("سقف روزانهٔ گوگل تمام شده است (~۲۰هزار درخواست)")
-                        else -> RelayResult.Failure(err.take(200))
+                        lower == "not configured" -> RelayResult.Failure("در Code.gs مقدار AUTH_KEY را تنظیم و نسخهٔ جدید را مستقر کنید")
+                        else -> RelayResult.Failure("اجرای اسکریپت ناموفق بود. بخش Executions گوگل را بررسی کنید")
                     }
                 }
                 val code = obj.optInt("s", -1)
-                if (code <= 0) return RelayResult.Failure("کد وضعیت نامعتبر: ${obj.optString("s")}")
+                if (code !in 100..599) return RelayResult.Failure("کد وضعیت نامعتبر بود")
                 val upstreamHeaders = LinkedHashMap<String, String>()
                 obj.optJSONObject("h")?.let { h ->
                     for (key in h.keys()) upstreamHeaders[key.lowercase()] = h.optString(key)
@@ -139,7 +164,13 @@ object RelayClient {
             @Suppress("UNREACHABLE_CODE")
             RelayResult.Failure("حلقهٔ ریدایرکت بیش از حد طولانی شد")
         } catch (e: Exception) {
-            RelayResult.Failure("ارتباط با رله برقرار نشد: ${e.message ?: e.javaClass.simpleName}")
+            RelayResult.Failure(when (e) {
+                is java.net.UnknownHostException -> "DNS نتوانست آدرس گوگل را پیدا کند"
+                is javax.net.ssl.SSLException -> "اتصال امن TLS به گوگل ناموفق بود"
+                is java.io.InterruptedIOException -> "زمان پاسخ گوگل تمام شد"
+                is java.net.ProtocolException -> "اندازه یا قالب پاسخ گوگل معتبر نبود"
+                else -> "ارتباط با رله برقرار نشد (${e.javaClass.simpleName})"
+            })
         }
     }
 
@@ -157,6 +188,7 @@ object RelayClient {
         body = null,
         googleIp = googleIp,
         sni = sni,
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(17),
     ).let { result ->
         if (result is RelayResult.Success && result.status != 204)
             RelayResult.Failure("پاسخ غیرمنتظره در تست رله: HTTP ${result.status}")
@@ -214,8 +246,6 @@ object RelayClient {
             val parts = response.requestLine.split(' ', limit = 3)
             val status = parts.getOrNull(1)?.toIntOrNull() ?: return null
             Triple(status, response.headers, response.body)
-        } catch (e: Exception) {
-            null
         } finally {
             runCatching { socket?.close() }
             runCatching { raw.close() }

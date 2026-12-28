@@ -250,4 +250,5 @@ dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303")
 }

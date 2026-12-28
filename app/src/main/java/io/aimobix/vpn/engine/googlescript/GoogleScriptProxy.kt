@@ -308,13 +308,14 @@ class GoogleScriptProxy(private val context: Context) : AutoCloseable {
         val relays = GoogleScriptStore.relays(context)
         if (relays.isEmpty()) return RelayOutcome.NoRelay()
         val now = System.currentTimeMillis()
-        val healthy = relays.filter { it.cooldownUntilMs <= now }.ifEmpty { relays }
+        val healthy = relays.filter { it.cooldownUntilMs <= now }
+        if (healthy.isEmpty()) return RelayOutcome.RelayFailed("همهٔ رله‌ها موقتاً غیرفعال‌اند")
         var lastDetail = "نامشخص"
         val sni = GoogleScriptStore.frontDomain(context)
         // A lost response does not mean the upstream write failed.
         val order = healthy.shuffled().take(if (method == "GET") 3 else 1)
         for (relay in order) {
-            val ip = GoogleScriptStore.nextActiveIp(context)
+            val ip = GoogleScriptStore.relayIp(context)
             when (val result = RelayClient.relay(relay, method, url, headers, body, ip, sni)) {
                 is RelayResult.Success -> {
                     GoogleScriptStore.markRelayOk(context, relay)

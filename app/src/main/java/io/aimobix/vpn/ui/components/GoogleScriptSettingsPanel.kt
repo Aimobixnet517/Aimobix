@@ -78,6 +78,7 @@ internal fun GoogleScriptSettingsPanel(
     fun refresh(changed: Boolean = true) { tick++; if (changed) onChanged() }
 
     val relays = remember(tick) { GoogleScriptStore.relays(context) }
+    val standard = remember(tick) { GoogleScriptStore.standardHttps(context) }
     val frontDomain = remember(tick) { GoogleScriptStore.frontDomain(context) }
     val pinnedIp = remember(tick) { GoogleScriptStore.pinnedIp(context) }
     val lastScan = remember(tick) { GoogleScriptStore.lastScanMs(context) }
@@ -93,7 +94,7 @@ internal fun GoogleScriptSettingsPanel(
     var caHealth by remember { mutableStateOf("در حال بررسی گواهی…") }
     val relayTest = remember { mutableStateMapOf<String, String>() }
     var testingId by remember { mutableStateOf("") }
-    LaunchedEffect(frontDomain, pinnedIp) { relayTest.clear() }
+    LaunchedEffect(standard, frontDomain, pinnedIp) { relayTest.clear() }
 
     val dateFmt = remember { SimpleDateFormat("MM/dd HH:mm", Locale.US) }
 
@@ -174,13 +175,13 @@ internal fun GoogleScriptSettingsPanel(
                 )
             } else {
                 Text(
-                    "${relays.size} رله ذخیره شده است · ${GoogleScriptStore.activeIpPool(context).size} آی‌پی گوگل در چرخش · فرانت: $frontDomain",
+                    if (standard) "${relays.size} رله با HTTPS مستقیم" else "${relays.size} رله ذخیره شده است · ${GoogleScriptStore.activeIpPool(context).size} آی‌پی گوگل در چرخش · فرانت: $frontDomain",
                     fontSize = 11.sp, color = AimobixColors.TextSecondary,
                 )
-                if (frontDraft != frontDomain || pinnedDraft != pinnedIp) {
+                if (!standard && (frontDraft != frontDomain || pinnedDraft != pinnedIp)) {
                     Text("قبل از تست رله، تغییرات دامنه و آی‌پی را ذخیره کنید.", color = AimobixColors.AmberGold, fontSize = 11.sp)
                 }
-                if (lastScan > 0) {
+                if (!standard && lastScan > 0) {
                     Text("آخرین اسکن: ${dateFmt.format(Date(lastScan))}", fontSize = 10.sp, color = AimobixColors.TextSecondary.copy(alpha = 0.7f))
                 }
             }
@@ -218,22 +219,20 @@ internal fun GoogleScriptSettingsPanel(
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(
-                            enabled = testingId.isEmpty() && frontDraft == frontDomain && pinnedDraft == pinnedIp,
+                            enabled = testingId.isEmpty() && (standard || (frontDraft == frontDomain && pinnedDraft == pinnedIp)),
                             onClick = {
                                 if (testingId.isEmpty()) {
                                     testingId = relay.id
                                     relayTest[relay.id] = "در حال تست…"
                                     scope.launch {
-                                        val ip = GoogleScriptStore.nextActiveIp(context)
+                                        val ip = GoogleScriptStore.relayIp(context)
                                         val sni = GoogleScriptStore.frontDomain(context)
                                         val result = withContext(Dispatchers.IO) {
                                             RelayClient.probe(context, relay, ip, sni)
                                         }
                                         relayTest[relay.id] = when (result) {
                                             is RelayResult.Success -> "✅ درست شد! گوگل با کد ${result.status} پاسخ داد"
-                                            is RelayResult.AuthFailure -> "✗ رمز AUTH_KEY با اسکریپت نمی‌خواند"
-                                            is RelayResult.QuotaExhausted -> "✗ سقف روزانهٔ گوگل تمام شده"
-                                            is RelayResult.Failure -> "✗ ${result.detail.take(120)}"
+                                            else -> "✗ ${result.detail}"
                                         }
                                         if (result is RelayResult.Success) GoogleScriptStore.markRelayOk(context, relay)
                                         testingId = ""
@@ -258,98 +257,113 @@ internal fun GoogleScriptSettingsPanel(
             }
         }
 
-        // ── آی‌پی‌های گوگل ────────────────────────────────────────
         PanelCard {
-            Text("آی‌پی‌های گوگل (چرخش خودکار)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
-            Spacer4()
-            Text(
-                "اسکنر روی همین اینترنتِ شما آی‌پی‌هایی را که واقعاً TLS گوگل جواب می‌دهند پیدا می‌کند و ترافیک رله از بینشان می‌چرخد.",
-                fontSize = 10.sp, color = AimobixColors.TextSecondary,
+            Text("اتصال مستقیم HTTPS به گوگل", color = AimobixColors.TextPrimary)
+            androidx.compose.material3.Switch(
+                checked = standard,
+                enabled = !scanning && testingId.isEmpty(),
+                onCheckedChange = {
+                    GoogleScriptStore.setStandardHttps(context, it)
+                    refresh()
+                },
             )
-            Spacer8()
-            Button(
-                onClick = {
-                    if (!scanning) {
-                        scanning = true
-                        scanFound = -1
-                        scanProgress = "در حال دریافت فهرست آی‌پی‌های گوگل…"
-                        scope.launch {
-                            try {
-                                val front = GoogleScriptStore.frontDomain(context)
-                                val report = GoogleIpScanner.scan(context, front) { done, total, found ->
-                                    scanProgress = "در حال بررسی $done از $total… (پیدا شد: $found)"
+            Text("در حالت مستقیم، برنامه از آدرس رسمی گوگل استفاده می‌کند و تنظیمات آی‌پی و دامنه اعمال نمی‌شوند.",
+                fontSize = 11.sp, color = AimobixColors.TextSecondary)
+        }
+        if (!standard) {
+            // ── آی‌پی‌های گوگل ────────────────────────────────────────
+            PanelCard {
+                Text("آی‌پی‌های گوگل (چرخش خودکار)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
+                Spacer4()
+                Text(
+                    "اسکنر روی همین اینترنتِ شما آی‌پی‌هایی را که واقعاً TLS گوگل جواب می‌دهند پیدا می‌کند و ترافیک رله از بینشان می‌چرخد.",
+                    fontSize = 10.sp, color = AimobixColors.TextSecondary,
+                )
+                Spacer8()
+                Button(
+                    onClick = {
+                        if (!scanning) {
+                            scanning = true
+                            scanFound = -1
+                            scanProgress = "در حال دریافت فهرست آی‌پی‌های گوگل…"
+                            scope.launch {
+                                try {
+                                    val front = GoogleScriptStore.frontDomain(context)
+                                    val report = GoogleIpScanner.scan(context, front) { done, total, found ->
+                                        scanProgress = "در حال بررسی $done از $total… (پیدا شد: $found)"
+                                    }
+                                    scanFound = report.working.size
+                                    scanProgress = if (report.working.isEmpty()) {
+                                        "هیچ آی‌پی پاسخ‌گویی نبود (منبع: ${report.source}). با اینترنت دیگری اسکن کنید یا فرانت‌دامین را عوض کنید."
+                                    } else if (pinnedIp.isNotBlank()) {
+                                        "فهرست به‌روز شد. تا زمان بازگشت به حالت خودکار، آی‌پی ثابت استفاده می‌شود."
+                                    } else {
+                                        "✅ ${report.working.size} آی‌پی سالم پیدا شد — سریع‌ترین: ${report.working.first().first} (${report.working.first().second} ms). از همین لحظه در چرخش است."
+                                    }
+                                    refresh(changed = report.working.isNotEmpty() && pinnedIp.isBlank())
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    scanProgress = "اسکن کامل نشد. اتصال را بررسی کنید."
+                                } finally {
+                                    scanning = false
                                 }
-                                scanFound = report.working.size
-                                scanProgress = if (report.working.isEmpty()) {
-                                    "هیچ آی‌پی پاسخ‌گویی نبود (منبع: ${report.source}). با اینترنت دیگری اسکن کنید یا فرانت‌دامین را عوض کنید."
-                                } else if (pinnedIp.isNotBlank()) {
-                                    "فهرست به‌روز شد. تا زمان بازگشت به حالت خودکار، آی‌پی ثابت استفاده می‌شود."
-                                } else {
-                                    "✅ ${report.working.size} آی‌پی سالم پیدا شد — سریع‌ترین: ${report.working.first().first} (${report.working.first().second} ms). از همین لحظه در چرخش است."
-                                }
-                                refresh(changed = report.working.isNotEmpty() && pinnedIp.isBlank())
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                scanProgress = "اسکن کامل نشد. اتصال را بررسی کنید."
-                            } finally {
-                                scanning = false
                             }
                         }
-                    }
-                },
-                enabled = !scanning && frontDraft == frontDomain,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (scanning) "اسکن در حال اجرا…" else "🔍 اسکن آی‌پی‌های گوگل روی اینترنت من", fontSize = 12.sp)
-            }
-            if (scanProgress.isNotBlank()) {
+                    },
+                    enabled = !scanning && frontDraft == frontDomain,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (scanning) "اسکن در حال اجرا…" else "🔍 اسکن آی‌پی‌های گوگل روی اینترنت من", fontSize = 12.sp)
+                }
+                if (scanProgress.isNotBlank()) {
+                    Spacer4()
+                    Text(scanProgress, fontSize = 10.sp, color = AimobixColors.TextSecondary)
+                }
+                Spacer8()
+                Text("آی‌پی ثابت (خالی = چرخش خودکار)", fontSize = 11.sp, color = AimobixColors.TextSecondary)
                 Spacer4()
-                Text(scanProgress, fontSize = 10.sp, color = AimobixColors.TextSecondary)
-            }
-            Spacer8()
-            Text("آی‌پی ثابت (خالی = چرخش خودکار)", fontSize = 11.sp, color = AimobixColors.TextSecondary)
-            Spacer4()
-            InputField(value = pinnedDraft, onValueChange = { pinnedDraft = it }, hint = "مثلاً 216.239.38.120")
-            Spacer4()
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = {
-                    if (GoogleScriptStore.setPinnedIp(context, pinnedDraft)) {
-                        pinnedDraft = pinnedDraft.trim()
-                        refresh(changed = pinnedDraft != pinnedIp)
-                        toast(context, "ذخیره شد")
-                    } else toast(context, "آدرس IP معتبر نیست")
-                }) { Text("ذخیره", fontSize = 11.sp) }
-                if (pinnedIp.isNotBlank()) TextButton(onClick = { pinnedDraft = ""; GoogleScriptStore.setPinnedIp(context, ""); refresh() }) { Text("بازگشت به خودکار", fontSize = 11.sp) }
-            }
-            Spacer8()
-            Text("دامنهٔ گوگل (SNI) — قبل از اسکن ذخیره کنید", fontSize = 11.sp, color = AimobixColors.TextSecondary)
-            Spacer4()
-            InputField(value = frontDraft, onValueChange = { frontDraft = it }, hint = "www.google.com")
-            Spacer4()
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(enabled = !scanning, onClick = {
-                    if (GoogleScriptStore.setFrontDomain(context, frontDraft)) {
-                        frontDraft = GoogleScriptStore.frontDomain(context)
-                        frontResult = "ذخیره شد"
-                        refresh(changed = frontDraft != frontDomain)
-                    } else frontResult = "دامنهٔ گوگل معتبر نیست"
-                }) { Text("ذخیره", fontSize = 11.sp) }
-                TextButton(onClick = {
-                    scope.launch {
-                        val domain = GoogleScriptStore.normalizeFrontDomain(frontDraft)
-                        if (domain.isEmpty() || !GoogleScriptStore.validPin(pinnedDraft)) {
-                            frontResult = "دامنه یا IP معتبر نیست"
-                            return@launch
+                InputField(value = pinnedDraft, onValueChange = { pinnedDraft = it }, hint = "مثلاً 216.239.38.120")
+                Spacer4()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        if (GoogleScriptStore.setPinnedIp(context, pinnedDraft)) {
+                            pinnedDraft = pinnedDraft.trim()
+                            refresh(changed = pinnedDraft != pinnedIp)
+                            toast(context, "ذخیره شد")
+                        } else toast(context, "آدرس IP معتبر نیست")
+                    }) { Text("ذخیره", fontSize = 11.sp) }
+                    if (pinnedIp.isNotBlank()) TextButton(onClick = { pinnedDraft = ""; GoogleScriptStore.setPinnedIp(context, ""); refresh() }) { Text("بازگشت به خودکار", fontSize = 11.sp) }
+                }
+                Spacer8()
+                Text("دامنهٔ گوگل (SNI) — قبل از اسکن ذخیره کنید", fontSize = 11.sp, color = AimobixColors.TextSecondary)
+                Spacer4()
+                InputField(value = frontDraft, onValueChange = { frontDraft = it }, hint = "www.google.com")
+                Spacer4()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(enabled = !scanning, onClick = {
+                        if (GoogleScriptStore.setFrontDomain(context, frontDraft)) {
+                            frontDraft = GoogleScriptStore.frontDomain(context)
+                            frontResult = "ذخیره شد"
+                            refresh(changed = frontDraft != frontDomain)
+                        } else frontResult = "دامنهٔ گوگل معتبر نیست"
+                    }) { Text("ذخیره", fontSize = 11.sp) }
+                    TextButton(onClick = {
+                        scope.launch {
+                            val domain = GoogleScriptStore.normalizeFrontDomain(frontDraft)
+                            if (domain.isEmpty() || !GoogleScriptStore.validPin(pinnedDraft)) {
+                                frontResult = "دامنه یا IP معتبر نیست"
+                                return@launch
+                            }
+                            frontResult = "در حال تست…"
+                            val ip = pinnedDraft.trim().ifEmpty { GoogleScriptStore.nextActiveIp(context) }
+                            val ms = withContext(Dispatchers.IO) { GoogleIpScanner.probe(ip, domain) }
+                            frontResult = if (ms != null) "✅ فرانت جواب داد (${ms} ms) روی $ip" else "✗ جواب نداد — آی‌پی یا فرانت را عوض کنید"
                         }
-                        frontResult = "در حال تست…"
-                        val ip = pinnedDraft.trim().ifEmpty { GoogleScriptStore.nextActiveIp(context) }
-                        val ms = withContext(Dispatchers.IO) { GoogleIpScanner.probe(ip, domain) }
-                        frontResult = if (ms != null) "✅ فرانت جواب داد (${ms} ms) روی $ip" else "✗ جواب نداد — آی‌پی یا فرانت را عوض کنید"
-                    }
-                }) { Text("تست فرانت", fontSize = 11.sp) }
+                    }) { Text("تست فرانت", fontSize = 11.sp) }
+                }
+                if (frontResult.isNotBlank()) Text(frontResult, fontSize = 10.sp, color = AimobixColors.TextSecondary)
             }
-            if (frontResult.isNotBlank()) Text(frontResult, fontSize = 10.sp, color = AimobixColors.TextSecondary)
         }
 
         // ── گواهی CA ─────────────────────────────────────────────

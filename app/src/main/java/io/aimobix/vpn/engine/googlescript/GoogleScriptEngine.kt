@@ -78,8 +78,9 @@ class GoogleScriptEngine : VpnMethodEngine {
         var pingMs = -1L
         val sni = GoogleScriptStore.frontDomain(context)
         var preflightOk: GoogleScriptRelay? = null
+        val failures = mutableListOf<String>()
         for (relay in relays.take(3)) {
-            val ip = GoogleScriptStore.nextActiveIp(context)
+            val ip = GoogleScriptStore.relayIp(context)
             val startedAt = System.nanoTime()
             val result = withTimeoutOrNull(18_000) {
                 withContext(Dispatchers.IO) { RelayClient.probe(context, relay, ip, sni) }
@@ -95,10 +96,11 @@ class GoogleScriptEngine : VpnMethodEngine {
                 is RelayResult.QuotaExhausted -> GoogleScriptStore.cooldownRelay(context, relay, 120)
                 else -> Unit
             }
+            failures.add(result?.detail ?: "زمان تست رله تمام شد")
         }
         if (preflightOk == null) {
             throw EngineConfigurationException(
-                "رله پاسخ نداد. «تست رله» را بزنید، سپس آی‌پی گوگل را با «اسکن آی‌پی‌های گوگل» دوباره پیدا کنید و AUTH_KEY را چک کنید.",
+                "تست گوگل اسکریپت ناموفق بود — " + failures.distinct().joinToString(" / "),
             )
         }
 
@@ -144,7 +146,7 @@ class GoogleScriptEngine : VpnMethodEngine {
         delay(250)
         check(Tun2Socks.running) { "hev-socks5-tunnel stopped during startup" }
         running.set(true)
-        ConnectTrace.record("Google Script: relay ${preflightOk.deploymentId.take(10)}… متصل شد — ${GoogleScriptStore.activeIpPool(context).size} آی‌پی در چرخش")
+        ConnectTrace.record("Google Script: تست رله موفق بود ($pingMs ms)")
         VpnStateBus.updatePingMs(pingMs)
     }
 
@@ -168,7 +170,7 @@ class GoogleScriptEngine : VpnMethodEngine {
     /** Public exit address, read through the relay — the app UID bypasses the TUN. */
     suspend fun readExitIp(context: Context): Result<IpInfo> = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        val ip = GoogleScriptStore.nextActiveIp(appContext)
+        val ip = GoogleScriptStore.relayIp(appContext)
         val sni = GoogleScriptStore.frontDomain(appContext)
         val relay = GoogleScriptStore.nextRelay(appContext)
             ?: return@withContext Result.failure(IllegalStateException("no relay configured"))

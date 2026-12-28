@@ -29,6 +29,17 @@ object GoogleScriptStore {
     private const val KEY_PINNED_IP = "pinned_ip"
     private const val KEY_WORKING_IPS = "working_ips"
     private const val KEY_SCAN_LAST_MS = "scan_last_ms"
+    private const val KEY_STANDARD = "standard_https"
+
+    fun standardHttps(context: Context) = prefs(context).getBoolean(KEY_STANDARD, true)
+
+    fun setStandardHttps(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_STANDARD, enabled).apply()
+    }
+
+    /** Empty means resolve the official Apps Script hosts using system DNS. */
+    fun relayIp(context: Context) = if (standardHttps(context)) "" else nextActiveIp(context)
+
     private val ipCursor = AtomicInteger(0)
 
     const val DEFAULT_FRONT_DOMAIN = "www.google.com"

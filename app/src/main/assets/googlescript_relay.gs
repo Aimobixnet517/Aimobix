@@ -15,7 +15,7 @@ function doPost(e) {
   } catch (err) {
     return _decoy();
   }
-  if (!AUTH_KEY.trim() || AUTH_KEY === 'CHANGE_ME_TO_A_STRONG_SECRET') return _decoy();
+  if (!AUTH_KEY.trim() || AUTH_KEY === 'CHANGE_ME_TO_A_STRONG_SECRET') return _json({ e: 'not configured' });
   if (!req || req.k !== AUTH_KEY) return _json({ e: 'unauthorized' });
 
   try {
@@ -76,7 +76,7 @@ function _fetchOne(item) {
     return {
       s: resp.getResponseCode(),
       h: _headers(resp),
-      b: Utilities.base64Encode(resp.getContent()),
+      b: _encodeResponse(resp),
     };
   } catch (err) {
     return { e: 'fetch failed: ' + String(err) };
@@ -110,7 +110,7 @@ function _fetchAll(items) {
       out[index[j]] = {
         s: resp.getResponseCode(),
         h: _headers(resp),
-        b: Utilities.base64Encode(resp.getContent()),
+        b: _encodeResponse(resp),
       };
     }
   } catch (err) {
@@ -140,4 +140,9 @@ function _headers(resp) {
     h[lower] = String(raw[key]);
   }
   return h;
+}
+
+function _encodeResponse(resp) {
+  var bytes = resp.getContent();
+  return bytes && bytes.length ? Utilities.base64Encode(bytes) : '';
 }

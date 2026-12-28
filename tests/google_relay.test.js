@@ -25,7 +25,7 @@ assert.equal(source.split(/\r?\n/)[0], firstLine);
 assert.ok(!source.includes('/*') && !source.includes('*/'), 'Keep the pasted script free of block comments');
 new vm.Script(source, {filename: 'Code.gs'}).runInNewContext(script);
 const post = data => script.doPost({postData: {contents: JSON.stringify(data)}});
-assert.equal(post({k: script.AUTH_KEY}), 'unconfigured');
+assert.equal(post({k: script.AUTH_KEY}).e, 'not configured');
 // Reproduce the only edit in the setup wizard and parse the resulting Code.gs.
 const configured = source.replace(firstLine, "var AUTH_KEY = 'test';");
 new vm.Script(configured, {filename: 'Code.gs'}).runInNewContext(script);
@@ -45,3 +45,12 @@ assert.equal(options.escaping, false);
 assert.equal(options.contentType, item.h['Content-Type']);
 assert.deepEqual(Object.keys(options.headers), ['X-Test']);
 assert.equal(options.validateHttpsCertificates, true);
+
+const probe = {k: 'test', m: 'GET', u: 'https://www.gstatic.com/generate_204'};
+script.UrlFetchApp.fetch = () => ({
+  getResponseCode: () => 204, getHeaders: () => ({}), getContent: () => [],
+});
+script.Utilities.base64Encode = () => { throw Error('Empty body should not need encoding'); };
+assert.deepEqual(post(probe), {s: 204, h: {}, b: ''});
+script.UrlFetchApp.fetch = () => { throw Error('quota exceeded'); };
+assert.match(post(probe).e, /quota exceeded/);
