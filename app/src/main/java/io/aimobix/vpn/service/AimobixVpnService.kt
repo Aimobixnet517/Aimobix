@@ -166,14 +166,35 @@ class AimobixVpnService : VpnService() {
                 }
             }
             ACTION_APPLY_POLICY -> {
-                val restartIfNeeded = intent.getBooleanExtra(EXTRA_RESTART_IF_NEEDED, false)
+                val restart = intent.getBooleanExtra(EXTRA_RESTART_IF_NEEDED, false)
+                val methodId = intent.getStringExtra(EXTRA_METHOD_ID) ?: activeMethodId
+                val generation = startRequestGeneration
                 serviceScope.launch {
-                    (application as? io.aimobix.vpn.AimobixApp)?.awaitAdBlock()
-                    val policy = currentPolicy()
-                    runCatching {
-                        MethodRegistry.engineFor(activeMethodId).applyPolicy(policy, restartIfNeeded)
-                    }.onFailure { t ->
-                        AppLog.warn(LogCategory.VPN, "applyPolicy failed: ${describeThrowable(t)}")
+                    recoveryMutex.withLock {
+                        // A queued Apply must not revive a stopped VPN or change another engine.
+                        fun stillCurrent() = !userDisconnected && generation == startRequestGeneration &&
+                            activeMethodId == methodId
+                        if (!stillCurrent() || ownedMethodId != methodId ||
+                            VpnStateBus.state.value.phase != ConnectionPhase.CONNECTED
+                        ) return@withLock
+                        if (restart) {
+                            // Routes, exclusions and native transport options are bound at startup.
+                            stopTunnel(
+                                stopServiceAfter = false, keepUnderlyingMonitor = true,
+                                methodId = methodId, keepForeground = true, switchingTo = methodId,
+                            )
+                            if (!stillCurrent()) return@withLock
+                            promoteForeground(connectingNotificationText(methodId))
+                            startTunnel(methodId, currentPolicy())
+                        } else {
+                            (application as? io.aimobix.vpn.AimobixApp)?.awaitAdBlock()
+                            if (!stillCurrent()) return@withLock
+                            runCatching {
+                                MethodRegistry.engineFor(methodId).applyPolicy(currentPolicy(), false)
+                            }.onFailure { t ->
+                                AppLog.warn(LogCategory.VPN, "applyPolicy failed: ${describeThrowable(t)}")
+                            }
+                        }
                     }
                 }
             }
@@ -831,16 +852,19 @@ class AimobixVpnService : VpnService() {
             }
         }
 
-        fun applyPolicy(context: Context, restartIfNeeded: Boolean = false) {
-            runCatching {
-                context.startService(
-                    Intent(context, AimobixVpnService::class.java).apply {
-                        action = ACTION_APPLY_POLICY
-                        putExtra(EXTRA_RESTART_IF_NEEDED, restartIfNeeded)
-                    }
-                )
-            }
-        }
+        fun applyPolicy(
+            context: Context,
+            restartIfNeeded: Boolean = false,
+            methodId: String = VpnStateBus.state.value.activeMethodId,
+        ): Boolean = runCatching {
+            context.startService(
+                Intent(context, AimobixVpnService::class.java).apply {
+                    action = ACTION_APPLY_POLICY
+                    putExtra(EXTRA_METHOD_ID, methodId)
+                    putExtra(EXTRA_RESTART_IF_NEEDED, restartIfNeeded)
+                }
+            ) != null
+        }.getOrDefault(false)
 
         fun refreshServers(
             context: Context,

@@ -157,7 +157,11 @@ object RelayClient {
         body = null,
         googleIp = googleIp,
         sni = sni,
-    )
+    ).let { result ->
+        if (result is RelayResult.Success && result.status != 204)
+            RelayResult.Failure("پاسخ غیرمنتظره در تست رله: HTTP ${result.status}")
+        else result
+    }
 
     /**
      * One HTTPS exchange over a fronting socket: TLS to [ip]:443 with SNI=[sni] (certificate

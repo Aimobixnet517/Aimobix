@@ -257,12 +257,14 @@ internal fun TorSettingsPanel(language: AppLanguage, onChanged: () -> Unit, onRe
                 Column(Modifier.weight(1f)) {
                     Text(if (fa) "IP ثابت" else "Keep the same IP", fontSize = 13.sp)
                     Text(
-                        if (fa) "همه ترافیک از یک سرور خروجی می‌رود تا IP حساب‌ها عوض نشود (اعمال در اتصال بعدی)."
-                        else "All traffic leaves through one exit relay, so accounts see one IP (applies on the next connection).",
+                        if (mode == "dnstt") {
+                            if (fa) "در dnstt پشتیبانی نمی‌شود." else "Unavailable with dnstt."
+                        } else if (fa) "در اتصال بعدی برای حفظ IP خروجی تلاش می‌شود. در dnstt در دسترس نیست."
+                        else "Try to keep the exit IP on the next connection. Unavailable with dnstt.",
                         fontSize = 11.sp,
                     )
                 }
-                Switch(checked = stableIp, onCheckedChange = { stableIp = it; save() })
+                Switch(enabled = mode != "dnstt", checked = mode != "dnstt" && stableIp, onCheckedChange = { stableIp = it; save() })
             }
             Text(if (fa) "پروتکل" else "Protocol", fontSize = 14.sp)
             TorSettingsStore.modes.filter { it != TorSettingsStore.CUSTOM }.forEach { item ->

@@ -26,8 +26,6 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.security.auth.x500.X500Principal
-import io.aimobix.vpn.model.LogCategory
-import io.aimobix.vpn.service.AppLog
 
 /**
  * Local certificate authority used by the MITM proxy. Google Apps Script cannot tunnel raw
@@ -42,7 +40,6 @@ object GoogleCa {
     const val CA_COMMON_NAME = "Aimobix Relay CA"
     private const val CA_VALIDITY_DAYS = 3650L
     private const val LEAF_VALIDITY_DAYS = 397L
-    private const val BC_PROVIDER = BouncyCastleProvider.PROVIDER_NAME
 
     private val secureRandom = SecureRandom()
     // Private instance — used DIRECTLY by BC machinery (never looked up by name), so the
@@ -54,22 +51,18 @@ object GoogleCa {
 
     data class CaMaterial(val cert: X509Certificate, val keyPair: KeyPair)
 
-    /**
-     * Android bundles a stripped "BC" provider that exposes almost no services, and it cannot
-     * be reliably shadowed by name (removeProvider is a no-op for preinstalled providers and
-     * insertProviderAt keeps the first name match). So we never depend on the "BC" name at
-     * all: BouncyCastle is used purely as the X.509 certificate builder, while every actual
-     * crypto primitive (key generation, signatures, key factory) goes through the platform's
-     * default provider, which fully supports RSA. This path is known-good on device.
-     */
-    fun ensureProvider() {
-        // Best-effort only — never throws, nothing here is on the critical path anymore.
-        runCatching {
-            val existing = java.security.Security.getProvider(BC_PROVIDER)
-            if (existing !is BouncyCastleProvider) {
-                java.security.Security.insertProviderAt(BouncyCastleProvider(), 1)
-            }
-        }
+    private fun readMaterial(certFile: File, keyFile: File): CaMaterial {
+        // Restore owner read access for legacy files, without changing any other permissions.
+        if (!certFile.canRead()) certFile.setReadable(true, true)
+        if (!keyFile.canRead()) keyFile.setReadable(true, true)
+        val cert = loadCertificate(certFile)
+        cert.checkValidity()
+        require(cert.basicConstraints >= 0 && cert.keyUsage?.getOrNull(5) == true)
+        cert.verify(cert.publicKey, bcProvider)
+        val key = loadPrivateKey(keyFile)
+        require((key as java.security.interfaces.RSAPrivateKey).modulus ==
+            (cert.publicKey as java.security.interfaces.RSAPublicKey).modulus)
+        return CaMaterial(cert, KeyPair(cert.publicKey, key))
     }
 
     /** Create or load the app's local CA. Thread-safe. */
@@ -77,22 +70,12 @@ object GoogleCa {
         cachedCa?.let { return it }
         synchronized(this) {
             cachedCa?.let { return it }
-            ensureProvider()
             val dir = File(context.applicationContext.filesDir, "gst-ca").apply { mkdirs() }
             val certFile = File(dir, "ca.crt")
             val keyFile = File(dir, "ca.key")
-            if (certFile.isFile && keyFile.isFile) {
-                runCatching {
-                    val cert = loadCertificate(certFile)
-                    val key = loadPrivateKey(keyFile)
-                    val material = CaMaterial(cert, KeyPair(cert.publicKey, key))
-                    cachedCa = material
-                    return material
-                }
-                // A previous build locked the key file with mode 000 — unlink both and mint fresh.
-                certFile.delete()
-                keyFile.delete()
-                AppLog.warn(LogCategory.APP, "Relay CA files were unreadable and were deleted; a fresh CA will be generated — the user must install it again")
+            if (certFile.exists() || keyFile.exists()) {
+                // Never silently replace a root the user may already have installed.
+                return readMaterial(certFile, keyFile).also { cachedCa = it }
             }
             val keyPairGenerator = KeyPairGenerator.getInstance("RSA", bcProvider)
             keyPairGenerator.initialize(2048, secureRandom)
@@ -116,12 +99,14 @@ object GoogleCa {
             val signer = JcaContentSignerBuilder("SHA256withRSA").setProvider(bcProvider).build(keyPair.private)
             val holder: X509CertificateHolder = builder.build(signer)
             val cert = JcaX509CertificateConverter().setProvider(bcProvider).getCertificate(holder)
-            // Overwrite whatever is on disk (unlink works even on the old mode-000 files).
-            certFile.delete()
-            keyFile.delete()
-            certFile.writeBytes(cert.encoded)
-            keyFile.writeBytes(keyPair.private.encoded) // PKCS#8
-            keyFile.setReadable(true, true) // owner-only readable
+            try {
+                keyFile.writeBytes(keyPair.private.encoded)
+                certFile.writeBytes(cert.encoded)
+            } catch (e: java.io.IOException) {
+                keyFile.delete()
+                certFile.delete()
+                throw e
+            }
             val material = CaMaterial(cert, keyPair)
             cachedCa = material
             return material
@@ -134,7 +119,6 @@ object GoogleCa {
         synchronized(sslContexts) {
             sslContexts[host]?.let { return it }
             val caMaterial = ca(context)
-            ensureProvider()
             val leafKeys = KeyPairGenerator.getInstance("RSA", bcProvider)
                 .apply { initialize(2048, secureRandom) }
                 .generateKeyPair()
@@ -196,81 +180,44 @@ object GoogleCa {
         return out
     }
 
-    /** Host used exclusively by the self-check; never served to users. */
-    const val CANARY_DOMAIN = "ca.aimobix.local"
-
-    /**
-     * Live proof that the user store trusts our CA: a loopback TLS handshake in which the
-     * client uses the app's default trust for the canary domain (network_security_config
-     * grants user-CA trust for exactly this name and nothing else).
-     */
-    fun checkSystemTrust(context: Context): Boolean {
-        ensureProvider()
-        var server: java.net.ServerSocket? = null
-        var clientSocket: javax.net.ssl.SSLSocket? = null
-        return try {
-            val srv = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
-            server = srv
-            val serverThread = Thread {
-                runCatching {
-                    val accepted = srv.accept()
-                    val ctx = serverContext(context, CANARY_DOMAIN)
-                    val sslServer = ctx.socketFactory
-                        .createSocket(accepted, CANARY_DOMAIN, srv.localPort, true) as javax.net.ssl.SSLSocket
-                    sslServer.useClientMode = false
-                    sslServer.startHandshake()
-                    runCatching { sslServer.close() }
-                }.onFailure {
-                    AppLog.warn(LogCategory.APP, "CA self-check: server side failed: ${it.message ?: it.javaClass.simpleName}")
-                }
-                runCatching { srv.close() }
-            }
-            serverThread.isDaemon = true
-            serverThread.start()
-
-            val raw = java.net.Socket()
-            raw.connect(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), srv.localPort), 3000)
-            raw.soTimeout = 5000
-            val client = (javax.net.ssl.SSLContext.getDefault().socketFactory
-                .createSocket(raw, CANARY_DOMAIN, srv.localPort, true) as javax.net.ssl.SSLSocket).apply {
-                soTimeout = 5000
-                val params = sslParameters
-                params.serverNames = listOf(javax.net.ssl.SNIHostName(CANARY_DOMAIN))
-                sslParameters = params
-                startHandshake()
-            }
-            clientSocket = client
-            runCatching { client.close() }
-            serverThread.join(2000)
-            true
-        } catch (e: Exception) {
-            runCatching { clientSocket?.close() }
-            false
-        } finally {
-            runCatching { server?.close() }
-        }
-    }
-
-    /** One Persian status line for the settings panel. */
+    /** Installation is checked by certificate identity, independently of app TLS policy. */
+    @Synchronized
     fun describeHealth(context: Context): String {
         val dir = File(context.applicationContext.filesDir, "gst-ca")
         val certFile = File(dir, "ca.crt")
         val keyFile = File(dir, "ca.key")
-        if (!certFile.isFile || !keyFile.isFile) {
-            return "گواهی CA ساخته نشده — «خروجی گواهی» را بزن تا ساخته شود"
+        if (!certFile.exists() && !keyFile.exists()) {
+            return "گواهی ساخته نشده است. برای ساخت، خروجی گواهی را بزنید."
         }
-        val filesOk = runCatching {
-            val cert = loadCertificate(certFile)
-            cert.checkValidity()
-        }.isSuccess
-        if (!filesOk) {
-            return "فایل‌های گواهی خراب‌اند — برنامه نسخهٔ تازه می‌سازد؛ باید دوباره نصب کنی"
+        val cert = try {
+            readMaterial(certFile, keyFile).cert
+        } catch (e: Exception) {
+            return "فایل گواهی یا کلید معتبر نیست. تاریخ گوشی را بررسی کنید و در صورت نیاز گواهی را بازسازی کنید."
         }
-        return if (checkSystemTrust(context)) {
-            "✅ گواهی CA روی این گوشی نصب است و کار می‌کند"
-        } else {
-            "⚠️ گواهی CA نصب نشده یا حذف شده — «خروجی گواهی» را بزن و از تنظیمات گوشی نصبش کن"
+        val fingerprint = java.security.MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+            .joinToString(":") { "%02X".format(it.toInt() and 255) }
+        val status = try {
+            val store = KeyStore.getInstance("AndroidCAStore").apply { load(null, null) }
+            val alias = store.getCertificateAlias(cert)
+            if (alias != null && store.getCertificate(alias)?.encoded?.contentEquals(cert.encoded) == true)
+                "✅ همین گواهی در گوشی نصب است. پذیرش آن به برنامه مقصد بستگی دارد."
+            else "⚠️ این گواهی در فهرست گواهی‌های گوشی پیدا نشد."
+        } catch (e: Exception) {
+            "وضعیت نصب قابل بررسی نیست. اثر انگشت را با تنظیمات امنیت گوشی مقایسه کنید."
         }
+        return "$status\nSHA-256  $fingerprint"
+    }
+
+    /** Only used after explicit confirmation for broken local material. */
+    @Synchronized
+    fun resetDamaged(context: Context) {
+        val dir = File(context.applicationContext.filesDir, "gst-ca")
+        val cert = File(dir, "ca.crt")
+        val key = File(dir, "ca.key")
+        if (runCatching { readMaterial(cert, key) }.isSuccess) return
+        for (file in listOf(cert, key)) check(!file.exists() || file.delete())
+        cachedCa = null
+        sslContexts.clear()
     }
 
     /** PEM text of the CA certificate — what the user installs into the system. */

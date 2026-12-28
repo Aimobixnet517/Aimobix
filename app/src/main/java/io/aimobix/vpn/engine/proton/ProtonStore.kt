@@ -34,6 +34,8 @@ object ProtonStore {
     private const val KEY_PUB = "wg_pub"
     private const val KEY_ED_SEED = "ed25519_seed"
     private const val KEY_ED_PEM = "ed25519_pem"
+    private const val KEY_CERT_OPTIONS = "cert_requested_options"
+    private const val KEY_CERT_DEFAULTS = "cert_used_defaults"
     private const val KEY_CERT_REG = "cert_registered"
     private const val KEY_CERT_EXP = "cert_expires_ms"
     private const val KEY_ADDR = "wg_addr"
@@ -466,6 +468,8 @@ object ProtonStore {
             .putString(KEY_PUB, session.clientPublicKey)
             .putString(KEY_ED_SEED, SecureVault.encrypt(session.ed25519SeedBase64))
             .putString(KEY_ED_PEM, session.ed25519PublicPem)
+            .putString(KEY_CERT_OPTIONS, session.requestedCertOptions)
+            .putBoolean(KEY_CERT_DEFAULTS, session.certUsedDefaults)
             .putBoolean(KEY_CERT_REG, session.certRegistered)
             .putLong(KEY_CERT_EXP, session.certExpiresAtEpochMs)
             .putString(KEY_ADDR, session.clientAddress)
@@ -699,6 +703,8 @@ object ProtonStore {
         clientPublicKey = source.getString(KEY_PUB, "").orEmpty(),
         ed25519SeedBase64 = SecureVault.decrypt(source.getString(KEY_ED_SEED, "").orEmpty()),
         ed25519PublicPem = source.getString(KEY_ED_PEM, "").orEmpty(),
+        requestedCertOptions = source.getString(KEY_CERT_OPTIONS, "").orEmpty(),
+        certUsedDefaults = source.getBoolean(KEY_CERT_DEFAULTS, false),
         certRegistered = source.getBoolean(KEY_CERT_REG, false),
         certExpiresAtEpochMs = source.getLong(KEY_CERT_EXP, 0L),
         clientAddress = source.getString(KEY_ADDR, "10.2.0.2/32") ?: "10.2.0.2/32",
@@ -732,6 +738,7 @@ object ProtonStore {
         val countries = serversCache.mapNotNull { it.countryCode.takeIf(String::isNotBlank) }.toSet().size
         _uiState.value = ProtonUiState(
             isLoggedIn = current.isLoggedIn,
+            certUsedDefaults = current.certUsedDefaults,
             isSyncing = _uiState.value.isSyncing,
             accountHint = current.accountEmail.ifBlank {
                 if (current.isLoggedIn) "UID ••••${current.uid.takeLast(4)}" else ""

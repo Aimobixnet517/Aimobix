@@ -112,7 +112,7 @@ import io.aimobix.vpn.worker.AdBlockUpdateWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -208,8 +208,7 @@ fun AimobixRoot(
     var protonFlowJob by remember { mutableStateOf<Job?>(null) }
 
     // Deferred settings apply notice (NO unwanted disconnect while editing Settings!)
-    var pendingSettingsRestart by remember { mutableStateOf(false) }
-    var showReconnectNotice by remember { mutableStateOf(false) }
+    var pendingSettingsRestart by rememberSaveable { mutableStateOf(false) }
     var adBlockLiveNotice by remember { mutableStateOf(false) }
 
     val initialIp = remember { preferencesStore.getLastIp() }
@@ -326,15 +325,23 @@ fun AimobixRoot(
 
     val isConnected = vpnState.phase == ConnectionPhase.CONNECTED
 
+    val hasSession = isConnected || vpnState.phase == ConnectionPhase.CONNECTING
+
+    fun applySavedSettings() {
+        if (!isConnected) return
+        if (AimobixVpnService.applyPolicy(context, restartIfNeeded = true, methodId = vpnState.activeMethodId)) {
+            pendingSettingsRestart = false
+        } else {
+            Toast.makeText(context, if (settings.language == AppLanguage.FA)
+                "درخواست اتصال مجدد ارسال نشد" else "Could not request reconnect", Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun leaveSettingsToHome() {
         methodsOpen = false
         configsOpen = false
         methodSettingsOpen = false
         currentScreen = AppScreen.HOME
-        if (pendingSettingsRestart && isConnected) {
-            showReconnectNotice = true
-            pendingSettingsRestart = false
-        }
     }
 
     fun startProtonAccessFlow() {
@@ -415,9 +422,9 @@ fun AimobixRoot(
         ProtonStore.init(context)
     }
 
-    LaunchedEffect(isConnected) {
-        if (!isConnected) {
-            showReconnectNotice = false
+    LaunchedEffect(vpnState.phase) {
+        if (vpnState.phase == ConnectionPhase.DISCONNECTED || vpnState.phase == ConnectionPhase.DISCONNECTING ||
+            vpnState.phase == ConnectionPhase.ERROR) {
             pendingSettingsRestart = false
         }
     }
@@ -548,7 +555,6 @@ fun AimobixRoot(
                             mozillaAccountCount = mozillaAccountCount,
                             onOpenMozillaAccounts = { mozAccountsOpen = true },
                             onConnectToggle = {
-                                showReconnectNotice = false
                                 when (vpnState.phase) {
                                     ConnectionPhase.CONNECTED, ConnectionPhase.CONNECTING -> {
                                         if (vpnState.activeMethodId != settings.selectedMethodId)
@@ -609,22 +615,23 @@ fun AimobixRoot(
                             // Do NOT disconnect/restart VPN on settings changes — defer & notify on exit!
                             onChangeAppRoutingMode = { mode ->
                                 preferencesStore.setAppRoutingMode(mode)
-                                if (isConnected) pendingSettingsRestart = true
+                                if (hasSession) pendingSettingsRestart = true
                             },
                             onUpdateExcludedPackages = { pkgs ->
                                 preferencesStore.setExcludedPackages(pkgs)
-                                if (isConnected) pendingSettingsRestart = true
+                                if (hasSession) pendingSettingsRestart = true
                             },
                             onToggleBlockAds = { enabled ->
                                 preferencesStore.setBlockAds(enabled)
-                                AdBlockRepository.setEnabled(enabled)
+                                val target = if (hasSession) vpnState.activeMethodId else settings.selectedMethodId
+                                AdBlockRepository.setEnabled(enabled && MethodRegistry.engineFor(target).capabilities.supportsCustomAdBlockList)
                                 if (enabled) {
                                     AdBlockUpdateWorker.schedule(context)
                                     scope.launch { AdBlockRepository.updateLists(context, "toggle-on") }
                                 } else {
                                     AdBlockUpdateWorker.cancel(context)
                                 }
-                                if (isConnected) pendingSettingsRestart = true
+                                if (hasSession) pendingSettingsRestart = true
                             },
                             // Explicit exception: updating Ads & Spam filter while connected applies LIVE right away!
                             onManualUpdateAdBlock = {
@@ -638,8 +645,9 @@ fun AimobixRoot(
                             },
                             onUpdateDnsConfig = { newDns ->
                                 preferencesStore.setDnsConfig(newDns)
-                                GlobalDnsResolver.updateConfig(newDns)
-                                if (isConnected) pendingSettingsRestart = true
+                                val target = if (hasSession) vpnState.activeMethodId else settings.selectedMethodId
+                                GlobalDnsResolver.updateConfig(MethodRegistry.engineFor(target).capabilities.effectiveDns(newDns))
+                                if (hasSession) pendingSettingsRestart = true
                             },
                         )
                     }
@@ -648,7 +656,7 @@ fun AimobixRoot(
 
             // Floating deferred-restart notice shown when user exits Settings after making changes
             AnimatedVisibility(
-                visible = showReconnectNotice && isConnected && currentScreen == AppScreen.HOME,
+                visible = pendingSettingsRestart && isConnected && !anyOverlayOpen && currentScreen == AppScreen.HOME,
                 enter = slideInVertically { -it } + fadeIn(tween(200)),
                 exit = slideOutVertically { -it } + fadeOut(tween(160)),
                 modifier = Modifier
@@ -668,11 +676,19 @@ fun AimobixRoot(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = copy.pendingReconnectBanner,
+                        text = MethodRegistry.descriptorFor(vpnState.activeMethodId).localizedName(settings.language) +
+                            " · " + copy.pendingReconnectBanner,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AimobixColors.AmberGold,
                         modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    Text(
+                        text = if (settings.language == AppLanguage.FA) "اعمال و اتصال مجدد" else "Apply & reconnect",
+                        color = AimobixColors.ConnectedGreen,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        modifier = Modifier.clickable { applySavedSettings() }.padding(8.dp),
                     )
                     Text(
                         text = "×",
@@ -682,7 +698,7 @@ fun AimobixRoot(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.12f))
-                            .clickable { showReconnectNotice = false }
+                            .clickable { pendingSettingsRestart = false }
                             .padding(horizontal = 8.dp, vertical = 1.dp),
                     )
                 }
@@ -704,7 +720,7 @@ fun AimobixRoot(
                 ) vpnState.activeConfigTag else "",
                 onSelectConfig = { tag ->
                     AimobixVpnService.selectServer(context, settings.selectedMethodId, tag)
-                    if (isConnected && vpnState.activeMethodId == MozillaEngine.ID && settings.selectedMethodId == MozillaEngine.ID) {
+                    if (hasSession && vpnState.activeMethodId == MozillaEngine.ID && settings.selectedMethodId == MozillaEngine.ID) {
                         pendingSettingsRestart = true
                     }
                     if (isConnected && settings.autoRefreshIp) {
@@ -718,7 +734,7 @@ fun AimobixRoot(
                         LanternServers.AUTO_TAG,
                         protocolFilter,
                     )
-                    if (isConnected && vpnState.activeMethodId == MozillaEngine.ID && settings.selectedMethodId == MozillaEngine.ID) {
+                    if (hasSession && vpnState.activeMethodId == MozillaEngine.ID && settings.selectedMethodId == MozillaEngine.ID) {
                         pendingSettingsRestart = true
                     }
                     if (isConnected && settings.autoRefreshIp) {
@@ -828,46 +844,37 @@ fun AimobixRoot(
                 smartRouting = settings.smartRouting,
                 protonSettings = settings.protonSettings,
                 protonState = protonState,
-                isProtonConnected = isConnected && isProtonSelected,
+                isProtonConnected = isConnected && vpnState.activeMethodId == ProtonEngine.ID,
                 mozillaSettings = settings.mozillaSettings,
                 onTorSettingsChanged = {
-                    if (isConnected && vpnState.activeMethodId == "tor") pendingSettingsRestart = true
+                    if (hasSession && vpnState.activeMethodId == "tor") pendingSettingsRestart = true
                 },
                 onGoogleScriptSettingsChanged = {
-                    if (isConnected && vpnState.activeMethodId == GoogleScriptEngine.ID) {
+                    if (hasSession && vpnState.activeMethodId == GoogleScriptEngine.ID) {
                         pendingSettingsRestart = true
                     }
                 },
                 onTorReconnect = {
-                    pendingSettingsRestart = false
                     methodSettingsOpen = false
-                    scope.launch {
-                        onRequestDisconnect()
-                        // Connect again only after the service has finished its teardown.
-                        kotlinx.coroutines.withTimeoutOrNull(15_000) {
-                            VpnStateBus.state.first { it.phase == ConnectionPhase.DISCONNECTED }
-                        } ?: return@launch
-                        delay(700)
-                        onRequestConnect("tor", settings.smartRouting)
-                    }
+                    if (vpnState.activeMethodId == "tor") applySavedSettings()
                 },
                 onUpdateMozillaSettings = { updated ->
                     preferencesStore.setMozillaSettings(updated)
                     // Save locally; avoid restarting the native core under a live TUN.
                     // The connection startup applies the latest complete settings atomically.
-                    if (isConnected && vpnState.activeMethodId == MozillaEngine.ID) {
+                    if (hasSession && vpnState.activeMethodId == MozillaEngine.ID) {
                         pendingSettingsRestart = true
                     }
                 },
                 copy = copy,
                 onToggleSmartRouting = { enabled ->
                     preferencesStore.setSmartRouting(enabled)
-                    if (isConnected) pendingSettingsRestart = true
+                    if (hasSession && vpnState.activeMethodId == "lantern") pendingSettingsRestart = true
                 },
                 onUpdateProtonSettings = { updated ->
                     preferencesStore.setProtonSettings(updated)
                     AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
-                    if (isConnected && isProtonSelected) pendingSettingsRestart = true
+                    if (hasSession && vpnState.activeMethodId == ProtonEngine.ID) pendingSettingsRestart = true
                 },
                 onOpenProtonAuth = {
                     methodSettingsOpen = false
@@ -878,7 +885,7 @@ fun AimobixRoot(
                 },
                 onLogoutProton = {
                     scope.launch {
-                        if (isConnected && isProtonSelected) onRequestDisconnect()
+                        if (hasSession && vpnState.activeMethodId == ProtonEngine.ID) onRequestDisconnect()
                         ProtonApiClient.fullLogout(context)
                         AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                         val msg = if (settings.language == AppLanguage.FA) {
@@ -918,14 +925,17 @@ fun AimobixRoot(
                     scope.launch {
                         val s = ProtonStore.getSession()
                         val (updated, err) = ProtonApiClient.registerCertificate(s, settings.protonSettings)
-                        val msg = if (err == null && updated.hasValidCert) {
+                        val msg = if (err == null && updated.hasValidCert && updated.certUsedDefaults) {
+                            if (settings.language == AppLanguage.FA) "پروتون گواهی را با تنظیمات پیش‌فرض صادر کرد."
+                            else "Proton issued a certificate with server defaults."
+                        } else if (err == null && updated.hasValidCert) {
                             if (settings.language == AppLanguage.FA) "گواهی WireGuard با تنظیمات جدید تمدید شد"
                             else "WireGuard certificate renewed with current settings"
                         } else {
                             err ?: "Certificate renewal failed"
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        if (err == null && isConnected && isProtonSelected) pendingSettingsRestart = true
+                        if (err == null && hasSession && vpnState.activeMethodId == ProtonEngine.ID) pendingSettingsRestart = true
                     }
                 },
                 onResetProtonRoutes = {
@@ -934,24 +944,7 @@ fun AimobixRoot(
                     else "Cleared Stealth / UDP route cache"
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 },
-                onDismiss = {
-                    methodSettingsOpen = false
-                    if (pendingSettingsRestart && isConnected) {
-                        if (isProtonSelected) {
-                            // Apply Proton tunnel settings live in :proton immediately (not decorative).
-                            AimobixVpnService.applyPolicy(context, restartIfNeeded = true)
-                            val appliedMsg = if (settings.language == AppLanguage.FA) {
-                                "تنظیمات پروتون به‌صورت زنده روی تانل اعمال شد"
-                            } else {
-                                "Proton settings applied live to the active tunnel"
-                            }
-                            Toast.makeText(context, appliedMsg, Toast.LENGTH_SHORT).show()
-                        } else {
-                            showReconnectNotice = true
-                        }
-                        pendingSettingsRestart = false
-                    }
-                },
+                onDismiss = { methodSettingsOpen = false },
             )
 
             MozillaAccountsDialog(
@@ -996,21 +989,21 @@ fun AimobixRoot(
                 protonState = protonState,
                 language = settings.language,
                 onSelectAccount = { accountId ->
-                    if (isConnected && isProtonSelected) onRequestDisconnect()
+                    if (hasSession && vpnState.activeMethodId == ProtonEngine.ID) onRequestDisconnect()
                     if (ProtonStore.selectAccount(accountId)) {
                         AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                     }
                 },
                 onAddAccount = {
                     protonAccountOpen = false
-                    if (isConnected && isProtonSelected) onRequestDisconnect()
+                    if (hasSession && vpnState.activeMethodId == ProtonEngine.ID) onRequestDisconnect()
                     ProtonStore.beginAddAccountLogin()
                     startProtonAccessFlow()
                 },
                 onLogout = {
                     protonAccountOpen = false
                     scope.launch {
-                        if (isConnected && isProtonSelected) onRequestDisconnect()
+                        if (hasSession && vpnState.activeMethodId == ProtonEngine.ID) onRequestDisconnect()
                         ProtonApiClient.fullLogout(context)
                         AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)
                         val msg = if (settings.language == AppLanguage.FA) {
@@ -1084,7 +1077,7 @@ fun AimobixRoot(
                 copy = copy,
                 onSyncCompleted = { _, res ->
                     if (res.ok && ProtonStore.hasPendingAccountLogin()) {
-                        if (isConnected && isProtonSelected) onRequestDisconnect()
+                        if (hasSession && vpnState.activeMethodId == ProtonEngine.ID) onRequestDisconnect()
                         ProtonStore.completePendingAccountLogin()
                     }
                     AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)

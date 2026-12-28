@@ -42,20 +42,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.FileProvider
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import io.aimobix.vpn.engine.googlescript.GoogleCa
 import io.aimobix.vpn.engine.googlescript.GoogleIpScanner
 import io.aimobix.vpn.engine.googlescript.RelayClient
 import io.aimobix.vpn.engine.googlescript.GoogleScriptStore
 import io.aimobix.vpn.engine.googlescript.RelayResult
 import io.aimobix.vpn.model.AppLanguage
-import io.aimobix.vpn.model.LogCategory
-import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.ui.theme.AimobixColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -74,16 +75,15 @@ internal fun GoogleScriptSettingsPanel(
     val scope = rememberCoroutineScope()
     // State is intentionally re-read from the store on every user action via `tick`.
     var tick by remember { mutableStateOf(0) }
-    fun refresh() { tick++; onChanged() }
+    fun refresh(changed: Boolean = true) { tick++; if (changed) onChanged() }
 
     val relays = remember(tick) { GoogleScriptStore.relays(context) }
-    val workingIps = remember(tick) { GoogleScriptStore.workingIps(context) }
     val frontDomain = remember(tick) { GoogleScriptStore.frontDomain(context) }
     val pinnedIp = remember(tick) { GoogleScriptStore.pinnedIp(context) }
     val lastScan = remember(tick) { GoogleScriptStore.lastScanMs(context) }
 
-    var pinnedDraft by remember(tick) { mutableStateOf(pinnedIp) }
-    var frontDraft by remember(tick) { mutableStateOf(frontDomain) }
+    var pinnedDraft by remember(pinnedIp) { mutableStateOf(pinnedIp) }
+    var frontDraft by remember(frontDomain) { mutableStateOf(frontDomain) }
     var frontResult by remember { mutableStateOf("") }
     var scanning by remember { mutableStateOf(false) }
     var scanProgress by remember { mutableStateOf("") }
@@ -96,10 +96,61 @@ internal fun GoogleScriptSettingsPanel(
 
     val dateFmt = remember { SimpleDateFormat("MM/dd HH:mm", Locale.US) }
 
-    // Re-check CA health on every refresh (e.g. right after export / save actions).
-    LaunchedEffect(tick) {
+    var caRevision by remember { mutableStateOf(0) }
+    var confirmRepair by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        caRevision++
+        onPauseOrDispose { }
+    }
+    LaunchedEffect(caRevision) {
         caHealth = withContext(Dispatchers.IO) { GoogleCa.describeHealth(context) }
     }
+    val exportCa = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/x-x509-ca-cert"),
+    ) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val der = GoogleCa.ca(context).cert.encoded
+                    val stream = context.contentResolver.openOutputStream(uri, "wt")
+                        ?: error("فایل قابل نوشتن نیست")
+                    stream.use { it.write(der) }
+                }
+                toast(context, "گواهی ذخیره شد. برای نصب به تنظیمات امنیت گوشی بروید.")
+            } catch (e: Exception) {
+                toast(context, "ذخیره نشد: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                caRevision++
+            }
+        }
+    }
+    fun saveCertificate() {
+        try {
+            exportCa.launch("aimobix-relay-ca.crt")
+        } catch (e: android.content.ActivityNotFoundException) {
+            toast(context, "انتخابگر فایل پیدا نشد. از کپی متن گواهی استفاده کنید.")
+        }
+    }
+    if (confirmRepair) AlertDialog(
+        onDismissRequest = { confirmRepair = false },
+        title = { Text("بازسازی گواهی محلی؟") },
+        text = { Text("کلید خراب حذف می‌شود. گواهی قبلی را از تنظیمات گوشی حذف کنید و پس از گرفتن خروجی جدید، آن را دوباره نصب کنید.") },
+        confirmButton = {
+            TextButton(onClick = {
+                confirmRepair = false
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { GoogleCa.resetDamaged(context) }
+                        caRevision++
+                        saveCertificate()
+                    } catch (e: Exception) {
+                        toast(context, "بازسازی انجام نشد. دسترسی فایل‌ها را بررسی کنید.")
+                    }
+                }
+            }) { Text("بازسازی") }
+        },
+        dismissButton = { TextButton(onClick = { confirmRepair = false }) { Text("انصراف") } },
+    )
 
     // The host settings sheet already provides vertical scroll; a nested
     // verticalScroll here crashes with infinity-max-height constraints.
@@ -118,7 +169,7 @@ internal fun GoogleScriptSettingsPanel(
                 )
             } else {
                 Text(
-                    "${relays.size} رله آماده است · ${workingIps.size.takeIf { it > 0 } ?: GoogleScriptStore.KNOWN_GOOGLE_FRONTEND_IPS.size} آی‌پی گوگل در چرخش · فرانت: $frontDomain",
+                    "${relays.size} رله ذخیره شده است · ${GoogleScriptStore.activeIpPool(context).size} آی‌پی گوگل در چرخش · فرانت: $frontDomain",
                     fontSize = 11.sp, color = AimobixColors.TextSecondary,
                 )
                 if (lastScan > 0) {
@@ -132,7 +183,7 @@ internal fun GoogleScriptSettingsPanel(
             Text("رله‌ها (/exec)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
             Spacer4()
             Text(
-                "هر رله = یک استقرار برنامهٔ وب در حساب گوگل خودتان. چند رله اضافه کنید تا کوتا و سرعت پخش شود.",
+                "هر رله = یک استقرار برنامهٔ وب در حساب گوگل خودتان. سهمیه به حساب گوگل وابسته است.",
                 fontSize = 10.sp, color = AimobixColors.TextSecondary,
             )
             Spacer8()
@@ -177,7 +228,7 @@ internal fun GoogleScriptSettingsPanel(
                                         }
                                         if (result is RelayResult.Success) GoogleScriptStore.markRelayOk(context, relay)
                                         testingId = ""
-                                        refresh()
+                                        refresh(changed = false)
                                     }
                                 }
                             },
@@ -214,22 +265,31 @@ internal fun GoogleScriptSettingsPanel(
                         scanFound = -1
                         scanProgress = "در حال دریافت فهرست آی‌پی‌های گوگل…"
                         scope.launch {
-                            val front = GoogleScriptStore.frontDomain(context)
-                            val report = GoogleIpScanner.scan(context, front) { done, total, found ->
-                                scanProgress = "در حال بررسی $done از $total… (پیدا شد: $found)"
+                            try {
+                                val front = GoogleScriptStore.frontDomain(context)
+                                val report = GoogleIpScanner.scan(context, front) { done, total, found ->
+                                    scanProgress = "در حال بررسی $done از $total… (پیدا شد: $found)"
+                                }
+                                scanFound = report.working.size
+                                scanProgress = if (report.working.isEmpty()) {
+                                    "هیچ آی‌پی پاسخ‌گویی نبود (منبع: ${report.source}). با اینترنت دیگری اسکن کنید یا فرانت‌دامین را عوض کنید."
+                                } else if (pinnedIp.isNotBlank()) {
+                                    "فهرست به‌روز شد. تا زمان بازگشت به حالت خودکار، آی‌پی ثابت استفاده می‌شود."
+                                } else {
+                                    "✅ ${report.working.size} آی‌پی سالم پیدا شد — سریع‌ترین: ${report.working.first().first} (${report.working.first().second} ms). از همین لحظه در چرخش است."
+                                }
+                                refresh(changed = report.working.isNotEmpty() && pinnedIp.isBlank())
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                scanProgress = "اسکن کامل نشد. اتصال را بررسی کنید."
+                            } finally {
+                                scanning = false
                             }
-                            scanFound = report.working.size
-                            scanProgress = if (report.working.isEmpty()) {
-                                "هیچ آی‌پی پاسخ‌گویی نبود (منبع: ${report.source}). با اینترنت دیگری اسکن کنید یا فرانت‌دامین را عوض کنید."
-                            } else {
-                                "✅ ${report.working.size} آی‌پی سالم پیدا شد — سریع‌ترین: ${report.working.first().first} (${report.working.first().second} ms). از همین لحظه در چرخش است."
-                            }
-                            scanning = false
-                            refresh()
                         }
                     }
                 },
-                enabled = !scanning,
+                enabled = !scanning && frontDraft == frontDomain,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(if (scanning) "اسکن در حال اجرا…" else "🔍 اسکن آی‌پی‌های گوگل روی اینترنت من", fontSize = 12.sp)
@@ -244,21 +304,38 @@ internal fun GoogleScriptSettingsPanel(
             InputField(value = pinnedDraft, onValueChange = { pinnedDraft = it }, hint = "مثلاً 216.239.38.120")
             Spacer4()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { GoogleScriptStore.setPinnedIp(context, pinnedDraft); refresh() }) { Text("ذخیره", fontSize = 11.sp) }
+                TextButton(onClick = {
+                    if (GoogleScriptStore.setPinnedIp(context, pinnedDraft)) {
+                        pinnedDraft = pinnedDraft.trim()
+                        refresh(changed = pinnedDraft != pinnedIp)
+                        toast(context, "ذخیره شد")
+                    } else toast(context, "آدرس IP معتبر نیست")
+                }) { Text("ذخیره", fontSize = 11.sp) }
                 if (pinnedIp.isNotBlank()) TextButton(onClick = { pinnedDraft = ""; GoogleScriptStore.setPinnedIp(context, ""); refresh() }) { Text("بازگشت به خودکار", fontSize = 11.sp) }
             }
             Spacer8()
-            Text("فرانت‌دامین (SNI — چیزی که DPI می‌بیند)", fontSize = 11.sp, color = AimobixColors.TextSecondary)
+            Text("دامنهٔ گوگل (SNI) — قبل از اسکن ذخیره کنید", fontSize = 11.sp, color = AimobixColors.TextSecondary)
             Spacer4()
             InputField(value = frontDraft, onValueChange = { frontDraft = it }, hint = "www.google.com")
             Spacer4()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { GoogleScriptStore.setFrontDomain(context, frontDraft); frontResult = "ذخیره شد"; refresh() }) { Text("ذخیره", fontSize = 11.sp) }
+                TextButton(enabled = !scanning, onClick = {
+                    if (GoogleScriptStore.setFrontDomain(context, frontDraft)) {
+                        frontDraft = GoogleScriptStore.frontDomain(context)
+                        frontResult = "ذخیره شد"
+                        refresh(changed = frontDraft != frontDomain)
+                    } else frontResult = "دامنهٔ گوگل معتبر نیست"
+                }) { Text("ذخیره", fontSize = 11.sp) }
                 TextButton(onClick = {
                     scope.launch {
+                        val domain = GoogleScriptStore.normalizeFrontDomain(frontDraft)
+                        if (domain.isEmpty() || !GoogleScriptStore.validPin(pinnedDraft)) {
+                            frontResult = "دامنه یا IP معتبر نیست"
+                            return@launch
+                        }
                         frontResult = "در حال تست…"
-                        val ip = GoogleScriptStore.nextActiveIp(context)
-                        val ms = withContext(Dispatchers.IO) { GoogleIpScanner.probe(ip, GoogleScriptStore.frontDomain(context)) }
+                        val ip = pinnedDraft.trim().ifEmpty { GoogleScriptStore.nextActiveIp(context) }
+                        val ms = withContext(Dispatchers.IO) { GoogleIpScanner.probe(ip, domain) }
                         frontResult = if (ms != null) "✅ فرانت جواب داد (${ms} ms) روی $ip" else "✗ جواب نداد — آی‌پی یا فرانت را عوض کنید"
                     }
                 }) { Text("تست فرانت", fontSize = 11.sp) }
@@ -282,18 +359,36 @@ internal fun GoogleScriptSettingsPanel(
             )
             Spacer4()
             Text(
-                "اپز اسکریپت فقط درخواست HTTP را داخل شبکهٔ گوگل اجرا می‌کند؛ پس HTTPS باید همین‌جا باز شود و دوباره قفل شود. برای همین یک گواهی CA محلی لازم است — یک‌بار نصب می‌کنید و تمام سایت‌ها و برنامه‌هایی که به CAهای کاربر اعتماد دارند، از تونل رد می‌شوند.",
+                "برای HTTPS سازگار، Aimobix محتوای رمزگشایی‌شده را به اسکریپت شما می‌فرستد. نصب CA روی اعتماد برنامه‌های دیگر هم اثر می‌گذارد. اثر انگشت را مقایسه کنید و پس از پایان استفاده، گواهی را حذف کنید.",
                 fontSize = 10.sp, color = AimobixColors.TextSecondary,
             )
             Spacer8()
             Button(
-                onClick = { exportAndShareCa(context) },
+                onClick = { saveCertificate() },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("📤 خروجی گواهی (aimobix-relay-ca.crt)", fontSize = 12.sp) }
             Spacer4()
-            TextButton(onClick = { copyCaToClipboard(context) }, modifier = Modifier.fillMaxWidth()) {
-                Text("📋 کپی متن گواهی (PEM) — اگر اشتراک‌گذاری کار نکرد", fontSize = 11.sp)
+            if (caHealth.startsWith("فایل")) {
+                TextButton(onClick = { confirmRepair = true }) { Text("بازسازی گواهی خراب") }
             }
+            TextButton(onClick = {
+                scope.launch {
+                    try {
+                        copyPem(context, withContext(Dispatchers.IO) { GoogleCa.caPem(context) })
+                        toast(context, "متن گواهی کپی شد")
+                    } catch (e: Exception) {
+                        toast(context, "کپی گواهی انجام نشد")
+                    } finally {
+                        caRevision++
+                    }
+                }
+            }, modifier = Modifier.fillMaxWidth()) {
+                Text("📋 کپی متن گواهی (PEM) — اگر ذخیرهٔ فایل کار نکرد", fontSize = 11.sp)
+            }
+            TextButton(onClick = {
+                runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)) }
+                    .onFailure { toast(context, "تنظیمات امنیت گوشی را باز کنید.") }
+            }) { Text("باز کردن تنظیمات امنیت گوشی") }
             Spacer4()
             Text(
                 "نصب: تنظیمات گوشی ← امنیت ← «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی» ← «گواهی CA» ← فایل را انتخاب کنید.",
@@ -336,7 +431,7 @@ internal fun GoogleScriptSettingsPanel(
                     Text("لینک استقرار یا شناسهٔ آن (AKfyc…/exec):", fontSize = 11.sp)
                     InputField(value = deploymentDraft, onValueChange = { deploymentDraft = it }, hint = "https://script.google.com/macros/s/AKfyc…/exec")
                     Text("رمز AUTH_KEY (دقیقاً همان چیزی که داخل Code.gs گذاشتید):", fontSize = 11.sp)
-                    InputField(value = keyDraft, onValueChange = { keyDraft = it }, hint = "رمز را اینجا بچسبانید")
+                    InputField(secret = true, value = keyDraft, onValueChange = { keyDraft = it }, hint = "رمز را اینجا بچسبانید")
                     if (error.isNotBlank()) Text(error, fontSize = 10.sp, color = Color(0xFFFF8A80))
                     TextButton(onClick = {
                         pasteFromClipboard(context)?.let { deploymentDraft = it }
@@ -370,7 +465,7 @@ internal fun GoogleScriptSettingsPanel(
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://script.google.com")))
                 }
             },
-            onShareCa = { exportAndShareCa(context) },
+            onShareCa = { saveCertificate() },
         )
     }
 }
@@ -394,12 +489,7 @@ private fun Spacer4() = androidx.compose.foundation.layout.Spacer(Modifier.heigh
 private fun Spacer8() = androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
 
 @Composable
-private fun InputField(value: String, onValueChange: (String) -> Unit, hint: String) {
-    Box2(value, onValueChange, hint)
-}
-
-@Composable
-private fun Box2(value: String, onValueChange: (String) -> Unit, hint: String) {
+private fun InputField(value: String, onValueChange: (String) -> Unit, hint: String, secret: Boolean = false) {
     androidx.compose.foundation.layout.Box(
         modifier = Modifier.fillMaxWidth()
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
@@ -413,6 +503,7 @@ private fun Box2(value: String, onValueChange: (String) -> Unit, hint: String) {
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
+            visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
             singleLine = true,
             textStyle = TextStyle(color = AimobixColors.TextPrimary, fontSize = 12.sp),
             cursorBrush = SolidColor(AimobixColors.AmberGold),
@@ -442,78 +533,6 @@ private fun copyPem(context: Context, pem: String) {
     cm.setPrimaryClip(ClipData.newPlainText("Aimobix Relay CA", pem))
 }
 
-/**
- * Export the CA PEM with three independent paths:
- *   1. MediaStore → public Downloads folder (API 29+, no permission, no share sheet)
- *   2. FileProvider + share sheet (all devices)
- *   3. clipboard (always possible)
- * Every failure is logged with a full stack trace to the app log — the user can share it
- * from Settings if anything still goes wrong.
- */
-private fun exportAndShareCa(context: Context) {
-    val pem = try {
-        GoogleCa.caPem(context)
-    } catch (e: Exception) {
-        AppLog.warn(LogCategory.APP, "CA export failed while building the PEM: ${e.stackTraceToString()}")
-        toast(context, "خروجی گواهی شکست خورد: ${e.message ?: e.javaClass.simpleName}")
-        return
-    }
-    if (android.os.Build.VERSION.SDK_INT >= 29) {
-        try {
-            val values = android.content.ContentValues().apply {
-                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, "aimobix-relay-ca.crt")
-                put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/x-x509-ca-cert")
-                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
-            }
-            val uri = context.contentResolver.insert(
-                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values,
-            ) ?: error("MediaStore refused the file")
-            val stream = context.contentResolver.openOutputStream(uri)
-                ?: error("could not open the output stream")
-            stream.use { it.write(pem.toByteArray(Charsets.UTF_8)) }
-            AppLog.info(LogCategory.APP, "Relay CA exported to Downloads/aimobix-relay-ca.crt")
-            toast(context, "گواهی ذخیره شد: Downloads/aimobix-relay-ca.crt")
-            return
-        } catch (e: Exception) {
-            AppLog.warn(LogCategory.APP, "CA MediaStore export failed (falling back to share sheet): ${e.stackTraceToString()}")
-        }
-    }
-    try {
-        val dir = File(context.cacheDir, "gst").apply { mkdirs() }
-        val file = File(dir, "aimobix-relay-ca.crt")
-        file.writeText(pem)
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val share = Intent(Intent.ACTION_SEND).apply {
-            type = "application/x-x509-ca-cert"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "Aimobix Relay CA")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(share, "ذخیرهٔ گواهی CA"))
-        AppLog.info(LogCategory.APP, "Relay CA exported via share sheet")
-        return
-    } catch (e: Exception) {
-        AppLog.warn(LogCategory.APP, "CA share-sheet export failed (falling back to clipboard): ${e.stackTraceToString()}")
-    }
-    try {
-        copyPem(context, pem)
-        toast(context, "گواهی در کلیپ‌بورد کپی شد — حالا جایی ذخیره‌اش کن")
-    } catch (e: Exception) {
-        AppLog.error(LogCategory.APP, "CA export failed on ALL paths: ${e.stackTraceToString()}")
-        toast(context, "خروجی گواهی شکست خورد: ${e.message ?: e.javaClass.simpleName}")
-    }
-}
-
-private fun copyCaToClipboard(context: Context) {
-    try {
-        copyPem(context, GoogleCa.caPem(context))
-        toast(context, "متن گواهی کپی شد")
-    } catch (e: Exception) {
-        AppLog.warn(LogCategory.APP, "CA clipboard copy failed: ${e.stackTraceToString()}")
-        toast(context, "کپی گواهی شکست خورد: ${e.message ?: e.javaClass.simpleName}")
-    }
-}
-
 /** گام‌به‌گام از صفر تا اتصال — همان ترتیبی که کاربر در گوشی طی می‌کند. */
 @Composable
 private fun GoogleScriptWizard(
@@ -525,18 +544,18 @@ private fun GoogleScriptWizard(
     data class Step(val title: String, val body: String)
     val steps = remember {
         listOf(
-            Step("قدم ۱ — چرا این روش؟", "گوگل اسکریپت یک وب‌اپ رایگان در حساب گوگل خودتان است. برنامهٔ شما هر درخواست HTTPS را به جای مستقیم، داخل همان اسکریپت اجرا می‌کند. چشم‌انداز شبکه: «TLS به یک سرور گوگل با SNI=www.google.com» — برای DPIهای ایران/چین عادی است و رد می‌شود."),
+            Step("قدم ۱ — چرا این روش؟", "این روش فقط درخواست‌های HTTP و HTTPS سازگار را به اسکریپت حساب شما می‌فرستد. محتوای این درخواست‌ها در اسکریپت قابل خواندن است."),
             Step("قدم ۲ — وارد script.google.com شوید", "با حساب گوگل خودتان وارد https://script.google.com شوید. اگر در حال حاضر فیلتر است، یک‌بار با اینترنتِ آزاد (یا یک VPN موقت فقط برای همین صفحه) باز کنید؛ بعد از نصب دیگر لازم نیست — برنامه فقط شناسهٔ استقرار را می‌خواند."),
             Step("قدم ۳ — پروژهٔ جدید", "«پروژه جدید» (New project) را بزنید. یک فایل Code.gs با نمونهٔ myFunction باز می‌شود. تمام محتوای آن را پاک کنید."),
             Step("قدم ۴ — کد ما را بچسبانید", "به برنامهٔ Aimobix برگردید و دکمهٔ «کپی کد اسکریپت» را بزنید (پایین همین راهنما). بعد در ویرایشگر گوگل، Ctrl/Cmd+V کنید. کل فایل باید دقیقاً همین کد باشد."),
-            Step("قدم ۵ — رمز AUTH_KEY را عوض کنید", "خط اول کد:\nconst AUTH_KEY = \"CHANGE_ME…\"\n\nرا به یک رمز طولانیِ خودتان (حروف+عدد، حداقل ۲۰ کاراکتر) تغییر دهید. همین رمز را در قدم ۹ وارد برنامه می‌کنید. رمز را جایی یادداشت کنید — گم شود یعنی اسکریپت بلااستفاده می‌شود."),
+            Step("قدم ۵ — رمز AUTH_KEY را عوض کنید", "مقدار متغیر var AUTH_KEY\n\nرا به یک رمز طولانیِ خودتان (حروف+عدد، حداقل ۲۰ کاراکتر) تغییر دهید. همین رمز را در قدم ۹ وارد برنامه می‌کنید. رمز را جایی یادداشت کنید — گم شود یعنی اسکریپت بلااستفاده می‌شود."),
             Step("قدم ۶ — ذخیره و «استقرار»", "Ctrl/Cmd+S را بزنید. بعد بالا سمت راست: «استقرار» (Deploy) ← «استقرار جدید» (New deployment)."),
             Step("قدم ۷ — نوع استقرار", "کنار «انتخاب نوع» (Select type) روی چرخ‌دنده ⚙ بزنید و «برنامهٔ وب» (Web app) را انتخاب کنید.\n\nتنظیمات:\n• Execute as → «من» (Me)\n• Who has access → «هر کسی» (Anyone)\n\nبعد «استقرار» (Deploy) را بزنید."),
-            Step("قدم ۸ — اجازهٔ دسترسی", "گوگل می‌پرسد: «Google hasn't verified this app».\nروی «Advanced» بزنید ← «Go to … (unsafe)» ← «Allow».\nاین فقط برای اسکریپت خودتان است؛ اسکریپت فقط همان چیزی را می‌خواند که برنامه بفرستد."),
+            Step("قدم ۸ — اجازهٔ دسترسی", "کد و مجوزهای درخواستی را بررسی کنید. فقط به پروژهٔ خودتان و در صورت اعتماد مجوز بدهید."),
             Step("قدم ۹ — شناسهٔ استقرار را بردارید", "بعد از استقرار، گوگل یک آدرس می‌دهد:\nhttps://script.google.com/macros/s/AKfyc…/exec\n\nشناسهٔ AKfyc… را کپی کنید: در برنامه ← تنظیمات متد «گوگل اسکریپت» ← «+ افزودن رله» ← لینک یا شناسه را بچسبانید + همان رمز AUTH_KEY ← «افزودن» ← بعد ردیف ← دکمهٔ «تست». باید بنویسد ✅ درست شد."),
-            Step("قدم ۱۰ — نصب گواهی CA (برای https)", "در برنامه دکمهٔ «📤 خروجی گواهی» را بزنید؛ فایل aimobix-relay-ca.crt در پوشهٔ Download ذخیره می‌شود (یا دکمهٔ کپی را بزنید). بعد:\n\n۱) تنظیمات گوشی ← «امنیت و حریم خصوصی»\n۲) «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی»\n۳) «گواهی CA» ← فایل را انتخاب کنید ← تأیید\n\nبدون این قدم، سایت‌ها با خطای «اتصال خصوصی نیست» باز می‌شوند."),
-            Step("قدم ۱۱ — اتصال", "در صفحهٔ اصلی Aimobix، متد «گوگل اسکریپت» را انتخاب کنید و دکمهٔ اتصال را بزنید.\n\nبرنامه خودش: آی‌پی‌های پاسخ‌گوی گوگل را روی اینترنت شما اسکن می‌کند ← سریع‌ترین را انتخاب می‌کند ← ترافیک را از رلهٔ شما عبور می‌دهد.\n\nاگر «تست رله» سبز بود ولی متصل نشد: «🔍 اسکن آی‌پی‌های گوگل» را بزنید؛ اگر آی‌پی‌ای نیافت، فرانت‌دامین را عوض کنید (drive.google.com یا translate.google.com)."),
-            Step("قدم ۱۲ — نکته‌های حرفه‌ای", "• چند رله بسازید (۲–۳ حساب گوگل/استقرار) و همه را در برنامه اضافه کنید: کوتا تقسیم می‌شود و اگر یکی مرد، بقیه می‌مانند.\n• سقف هر رلهٔ شخصی ≈ ۲۰هزار درخواست در روز. برای مرور عادتی کافی است؛ پخش ویدیو زیاد مصرف می‌کند.\n• اپ‌های بانکی و Pin‌شده کار نمی‌کنند — این محدودیتِ معماری اپز اسکریپت است، نه باگ برنامه.\n• اگر IP عوض شد یا کند شد: اسکن را تکرار کنید."),
+            Step("قدم ۱۰ — نصب گواهی CA (برای https)", "در برنامه دکمهٔ «📤 خروجی گواهی» را بزنید؛ محل ذخیرهٔ فایل aimobix-relay-ca.crt را انتخاب کنید. بعد:\n\n۱) تنظیمات گوشی ← «امنیت و حریم خصوصی»\n۲) «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی»\n۳) «گواهی CA» ← فایل را انتخاب کنید ← تأیید\n\nبدون این قدم، سایت‌ها با خطای «اتصال خصوصی نیست» باز می‌شوند."),
+            Step("قدم ۱۱ — اتصال", "رله را تست کنید و وضعیت گواهی را بررسی کنید. سپس در صفحهٔ اصلی روی اتصال بزنید. موفقیت تست رله به معنی پذیرش گواهی در همهٔ برنامه‌ها نیست."),
+            Step("قدم ۱۲ — نکته‌های حرفه‌ای", "سهمیه به حساب گوگل وابسته است. چند استقرار در یک حساب سهمیه را افزایش نمی‌دهد. برای UDP یا برنامه‌هایی که گواهی کاربر را نمی‌پذیرند، یک متد دیگر انتخاب کنید."),
         )
     }
     var index by remember { mutableStateOf(0) }

@@ -57,7 +57,7 @@ object GoogleScriptStore {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val d = normalizeDeploymentId(o.optString("d"))
-                val k = o.optString("k").trim()
+                val k = o.optString("k")
                 if (d.isNotBlank() && k.isNotBlank()) {
                     out += GoogleScriptRelay(
                         id = o.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
@@ -90,8 +90,10 @@ object GoogleScriptStore {
             deploymentId = normalizeDeploymentId(deploymentIdRaw),
             authKey = normalizeAuthKey(authKeyRaw),
         )
-        require(relay.deploymentId.isNotBlank()) { "شناسهٔ استقرار خالی است" }
-        require(relay.authKey.isNotBlank()) { "رمز کلید خالی است" }
+        require(relay.deploymentId.isNotBlank()) { "شناسهٔ استقرار یا لینک /exec معتبر نیست" }
+        require(relay.authKey.isNotBlank() && relay.authKey != "CHANGE_ME_TO_A_STRONG_SECRET") {
+            "ابتدا AUTH_KEY اختصاصی را در اسکریپت تنظیم کنید"
+        }
         val list = relays(context).toMutableList()
         list.removeAll { it.deploymentId == relay.deploymentId }
         list += relay
@@ -137,8 +139,6 @@ object GoogleScriptStore {
         saveRelays(context, list)
     }
 
-    fun hasRelays(context: Context): Boolean = activeRelays(context).isNotEmpty()
-
     // ── Google edge IP pool ─────────────────────────────────────────────
 
     fun workingIps(context: Context): List<String> {
@@ -157,22 +157,41 @@ object GoogleScriptStore {
 
     /** User-pinned single IP; empty = rotate across the scanned pool (falls back to defaults). */
     fun pinnedIp(context: Context): String = prefs(context).getString(KEY_PINNED_IP, "") ?: ""
-    fun setPinnedIp(context: Context, ip: String) =
+    fun validPin(raw: String): Boolean {
+        val value = raw.trim()
+        if (value.isEmpty()) return true
+        if (':' in value) return value.matches(Regex("[a-fA-F0-9:]+")) &&
+            runCatching { java.net.InetAddress.getByName(value) is java.net.Inet6Address }.getOrDefault(false)
+        val parts = value.split('.')
+        return parts.size == 4 && parts.all {
+            it.matches(Regex("0|[1-9][0-9]{0,2}")) && it.toInt() <= 255
+        }
+    }
+
+    fun setPinnedIp(context: Context, ip: String): Boolean {
+        if (!validPin(ip)) return false
         prefs(context).edit().putString(KEY_PINNED_IP, ip.trim()).apply()
+        return true
+    }
 
     fun frontDomain(context: Context): String =
         normalizeFrontDomain(prefs(context).getString(KEY_FRONT_DOMAIN, DEFAULT_FRONT_DOMAIN) ?: DEFAULT_FRONT_DOMAIN)
             .ifBlank { DEFAULT_FRONT_DOMAIN }
 
-    fun setFrontDomain(context: Context, domain: String) {
+    fun setFrontDomain(context: Context, domain: String): Boolean {
         val clean = normalizeFrontDomain(domain)
-        prefs(context).edit().putString(KEY_FRONT_DOMAIN, clean.ifBlank { DEFAULT_FRONT_DOMAIN }).apply()
+        if (clean.isEmpty()) return false
+        if (clean != frontDomain(context)) {
+            prefs(context).edit().putString(KEY_FRONT_DOMAIN, clean)
+                .remove(KEY_WORKING_IPS).remove(KEY_SCAN_LAST_MS).apply()
+        }
+        return true
     }
 
     /** IPs the tunnel may dial right now, in rotation order. Never empty. */
     fun activeIpPool(context: Context): List<String> {
         val pinned = pinnedIp(context)
-        if (pinned.isNotBlank()) return listOf(pinned)
+        if (pinned.isNotBlank() && validPin(pinned)) return listOf(pinned)
         val scanned = workingIps(context)
         return if (scanned.isNotEmpty()) scanned else KNOWN_GOOGLE_FRONTEND_IPS
     }
@@ -188,34 +207,28 @@ object GoogleScriptStore {
     /** Accepts "AKfyc..." or a full /exec URL and returns the bare deployment id. */
     fun normalizeDeploymentId(raw: String): String {
         val text = raw.trim()
-        Regex("/macros/s/([A-Za-z0-9_\\-]+)").find(text)?.let { return it.groupValues[1] }
-        // Strip anything that is not a valid Apps Script id character.
-        return buildString {
-            for (c in text) {
-                if (c.isLetterOrDigit() && c.code < 128 || c == '_' || c == '-') append(c)
-            }
-        }
+        val id = if (text.startsWith("https://")) {
+            val uri = runCatching { java.net.URI(text) }.getOrNull() ?: return ""
+            if (uri.host != "script.google.com" || uri.userInfo != null || uri.port != -1) return ""
+            Regex("/macros/(?:s|u/[0-9]+/s)/([A-Za-z0-9_-]+)/exec/?")
+                .matchEntire(uri.rawPath.orEmpty())?.groupValues?.get(1) ?: return ""
+        } else text
+        return id.takeIf { it.matches(Regex("AKfy[A-Za-z0-9_-]+")) }.orEmpty()
     }
 
-    /** Persian/Arabic digits become Latin; quotes, spaces and invisible chars are dropped. */
-    fun normalizeAuthKey(raw: String): String = buildString {
-        for (c in raw.trim()) {
-            when {
-                c in '۰'..'۹' -> append('0' + (c - '۰'))
-                c in '٠'..'٩' -> append('0' + (c - '٠'))
-                c == '\u200c' || c == '\u200f' || c == '\u200e' || c == '\ufeff' -> Unit
-                c == ' ' || c == '\t' || c == '\n' || c == '\r' -> Unit
-                c.code in 33..126 && c !in "\"'\\" -> append(c)
-            }
-        }
-    }
+    // Apps Script checks exact equality. Never rewrite punctuation, spaces or digits.
+    fun normalizeAuthKey(raw: String): String = if (raw.isBlank()) "" else raw
 
-    /** "https://Sub.Example.com/path?q=1 " -> "sub.example.com" (empty when nothing usable). */
     fun normalizeFrontDomain(raw: String): String {
-        var text = raw.trim().lowercase()
-        text = text.removePrefix("https://").removePrefix("http://")
-        text = text.substringBefore('/').substringBefore('?').substringBefore(':')
-        return text.filter { it.isLetterOrDigit() || it == '.' || it == '-' }
+        val text = raw.trim().lowercase()
+        val uri = runCatching {
+            java.net.URI(if ("://" in text) text else "https://$text")
+        }.getOrNull() ?: return ""
+        if (uri.scheme != "https" || uri.userInfo != null || uri.port !in listOf(-1, 443)) return ""
+        val host = uri.host ?: return ""
+        // This hostname authenticates the recipient of the relay payload.
+        return host.takeIf { it == "google.com" || it.endsWith(".google.com") ||
+            it.endsWith(".googleapis.com") } ?: ""
     }
 
     private fun prefs(context: Context) =

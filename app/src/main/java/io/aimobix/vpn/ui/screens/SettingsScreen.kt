@@ -553,7 +553,7 @@ fun SettingsScreen(
             title = copy.adBlockSectionTitle,
             summary = when {
                 !adBlockSupported && caps.hasBuiltInAdFilter ->
-                    if (settings.language == AppLanguage.FA) "قفل · NetShield" else "Locked · NetShield"
+                    "NetShield · ${settings.protonSettings.netShieldLevel}"
                 !adBlockSupported ->
                     if (settings.language == AppLanguage.FA) "پشتیبانی نمی‌شود" else "Unsupported"
                 settings.blockAds -> String.format(Locale.US, "%,d", adStatus.totalDomains)
@@ -667,6 +667,9 @@ fun SettingsScreen(
             expanded = secDns,
             onToggle = { secDns = !secDns },
         ) {
+            val manualMtu = settings.protonSettings.mtuOverride.takeIf {
+                settings.selectedMethodId == "proton" && it > 0
+            }
             if (caps.supportsAutoMtu) Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -677,9 +680,15 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(text = copy.mtuAutoLabel, fontSize = 11.5.sp, color = AimobixColors.TextSecondary)
+                Text(text = if (manualMtu != null) "MTU" else copy.mtuAutoLabel, fontSize = 11.5.sp, color = AimobixColors.TextSecondary)
                 Text(
-                    text = if (vpnState.activeMethodId == settings.selectedMethodId && vpnState.lastAutoMtu > 0) "${vpnState.lastAutoMtu} B" else "Auto",
+                    text = when {
+                        manualMtu != null -> "$manualMtu B"
+                        vpnState.phase == io.aimobix.vpn.model.ConnectionPhase.CONNECTED &&
+                            vpnState.activeMethodId == settings.selectedMethodId && vpnState.lastAutoMtu > 0 ->
+                            "${vpnState.lastAutoMtu} B"
+                        else -> "Auto"
+                    },
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
@@ -704,7 +713,7 @@ fun SettingsScreen(
                         accent = AimobixColors.AmberMid,
                         enabled = modeSupported,
                         onClick = {
-                            if (!modeSupported) return@FilterChipPill
+                            if (!modeSupported || mode == settings.dnsConfig.mode) return@FilterChipPill
                             customError = null
                             val nextPreset = if (mode == DnsMode.AUTO) {
                                 DnsConfigHelper.AUTO_ID

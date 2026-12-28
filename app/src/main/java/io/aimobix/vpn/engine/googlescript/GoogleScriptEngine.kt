@@ -62,24 +62,32 @@ class GoogleScriptEngine : VpnMethodEngine {
         val context = vpnService.applicationContext
 
         // Fail fast with an actionable message instead of a tunnel that carries nothing.
-        if (!GoogleScriptStore.hasRelays(context)) {
+        val configured = GoogleScriptStore.relays(context)
+        if (configured.isEmpty()) {
             throw EngineConfigurationException(
                 "هیچ رلهٔ گوگل اسکریپت تنظیم نشده. از تنظیمات همین متد یک رله اضافه کنید و «تست رله» را بزنید.",
             )
         }
         // Preflight: at least one configured relay must answer *now* — otherwise the user
         // sees a "connected" state with zero traffic. Deterministic problem → no retry loop.
-        val relays = GoogleScriptStore.relays(context)
+        val now = System.currentTimeMillis()
+        val relays = configured.filter { it.cooldownUntilMs <= now }.sortedByDescending { it.lastOkMs }
+        if (relays.isEmpty()) throw EngineConfigurationException(
+            "همهٔ رله‌ها موقتاً غیرفعال‌اند. تنظیمات را بررسی و «تست رله» را اجرا کنید.",
+        )
+        var pingMs = -1L
         val sni = GoogleScriptStore.frontDomain(context)
         var preflightOk: GoogleScriptRelay? = null
         for (relay in relays.take(3)) {
             val ip = GoogleScriptStore.nextActiveIp(context)
+            val startedAt = System.nanoTime()
             val result = withTimeoutOrNull(18_000) {
                 withContext(Dispatchers.IO) { RelayClient.probe(context, relay, ip, sni) }
             }
             when (result) {
                 is RelayResult.Success -> {
                     GoogleScriptStore.markRelayOk(context, relay)
+                    pingMs = (System.nanoTime() - startedAt) / 1_000_000L
                     preflightOk = relay
                     break
                 }
@@ -137,7 +145,7 @@ class GoogleScriptEngine : VpnMethodEngine {
         check(Tun2Socks.running) { "hev-socks5-tunnel stopped during startup" }
         running.set(true)
         ConnectTrace.record("Google Script: relay ${preflightOk.deploymentId.take(10)}… متصل شد — ${GoogleScriptStore.activeIpPool(context).size} آی‌پی در چرخش")
-        VpnStateBus.updatePingMs(measureRelayPing(context))
+        VpnStateBus.updatePingMs(pingMs)
     }
 
     override suspend fun stop() {
@@ -191,18 +199,6 @@ class GoogleScriptEngine : VpnMethodEngine {
             is RelayResult.QuotaExhausted -> Result.failure(IllegalStateException("relay quota exceeded"))
             is RelayResult.Failure -> Result.failure(IllegalStateException(result.detail))
         }
-    }
-
-    /** One relay round-trip timing in ms, or -1. */
-    private suspend fun measureRelayPing(context: Context): Long {
-        val relay = GoogleScriptStore.nextRelay(context) ?: return -1
-        val ip = GoogleScriptStore.nextActiveIp(context)
-        val sni = GoogleScriptStore.frontDomain(context)
-        val start = System.nanoTime()
-        val result = withTimeoutOrNull(15_000) {
-            withContext(Dispatchers.IO) { RelayClient.probe(context, relay, ip, sni) }
-        }
-        return if (result is RelayResult.Success) (System.nanoTime() - start) / 1_000_000 else -1L
     }
 
     private fun hevConfig(port: Int) = """

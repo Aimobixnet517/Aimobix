@@ -25,6 +25,10 @@ enum class ProtonProtocol(
     }
 }
 
+/** Only fields sent in the certificate Features object trigger a refresh. */
+internal fun ProtonSettings.certificateOptions(): String =
+    "${netShieldLevel.coerceIn(0, 2)}:$moderateNat:$vpnAccelerator"
+
 data class ProtonSession(
     val uid: String = "",
     val authToken: String = "",
@@ -46,7 +50,12 @@ data class ProtonSession(
     val maxTier: Int = 0,
     val ovpnCaCertPem: String = "",
     val ovpnTlsCryptPem: String = "",
+    val requestedCertOptions: String = "",
+    val certUsedDefaults: Boolean = false,
 ) {
+    fun needsCertificate(settings: ProtonSettings): Boolean =
+        !hasValidCert || requestedCertOptions != settings.certificateOptions()
+
     val isLoggedIn: Boolean get() = uid.isNotBlank() && authToken.isNotBlank()
     val hasKeyPair: Boolean get() = clientPrivateKey.isNotBlank() && clientPublicKey.isNotBlank()
     val hasEd25519Identity: Boolean
@@ -256,6 +265,7 @@ data class ProtonAccountSummary(
 )
 
 data class ProtonUiState(
+    val certUsedDefaults: Boolean = false,
     val isLoggedIn: Boolean = false,
     val isSyncing: Boolean = false,
     val accountHint: String = "",

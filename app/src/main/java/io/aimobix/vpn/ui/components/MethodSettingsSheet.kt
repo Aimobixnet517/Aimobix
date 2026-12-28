@@ -419,6 +419,13 @@ fun MethodSettingsSheet(
                             }
                         }
 
+                        if (protonState.isLoggedIn && protonState.certUsedDefaults) {
+                            Text(
+                                if (isFa) "گواهی فعلی با تنظیمات پیش‌فرض صادر شده است. برای درخواست دوبارهٔ گزینه‌ها «تمدید گواهی» را بزنید."
+                                else "The current certificate uses server defaults. Renew it to request your options again.",
+                                color = AimobixColors.AmberGold, fontSize = 11.sp,
+                            )
+                        }
                         // NetShield (sent in WG cert Features & OpenVPN profile)
                         Column(
                             modifier = Modifier
@@ -453,8 +460,8 @@ fun MethodSettingsSheet(
                                 }
                             }
                             Text(
-                                text = if (isFa) "پس از تغییر، برای اعمال آنی روی WireGuard دکمه «تمدید گواهی» را بزنید."
-                                else "Sent in WG certificate Features & .ovpn; tap Renew Cert to apply immediately.",
+                                text = if (isFa) "تغییرات در اتصال بعدی WireGuard با گواهی حساب پروتون درخواست می‌شوند."
+                                else "Changed options are requested on the next Proton account WireGuard connection.",
                                 fontSize = 10.sp,
                                 color = AimobixColors.TextSecondary,
                             )
@@ -462,8 +469,8 @@ fun MethodSettingsSheet(
 
                         MethodToggleCard(
                             title = if (isFa) "شتاب‌دهنده VPN (SplitTCP)" else "VPN Accelerator (SplitTCP)",
-                            subtitle = if (isFa) "در Features گواهی WireGuard ارسال می‌شود (پس از تغییر «تمدید گواهی» بزنید)"
-                            else "Sent in WireGuard certificate Features (tap Renew Cert to apply)",
+                            subtitle = if (isFa) "در اتصال بعدی با گواهی WireGuard درخواست می‌شود"
+                            else "Requested with the WireGuard certificate on reconnect",
                             checked = protonSettings.vpnAccelerator,
                             onCheckedChange = { onUpdateProtonSettings(protonSettings.copy(vpnAccelerator = it)) },
                         )
@@ -707,6 +714,12 @@ fun MethodSettingsSheet(
                         var ipVersion by remember { mutableStateOf(mozillaSettings.ipVersion) }
 
                         fun saveAll(showToast: Boolean = true) {
+                            val relayUri = runCatching { java.net.URI(relayDraft.trim()) }.getOrNull()
+                            if (relayOn && (relayUri?.scheme != "https" || relayUri.host.isNullOrBlank() || relayUri.userInfo != null)) {
+                                relayOn = false
+                                Toast.makeText(ctx, if (isFa) "برای فعال کردن رله ابتدا آدرس HTTPS معتبر وارد کنید."
+                                    else "Enter a valid HTTPS URL before enabling the relay.", Toast.LENGTH_LONG).show()
+                            }
                             onUpdateMozillaSettings(
                                 mozillaSettings.copy(
                                     relayEnabled = relayOn,

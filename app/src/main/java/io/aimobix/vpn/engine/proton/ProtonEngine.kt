@@ -316,11 +316,11 @@ class ProtonEngine : VpnMethodEngine {
             // Guarantee a genuine Ed25519 certificate is registered BEFORE trying WireGuard handshake.
             if (!target.isCustomImported) {
                 session = ProtonApiClient.ensureKeyPair(session, persist = true)
-                if (!session.hasValidCert) {
+                if (session.needsCertificate(policy.protonSettings)) {
                     VpnStateBus.updateDetail("Registering Proton WireGuard certificate…")
                     val (updated, err) = ProtonApiClient.registerCertificate(session, policy.protonSettings)
                     session = updated
-                    if (!session.hasValidCert) {
+                    if (session.needsCertificate(policy.protonSettings)) {
                         throw IllegalStateException(
                             err ?: "Proton WireGuard certificate not registered — sign in again via Proton WebView"
                         )
@@ -961,13 +961,13 @@ class ProtonEngine : VpnMethodEngine {
                         var wireGuardSession = session
                         if (!target.isCustomImported) {
                             wireGuardSession = ProtonApiClient.ensureKeyPair(wireGuardSession, persist = true)
-                            if (!wireGuardSession.hasValidCert) {
+                            if (wireGuardSession.needsCertificate(currentPolicy.protonSettings)) {
                                 val (updated, error) = ProtonApiClient.registerCertificate(
                                     wireGuardSession,
                                     currentPolicy.protonSettings,
                                 )
                                 wireGuardSession = updated
-                                if (!wireGuardSession.hasValidCert) {
+                                if (wireGuardSession.needsCertificate(currentPolicy.protonSettings)) {
                                     throw IllegalStateException(error ?: "Proton WireGuard certificate is not registered")
                                 }
                             }

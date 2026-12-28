@@ -485,14 +485,18 @@ object ProtonApiClient {
                 origin, candidate.uid, version,
                 buildCertificateRequestJson(candidate.ed25519PublicPem, candidate.deviceName, features),
             )
+            var omitted = protonSettings == null
             var res = send(protonSettings)
-            if (res != null && (res.status == 400 || res.status == 422) && protonSettings != null) res = send(null)
+            if (res != null && (res.status == 400 || res.status == 422) && protonSettings != null) {
+                omitted = true
+                res = send(null)
+            }
             if (res != null) {
                 val error = runCatching { JSONObject(res.body) }.getOrNull()
                 if (ProtonCertificateRecoveryPolicy.isFingerprintConflict(
                         res.status, error?.optInt("Code") ?: 0, error?.optString("Error").orEmpty())) {
                     candidate = ensureKeyPair(active.copy(ed25519SeedBase64 = "", ed25519PublicPem = ""), persist = false)
-                    res = send(null)
+                    res = send(if (omitted) null else protonSettings)
                 }
             }
             if (res == null) {
@@ -505,6 +509,8 @@ object ProtonApiClient {
                     active = candidate.copy(
                         authToken = ProtonWebCertificate.accessToken(origin, candidate.uid) ?: candidate.authToken,
                         certRegistered = true,
+                        requestedCertOptions = protonSettings?.certificateOptions().orEmpty(),
+                        certUsedDefaults = omitted,
                         certificateId = parsed.second.ifBlank { candidate.certificateId },
                         certExpiresAtEpochMs = parsed.third,
                     )
@@ -614,6 +620,8 @@ object ProtonApiClient {
                         if (parsed.first) {
                             active = candidate.copy(
                                 certRegistered = true,
+                                requestedCertOptions = protonSettings?.certificateOptions().orEmpty(),
+                                certUsedDefaults = omitFeatures,
                                 certificateId = parsed.second.ifBlank { candidate.certificateId },
                                 certExpiresAtEpochMs = parsed.third,
                             )
@@ -667,6 +675,8 @@ object ProtonApiClient {
         sampleOvpnText: String = "",
         certJson: String = "",
         certHttpStatus: Int = 0,
+        requestedCertOptions: String = "",
+        certUsedDefaults: Boolean = true,
         appVersionUsed: String = "",
         userEmail: String = "",
     ): SyncResult = withContext(Dispatchers.IO) {
@@ -699,6 +709,8 @@ object ProtonApiClient {
                 if (ok) {
                     activeSession = activeSession.copy(
                         certRegistered = true,
+                        requestedCertOptions = requestedCertOptions,
+                        certUsedDefaults = certUsedDefaults,
                         certificateId = serial.ifBlank { activeSession.certificateId },
                         certExpiresAtEpochMs = if (expMs > 0L) expMs else activeSession.certExpiresAtEpochMs,
                     )
@@ -804,6 +816,7 @@ object ProtonApiClient {
             ProtonStore.updateSyncStatus(syncing = true, status = "Registering WireGuard certificate…")
             var activeBase = API_BASE_URLS.first()
             var certJson = ""
+            var certUsedDefaults = false
             var certStatus = 0
             val certBody = buildCertificateRequestJson(activeSession.ed25519PublicPem, activeSession.deviceName, protonSettings)
             val certBodyFallback = buildCertificateRequestJson(activeSession.ed25519PublicPem, activeSession.deviceName, null)
@@ -824,7 +837,8 @@ object ProtonApiClient {
                 } catch (_: Throwable) {
                     continue
                 }
-                if (res.code == 400 || res.code == 422) {
+                certUsedDefaults = res.code == 400 || res.code == 422
+                if (certUsedDefaults) {
                     val retryReq = req.newBuilder().post(certBodyFallback.toRequestBody(JSON_MEDIA)).build()
                     res = runCatching { executeCancellable(retryReq) }.getOrDefault(res)
                 }
@@ -944,6 +958,8 @@ object ProtonApiClient {
                 sampleOvpnText = sampleOvpn,
                 certJson = certJson,
                 certHttpStatus = certStatus,
+                requestedCertOptions = protonSettings.certificateOptions(),
+                certUsedDefaults = certUsedDefaults,
                 appVersionUsed = usedVer,
             )
         } catch (ce: CancellationException) {
