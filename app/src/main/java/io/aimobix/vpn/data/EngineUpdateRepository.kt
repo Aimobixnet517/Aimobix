@@ -77,6 +77,7 @@ class EngineUpdateRepository(
             val rawManifest = String(Base64.decode(contentBase64, Base64.DEFAULT), Charsets.UTF_8)
 
             val verified = verifyPayloadChecksum(rawManifest)
+            check(verified) { "Invalid engine manifest checksum" }
             val baselineCommit = readBundledManifestJson()?.let {
                 runCatching { JSONObject(it).getJSONObject("engine").optString("upstreamCommit") }.getOrNull()
             }.orEmpty()

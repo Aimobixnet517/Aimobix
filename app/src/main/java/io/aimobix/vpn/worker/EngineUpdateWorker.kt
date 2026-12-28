@@ -25,8 +25,8 @@ class EngineUpdateWorker(
         if (!app.preferencesStore.settings.value.dailyEngineSync) {
             return Result.success()
         }
-        val result = app.engineUpdateRepository.syncDailyManifest()
-        return if (result.lastCheckError == null) Result.success() else Result.retry()
+        InternalUpdate.run(app)
+        return Result.success()
     }
 
     companion object {

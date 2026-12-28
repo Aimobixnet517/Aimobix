@@ -166,26 +166,6 @@ internal fun GoogleScriptSettingsPanel(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        PanelCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("برنامه‌ها و وب با موزیلا", fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                    color = AimobixColors.TextPrimary, modifier = Modifier.weight(1f))
-                androidx.compose.material3.Switch(
-                    checked = hybrid,
-                    enabled = testingId.isEmpty() && !scanning,
-                    onCheckedChange = {
-                        GoogleScriptStore.setHybrid(context, it)
-                        refresh()
-                    },
-                )
-            }
-            Text(if (hybrid)
-                "HTTP روی پورت ۸۰ از اسکریپت شما می‌گذرد. HTTPS، سایر اتصال‌های TCP و UDP به موزیلا سپرده می‌شوند. IP نمایش‌داده‌شده مربوط به موزیلاست. به حساب موزیلا نیاز دارید و نصب گواهی لازم نیست."
-            else
-                "حالت وب فقط HTTP و HTTPS سازگار را پوشش می‌دهد. برای برنامه‌ها، حالت ترکیبی را روشن کنید. در هر دو حالت، برنامه‌های مستثنا از VPN خارج‌اند.",
-                fontSize = 11.sp, color = AimobixColors.TextSecondary)
-            Text("پس از تغییر حالت دوباره وصل شوید.", fontSize = 11.sp, color = AimobixColors.AmberGold)
-        }
 
         // ── وضعیت کلی ───────────────────────────────────────────
         PanelCard {

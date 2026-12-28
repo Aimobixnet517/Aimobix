@@ -294,6 +294,7 @@ fun SettingsScreen(
             }
         }
 
+        io.aimobix.vpn.ui.components.UpdatePanel()
         val connected = vpnState.phase == io.aimobix.vpn.model.ConnectionPhase.CONNECTED
         val fa = settings.language == AppLanguage.FA
         val currentName = MethodRegistry.descriptorFor(vpnState.activeMethodId).localizedName(settings.language)

@@ -5,6 +5,14 @@ Based on the ELF hash-table-aware Mozilla shad­er in ci-build.yml. Output is
 written atomically only after the native and Java contract checks pass.
 """
 import os, sys, zipfile, struct, traceback, tempfile, shutil
+psiphon = "--psiphon" in sys.argv
+if psiphon:
+    sys.argv.remove("--psiphon")
+namespace = "px" if psiphon else "pt"
+prefix = ("Java_" + namespace + "_").encode()
+package = (namespace + "/").encode()
+library = b"psigo" if psiphon else b"ptpgo"
+so_name = "lib" + library.decode() + ".so"
 summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
 def summary(msg):
     if summary_path:
@@ -238,7 +246,7 @@ def elf_verify(path):
         problems.append('%s: dlsym miss after hash rebuild: %s' % (path, miss[:8]))
     if elf_dlsym(path, b'Java_go_Seq_init'):
         problems.append('%s: old Java_go_Seq_init still resolvable' % path)
-    if b'Java_pt_Seq_init' in names and not elf_dlsym(path, b'Java_pt_Seq_init'):
+    if (prefix + b'Seq_init') in names and not elf_dlsym(path, (prefix + b'Seq_init')):
         problems.append('%s: Java_pt_Seq_init NOT resolvable after hash conversion' % path)
     return problems
 
@@ -273,14 +281,14 @@ try:
         if os.path.isfile(rules):
             with open(rules, "rb") as f:
                 data = f.read()
-            data = data.replace(b" go.**", b" pt.**")
+            data = data.replace(b" go.**", (" " + namespace + ".**").encode())
             with open(rules, "wb") as f:
                 f.write(data)
 
     # Always retain the dynamically bound runtime and the generated PT API.
     with open(os.path.join(tmp, "proguard.txt"), "ab") as f:
-        f.write(b"\n-keep class pt.** { *; }\n-keep interface pt.** { *; }\n"
-                b"-keep class IPtProxy.** { *; }\n-keep interface IPtProxy.** { *; }\n")
+        for path in ([namespace, "psi", "ca.psiphon"] if psiphon else [namespace, "IPtProxy"]):
+            f.write(f"\n-keep class {path}.** {{ *; }}\n-keep interface {path}.** {{ *; }}\n".encode())
 
     # 1) Native libs: gomobile writes them under jni/<abi>/ (AGP normalizes
     #    to lib/ at merge time, which is why both aars collided there).
@@ -292,7 +300,7 @@ try:
         for abi in sorted(os.listdir(d)):
             src = os.path.join(d, abi, "libgojni.so")
             if os.path.exists(src):
-                os.rename(src, os.path.join(d, abi, "libptpgo.so"))
+                os.rename(src, os.path.join(d, abi, so_name))
                 renamed_abis.append(base + "/" + abi)
 
     # 2) classes.jar: package `go` (gobind support class go.Seq) is
@@ -305,27 +313,27 @@ try:
     out_entries = []
     for name, data in entries:
         if name.startswith("go/"):
-            name = "pt/" + name[3:]
+            name = namespace + "/" + name[3:]
             renamed_classes.append(name)
         if name.endswith(".class"):
             if b"gojni" in data:
                 gojni_classes.append(name)
-                data = data.replace(b"gojni", b"ptpgo")
+                data = data.replace(b"gojni", library)
             # whole package: go/Seq, go/Universe, go/Universe$proxy...
-            data = data.replace(b"go/", b"pt/")
+            data = data.replace(b"go/", package)
             if b"gojni" in data:
                 problems.append("class %s still references gojni after shade" % name)
             if b"go/" in data:
                 problems.append("class %s still references go/ after shade" % name)
         elif name == "proguard.txt":
-            data = data.replace(b" go.**", b" pt.**")
-            if b"class pt." not in data:
+            data = data.replace(b" go.**", (" " + namespace + ".**").encode())
+            if ("class " + namespace + ".").encode() not in data:
                 problems.append("proguard.txt has no pt keep rule after shade")
         out_entries.append((name, data))
-    seq_cls = [(n, d) for n, d in out_entries if n == "pt/Seq.class"]
+    seq_cls = [(n, d) for n, d in out_entries if n == namespace + "/Seq.class"]
     if not seq_cls:
         problems.append("pt/Seq.class missing after shade")
-    elif b"ptpgo" not in seq_cls[0][1]:
+    elif library not in seq_cls[0][1]:
         problems.append("pt/Seq.class does not call loadLibrary(ptpgo)")
     with zipfile.ZipFile(cj, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in out_entries:
@@ -339,21 +347,21 @@ try:
         if not os.path.isdir(d):
             continue
         for abi in sorted(os.listdir(d)):
-            sp = os.path.join(d, abi, "libptpgo.so")
+            sp = os.path.join(d, abi, so_name)
             if not os.path.exists(sp):
                 continue
             with open(sp, "rb") as f:
                 b = f.read()
             if b"Java_go_Seq_init" not in b:
                 problems.append("PRE: %s has no Java_go_Seq_init (gomobile export layout changed?)" % sp)
-            nb = b.replace(b"Java_go_", b"Java_pt_")
-            nb = nb.replace(b"go/", b"pt/")
-            nb = nb.replace(b"gojni", b"ptpgo")
-            if b"Java_pt_Seq_init" not in nb:
+            nb = b.replace(b"Java_go_", prefix)
+            nb = nb.replace(b"go/", package)
+            nb = nb.replace(b"gojni", library)
+            if (prefix + b"Seq_init") not in nb:
                 problems.append("POST: %s lost Java_pt_Seq_init after shade" % sp)
             if b"Java_go_" in nb:
                 problems.append("POST: %s still exports Java_go_*" % sp)
-            if b"Java_pt_Universe__1init" not in nb:
+            if (prefix + b"Universe__1init") not in nb:
                 problems.append("POST: %s lost Java_pt_Universe__1init after shade" % sp)
             with open(sp, "wb") as f:
                 f.write(nb)

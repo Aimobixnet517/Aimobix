@@ -265,7 +265,9 @@ fun MethodSettingsSheet(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (activeMethod.id == "tor") {
+                    UpdatePanel()
+                    if (activeMethod.id == "psiphon") PsiphonPanel()
+                    else if (activeMethod.id == "tor") {
                         TorSettingsPanel(language = language, onChanged = onTorSettingsChanged, onReconnect = onTorReconnect)
                     } else if (activeMethod.id == io.aimobix.vpn.engine.googlescript.GoogleScriptEngine.ID) {
                         GoogleScriptSettingsPanel(

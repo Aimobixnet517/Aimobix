@@ -272,7 +272,10 @@ fun AimobixRoot(
                      else ipInfo.copy(isRefreshing = true, errorMessage = null)
             if (settleDelayMs > 0L) delay(settleDelayMs)
             try {
-                val fresh = if (vpnState.phase == ConnectionPhase.CONNECTED && vpnState.activeMethodId == "tor") {
+                val fresh = if (vpnState.phase == ConnectionPhase.CONNECTED && vpnState.activeMethodId == "psiphon") {
+                    (MethodRegistry.engineFor("psiphon") as io.aimobix.vpn.engine.psiphon.PsiphonEngine).readExitIp().getOrNull()
+                        ?: IpInfo(errorMessage = "Psiphon exit IP unavailable")
+                } else if (vpnState.phase == ConnectionPhase.CONNECTED && vpnState.activeMethodId == "tor") {
                     // The app UID bypasses the VPN: query only through the Tor SOCKS listener.
                     val engine = MethodRegistry.engineFor("tor") as? io.aimobix.vpn.engine.tor.TorEngine
                     engine?.readExitIp()?.getOrNull() ?: IpInfo(errorMessage = "Tor exit IP is not available yet")
@@ -580,6 +583,10 @@ fun AimobixRoot(
                             mozillaAccountReady = mozillaAccountReady,
                             mozillaAccountCount = mozillaAccountCount,
                             onOpenMozillaAccounts = { mozAccountsOpen = true },
+                            onChainConnect = { id ->
+                                preferencesStore.setSelectedMethod(id)
+                                onRequestConnect(id, settings.smartRouting)
+                            },
                             onConnectToggle = {
                                 when (vpnState.phase) {
                                     ConnectionPhase.CONNECTED, ConnectionPhase.CONNECTING -> {

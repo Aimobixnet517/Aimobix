@@ -26,6 +26,7 @@ sealed class RelayResult(open val detail: String = "") {
 /** HTTPS client for the user's Apps Script web app. */
 object RelayClient {
     private val direct = OkHttpClient.Builder()
+        .dns(FastGoogleDns)
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)

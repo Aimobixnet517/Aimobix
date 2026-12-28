@@ -101,6 +101,7 @@ fun HomeScreen(
     copy: AimobixCopy,
     language: AppLanguage,
     onConnectToggle: () -> Unit,
+    onChainConnect: (String) -> Unit,
     onRefreshIp: () -> Unit,
     onOpenConfigs: () -> Unit,
     onOpenMethodSettings: () -> Unit,
@@ -186,7 +187,7 @@ fun HomeScreen(
                 Text(
                     text = copy.appName,
                     style = TextStyle(
-                        fontSize = 26.sp,
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 0.6.sp,
                         brush = Brush.linearGradient(
@@ -199,14 +200,15 @@ fun HomeScreen(
                     ),
                 )
 
+                io.aimobix.vpn.ui.components.ChainButton(vpnState.phase == ConnectionPhase.DISCONNECTED || hasError, onChainConnect)
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GitHubGlassIcon(size = 40.dp, onClick = onGitHubClick)
-                        TelegramGlassIcon(size = 40.dp, onClick = onTelegramClick)
-                        YouTubeGlassIcon(size = 40.dp, onClick = onYouTubeClick)
+                        GitHubGlassIcon(size = 31.dp, onClick = onGitHubClick)
+                        TelegramGlassIcon(size = 31.dp, onClick = onTelegramClick)
+                        YouTubeGlassIcon(size = 31.dp, onClick = onYouTubeClick)
                     }
                 }
             }
@@ -543,7 +545,7 @@ fun HomeScreen(
                 // must not substitute the app's excluded direct network route.
                 snapshot = if (
                     vpnState.activeMethodId == "tor" || vpnState.activeMethodId == "mozilla" ||
-                    vpnState.activeMethodId == "googlescript"
+                    vpnState.activeMethodId == "googlescript" || vpnState.activeMethodId == "psiphon"
                 ) telemetry.copy(currentPingMs = vpnState.lastPingMs) else telemetry,
                 isConnected = isConnected,
                 copy = copy,

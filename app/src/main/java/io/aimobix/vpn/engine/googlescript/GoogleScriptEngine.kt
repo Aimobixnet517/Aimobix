@@ -179,6 +179,7 @@ class GoogleScriptEngine : VpnMethodEngine {
     }
 
     override fun onPhysicalNetworkChanged(online: Boolean) {
+        FastGoogleDns.invalidate()
         companionEngine?.onPhysicalNetworkChanged(online)
     }
 

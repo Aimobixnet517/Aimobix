@@ -47,9 +47,12 @@ object MozillaServerList {
     /** Loads every server: live Remote Settings first, bundled snapshot as fallback. */
     fun load(context: Context, fetchRemote: Boolean = true): List<MozillaServer> {
         if (fetchRemote) {
-            runCatching { fetchRemote() }.getOrNull()?.let { remote ->
+            runCatching { refresh(context) }.getOrNull()?.let { remote ->
                 if (remote.isNotEmpty()) return remote
             }
+        }
+        context.getSharedPreferences("moz-directory",0).getString("list",null)?.let { json ->
+            runCatching { parse(json) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { return it }
         }
         return runCatching { parse(bundledJson(context)) }
             .onFailure { AppLog.warn(LogCategory.MOZILLA, "bundled snapshot unreadable: ${it.message}") }
@@ -62,7 +65,7 @@ object MozillaServerList {
         .callTimeout(FETCH_TIMEOUT_MS + 4_000L, TimeUnit.MILLISECONDS)
         .build()
 
-    private fun fetchRemote(): List<MozillaServer>? {
+    internal fun refresh(context: Context): List<MozillaServer>? {
         val request = Request.Builder().url(REMOTE_URL).get().build()
         client().newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
@@ -70,7 +73,9 @@ object MozillaServerList {
                 return null
             }
             val body = response.body?.string() ?: return null
-            return parse(body)
+            return parse(body).also { list ->
+                if (list.isNotEmpty()) context.getSharedPreferences("moz-directory",0).edit().putString("list",body).apply()
+            }
         }
     }
 

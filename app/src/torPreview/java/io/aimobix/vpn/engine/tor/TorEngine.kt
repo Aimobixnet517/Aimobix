@@ -12,6 +12,7 @@ class TorEngine : VpnMethodEngine {
     override val capabilities = MethodCapabilities(false, false, false, true, false, supportsCustomIpDns = false)
     override val isCoreBundled = false
     override suspend fun start(vpnService: VpnService, createBuilder: () -> VpnService.Builder, policy: GlobalVpnPolicy): Unit = error("Tor core is not bundled")
+    suspend fun startUpstream(vpnService: VpnService, createBuilder: () -> VpnService.Builder, policy: GlobalVpnPolicy): Int = error("Tor unavailable")
     override suspend fun stop() = Unit
     suspend fun readExitIp(): Result<io.aimobix.vpn.model.IpInfo> = Result.failure(IllegalStateException("Tor core is not bundled"))
     override suspend fun refreshConfig() = Unit

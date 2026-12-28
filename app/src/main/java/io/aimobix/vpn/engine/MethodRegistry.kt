@@ -20,6 +20,7 @@ object MethodRegistry {
         // Google Script: SNI-fronted Apps Script relay on a loopback SOCKS5,
         // bridged into the TUN by hev-socks5-tunnel (same shape as Tor).
         io.aimobix.vpn.engine.googlescript.GoogleScriptEngine(),
+        io.aimobix.vpn.engine.psiphon.PsiphonEngine(),
         // DnsScannerEngine temporarily removed from the roster (user request, 2026-12-15):
         // its classes stay in the tree, only the method entry is unregistered.
         // Future methods plug in here seamlessly without modifying UI screens.

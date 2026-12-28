@@ -82,7 +82,14 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         val acceptSlow: Boolean = false,
     )
 
-    override suspend fun start(vpnService: VpnService, createBuilder: () -> VpnService.Builder, policy: GlobalVpnPolicy) = withContext(Dispatchers.IO) {
+    override suspend fun start(vpnService: VpnService, createBuilder: () -> VpnService.Builder, policy: GlobalVpnPolicy) = startInternal(vpnService, createBuilder, policy, false)
+
+    suspend fun startUpstream(vpnService: VpnService, createBuilder: () -> VpnService.Builder, policy: GlobalVpnPolicy): Int {
+        startInternal(vpnService, createBuilder, policy, true)
+        return activeSocksPort
+    }
+
+    private suspend fun startInternal(vpnService: VpnService, createBuilder: () -> VpnService.Builder, policy: GlobalVpnPolicy, upstream: Boolean) = withContext(Dispatchers.IO) {
         coroutineScope {
             val context = vpnService.applicationContext
             var finished = false
@@ -92,7 +99,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                 try { awaitCancellation() } finally { if (!finished) TorProcess.kill(context) }
             }
             try {
-                connect(vpnService, createBuilder, policy)
+                connect(vpnService, createBuilder, policy, upstream)
                 finished = true
             } finally {
                 canceller.cancel()
@@ -100,7 +107,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         }
     }
 
-    private suspend fun connect(vpnService: VpnService, createBuilder: () -> VpnService.Builder, policy: GlobalVpnPolicy) {
+    private suspend fun connect(vpnService: VpnService, createBuilder: () -> VpnService.Builder, policy: GlobalVpnPolicy, upstream: Boolean) {
         check(!shutdownUnconfirmed) { "Previous Tor shutdown was not confirmed; restart the app" }
         check(!running.get() && vpn == null && !bound) { "Tor is already running or stopping" }
         val context = vpnService.applicationContext
@@ -245,6 +252,11 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         if (!pinned && settings.exitCountry.isNotEmpty()) {
             val ok = (1..2).any { runCatching { TorSocksProbe.exitIp(socksPort, 25_000) }.isSuccess }
             check(ok) { "No working Tor exit in ${settings.exitCountry}; choose another country" }
+        }
+        if (upstream) {
+            activeSocksPort = socksPort
+            running.set(true)
+            return
         }
         // App UID is excluded so Tor and pluggable transport sockets cannot loop into their own TUN.
         // That also means this app's own traffic is outside the Tor VPN.
