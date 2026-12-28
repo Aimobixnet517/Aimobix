@@ -52,6 +52,7 @@ import io.aimobix.vpn.engine.googlescript.GoogleIpScanner
 import io.aimobix.vpn.engine.googlescript.RelayClient
 import io.aimobix.vpn.engine.googlescript.GoogleScriptStore
 import io.aimobix.vpn.engine.googlescript.RelayResult
+import io.aimobix.vpn.engine.googlescript.RelayScript
 import io.aimobix.vpn.model.AppLanguage
 import io.aimobix.vpn.ui.theme.AimobixColors
 import kotlinx.coroutines.Dispatchers
@@ -245,6 +246,11 @@ internal fun GoogleScriptSettingsPanel(
                             Text("حذف", fontSize = 11.sp, color = Color(0xFFFF8A80))
                         }
                     }
+                    TextButton(onClick = { copyRelayScript(context, relay.authKey) }) {
+                        Text("کپی کد با رمز همین رله", fontSize = 11.sp)
+                    }
+                    Text("برای به‌روزرسانی، کد را در پروژهٔ خودتان ذخیره کنید و در Manage deployments گزینهٔ Edit و سپس New version و Deploy را بزنید.",
+                        fontSize = 10.sp, color = AimobixColors.TextSecondary)
                     if (report != null) {
                         Spacer4()
                         Text(report, fontSize = 10.sp, color = AimobixColors.TextSecondary)
@@ -444,7 +450,8 @@ internal fun GoogleScriptSettingsPanel(
     // ── افزودن رله ─────────────────────────────────────────────
     if (addOpen) {
         var deploymentDraft by remember { mutableStateOf("") }
-        var keyDraft by remember { mutableStateOf("") }
+        val pendingKey = remember { GoogleScriptStore.pendingKey(context) }
+        var keyDraft by remember { mutableStateOf(pendingKey) }
         var error by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { addOpen = false },
@@ -453,7 +460,9 @@ internal fun GoogleScriptSettingsPanel(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("لینک استقرار یا شناسهٔ آن (AKfyc…/exec):", fontSize = 11.sp)
                     InputField(value = deploymentDraft, onValueChange = { deploymentDraft = it }, hint = "https://script.google.com/macros/s/AKfyc…/exec")
-                    Text("رمز AUTH_KEY (دقیقاً همان چیزی که داخل Code.gs گذاشتید):", fontSize = 11.sp)
+                    Text(if (pendingKey.isNotEmpty() && keyDraft == pendingKey)
+                        "رمز کد کپی‌شده وارد شده است. برای استقرار دیگری، رمز آن را جایگزین کنید."
+                    else "رمز AUTH_KEY در Code.gs", fontSize = 11.sp)
                     InputField(secret = true, value = keyDraft, onValueChange = { keyDraft = it }, hint = "رمز را اینجا بچسبانید")
                     if (error.isNotBlank()) Text(error, fontSize = 10.sp, color = Color(0xFFFF8A80))
                     TextButton(onClick = {
@@ -482,7 +491,7 @@ internal fun GoogleScriptSettingsPanel(
     if (wizardOpen) {
         GoogleScriptWizard(
             onDismiss = { wizardOpen = false },
-            onCopyCode = { copyAssetToClipboard(context, "googlescript_relay.gs") },
+            onCopyCode = { copyRelayScript(context, GoogleScriptStore.setupKey(context)) },
             onOpenScriptSite = {
                 runCatching {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://script.google.com")))
@@ -540,11 +549,20 @@ private fun pasteFromClipboard(context: Context): String? {
     return cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
 }
 
-private fun copyAssetToClipboard(context: Context, assetName: String) {
-    val text = context.assets.open(assetName).bufferedReader().use { it.readText() }
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("Aimobix Code.gs", text))
-    android.widget.Toast.makeText(context, "کد کپی شد. کل متن Code.gs را جایگزین کنید و رمز را در خط اول بنویسید.", android.widget.Toast.LENGTH_LONG).show()
+private fun copyRelayScript(context: Context, key: String) {
+    runCatching {
+        val template = context.assets.open("googlescript_relay.gs").bufferedReader().use { it.readText() }
+        val clip = ClipData.newPlainText("Aimobix Code.gs", RelayScript.render(template, key))
+        clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean("android.content.extra.IS_SENSITIVE", true)
+        }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(clip)
+    }.onSuccess {
+        toast(context, "کد با رمز اختصاصی کپی شد. فقط در پروژهٔ شخصی خودتان بچسبانید.")
+    }.onFailure {
+        toast(context, "کپی کد انجام نشد. دوباره تلاش کنید.")
+    }
 }
 
 private fun toast(context: Context, text: String) =
@@ -571,11 +589,11 @@ private fun GoogleScriptWizard(
             Step("قدم ۲ — وارد script.google.com شوید", "با حساب گوگل خودتان وارد https://script.google.com شوید. اگر در حال حاضر فیلتر است، یک‌بار با اینترنتِ آزاد (یا یک VPN موقت فقط برای همین صفحه) باز کنید؛ بعد از نصب دیگر لازم نیست — برنامه فقط شناسهٔ استقرار را می‌خواند."),
             Step("قدم ۳ — پروژهٔ جدید", "«پروژه جدید» (New project) را بزنید. یک فایل Code.gs با نمونهٔ myFunction باز می‌شود. تمام محتوای آن را پاک کنید."),
             Step("قدم ۴ — جایگزینی کل فایل", "«کپی کد اسکریپت» را بزنید. در ویرایشگر گوگل همهٔ متن Code.gs را انتخاب و پاک کنید. کد را یک بار بچسبانید. اولین خط با var AUTH_KEY شروع می‌شود. بعد از آخرین } نباید متن یا علامتی باقی بماند."),
-            Step("قدم ۵ — تنظیم رمز", "در خط اول، بین دو علامت نقل‌قول تکی، رمز خودتان را وارد کنید. برای رمز جدید از دست‌کم ۲۰ حرف و رقم انگلیسی تصادفی استفاده کنید. علامت‌های نقل‌قول را نگه دارید. در برنامه همان رمز را بدون علامت نقل‌قول وارد کنید."),
+            Step("قدم ۵ — رمز خودکار", "رمز اختصاصی در کد قرار گرفته و در فرم افزودن رله آماده است. کد را به اشتراک نگذارید. برای اصلاح رلهٔ قبلی از «کپی کد با رمز همین رله» در ردیف آن استفاده کنید."),
             Step("قدم ۶ — ذخیره و «استقرار»", "Ctrl/Cmd+S را بزنید. بعد بالا سمت راست: «استقرار» (Deploy) ← «استقرار جدید» (New deployment)."),
             Step("قدم ۷ — نوع استقرار", "کنار «انتخاب نوع» (Select type) روی چرخ‌دنده ⚙ بزنید و «برنامهٔ وب» (Web app) را انتخاب کنید.\n\nتنظیمات:\n• Execute as → «من» (Me)\n• Who has access → «هر کسی» (Anyone)\n\nبعد «استقرار» (Deploy) را بزنید."),
             Step("قدم ۸ — اجازهٔ دسترسی", "کد و مجوزهای درخواستی را بررسی کنید. فقط به پروژهٔ خودتان و در صورت اعتماد مجوز بدهید."),
-            Step("قدم ۹ — شناسهٔ استقرار را بردارید", "بعد از استقرار، گوگل یک آدرس می‌دهد:\nhttps://script.google.com/macros/s/AKfyc…/exec\n\nشناسهٔ AKfyc… را کپی کنید: در برنامه ← تنظیمات متد «گوگل اسکریپت» ← «+ افزودن رله» ← لینک یا شناسه را بچسبانید + همان رمز AUTH_KEY ← «افزودن» ← بعد ردیف ← دکمهٔ «تست». باید بنویسد ✅ درست شد."),
+            Step("قدم ۹ — شناسهٔ استقرار را بردارید", "بعد از استقرار، گوگل یک آدرس می‌دهد:\nhttps://script.google.com/macros/s/AKfyc…/exec\n\nشناسهٔ AKfyc… را کپی کنید: در برنامه ← تنظیمات متد «گوگل اسکریپت» ← «+ افزودن رله» ← لینک یا شناسه را بچسبانید و رمز خودکار را نگه دارید ← «افزودن» ← بعد ردیف ← دکمهٔ «تست». باید بنویسد ✅ درست شد."),
             Step("قدم ۱۰ — نصب گواهی CA (برای https)", "در برنامه دکمهٔ «📤 خروجی گواهی» را بزنید؛ محل ذخیرهٔ فایل aimobix-relay-ca.crt را انتخاب کنید. بعد:\n\n۱) تنظیمات گوشی ← «امنیت و حریم خصوصی»\n۲) «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی»\n۳) «گواهی CA» ← فایل را انتخاب کنید ← تأیید\n\nبدون این قدم، سایت‌ها با خطای «اتصال خصوصی نیست» باز می‌شوند."),
             Step("قدم ۱۱ — اتصال", "رله را تست کنید و وضعیت گواهی را بررسی کنید. سپس در صفحهٔ اصلی روی اتصال بزنید. موفقیت تست رله به معنی پذیرش گواهی در همهٔ برنامه‌ها نیست."),
             Step("قدم ۱۲ — نکته‌های حرفه‌ای", "سهمیه به حساب گوگل وابسته است. چند استقرار در یک حساب سهمیه را افزایش نمی‌دهد. برای UDP یا برنامه‌هایی که گواهی کاربر را نمی‌پذیرند، یک متد دیگر انتخاب کنید."),
@@ -616,7 +634,7 @@ private fun GoogleScriptWizard(
                 Text(step.body, fontSize = 12.sp, color = AimobixColors.TextPrimary, lineHeight = 19.sp)
                 Spacer8()
                 if (index == 3) {
-                    Button(onClick = onCopyCode, modifier = Modifier.fillMaxWidth()) { Text("📋 کپی کد اسکریپت", fontSize = 12.sp) }
+                    Button(onClick = onCopyCode, modifier = Modifier.fillMaxWidth()) { Text("📋 کپی کد اسکریپت با رمز خودکار", fontSize = 12.sp) }
                     Spacer4()
                     TextButton(onClick = onOpenScriptSite, modifier = Modifier.fillMaxWidth()) { Text("باز کردن script.google.com ←", fontSize = 12.sp) }
                 }

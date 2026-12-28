@@ -24,6 +24,18 @@ data class GoogleScriptRelay(
  */
 object GoogleScriptStore {
     private const val PREFS = "aimobix_googlescript"
+    private const val PENDING_KEY = "pending_script_key"
+
+    fun pendingKey(context: Context) = prefs(context).getString(PENDING_KEY, null).orEmpty()
+
+    // Keep repeated copies paired with the add dialog across process restarts.
+    @Synchronized
+    fun setupKey(context: Context): String = pendingKey(context).ifBlank {
+        RelayScript.newKey().also {
+            prefs(context).edit().putString(PENDING_KEY, it).apply()
+        }
+    }
+
     private const val KEY_RELAYS = "relays"
     private const val KEY_FRONT_DOMAIN = "front_domain"
     private const val KEY_PINNED_IP = "pinned_ip"
@@ -83,7 +95,7 @@ object GoogleScriptStore {
         return out
     }
 
-    private fun saveRelays(context: Context, list: List<GoogleScriptRelay>) {
+    private fun saveRelays(context: Context, list: List<GoogleScriptRelay>, consumeKey: Boolean = false) {
         val arr = JSONArray()
         for (r in list) {
             arr.put(JSONObject().apply {
@@ -91,7 +103,9 @@ object GoogleScriptStore {
                 put("ok", r.lastOkMs); put("cool", r.cooldownUntilMs)
             })
         }
-        prefs(context).edit().putString(KEY_RELAYS, arr.toString()).apply()
+        val edit = prefs(context).edit().putString(KEY_RELAYS, arr.toString())
+        if (consumeKey) edit.remove(PENDING_KEY)
+        edit.apply()
     }
 
     @Synchronized
@@ -108,7 +122,7 @@ object GoogleScriptStore {
         val list = relays(context).toMutableList()
         list.removeAll { it.deploymentId == relay.deploymentId }
         list += relay
-        saveRelays(context, list)
+        saveRelays(context, list, consumeKey = relay.authKey == pendingKey(context))
         return relay
     }
 

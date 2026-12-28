@@ -145,7 +145,7 @@ object RelayClient {
                         lower == "unauthorized" -> RelayResult.AuthFailure("رمز AUTH_KEY با اسکریپت مطابقت ندارد")
                         lower.contains("quota") || lower.contains("too many") || lower.contains("exceeded") ->
                             RelayResult.QuotaExhausted("سقف روزانهٔ گوگل تمام شده است (~۲۰هزار درخواست)")
-                        lower == "not configured" -> RelayResult.Failure("در Code.gs مقدار AUTH_KEY را تنظیم و نسخهٔ جدید را مستقر کنید")
+                        lower == "not configured" -> RelayResult.Failure("رمز نسخهٔ فعال خالی است. در تنظیمات «کپی کد با رمز همین رله» را بزنید و نسخهٔ جدید را Deploy کنید")
                         else -> RelayResult.Failure("اجرای اسکریپت ناموفق بود. بخش Executions گوگل را بررسی کنید")
                     }
                 }
