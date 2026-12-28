@@ -56,7 +56,7 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 >/tmp/emulator.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 3 -memory 3072 >/tmp/emulator.log 2>&1 &
           pid=$!
           for n in {1..100}; do
             kill -0 "$pid" || break
@@ -86,11 +86,14 @@ jobs:
           done
           exit "$result"
       - name: Launch upgrade and check process stability
+        timeout-minutes: 3
         run: |
           set -euo pipefail
+          adb shell wm size 720x1480
+          adb shell wm density 300
           adb shell pm grant io.aimobix.vpn android.permission.POST_NOTIFICATIONS
-          adb shell am start -W -n io.aimobix.vpn/.MainActivity
-          sleep 12
+          adb shell am start -n io.aimobix.vpn/.MainActivity
+          sleep 25
           adb shell pidof io.aimobix.vpn || { adb logcat -d -b crash | tail -70; exit 1; }
           adb shell dumpsys activity activities | grep -E "ResumedActivity.*io.aimobix.vpn|mResumedActivity.*io.aimobix.vpn" || adb shell dumpsys window | grep "mCurrentFocus.*io.aimobix.vpn"
       - name: Check connection chain tabs and Psiphon selection
