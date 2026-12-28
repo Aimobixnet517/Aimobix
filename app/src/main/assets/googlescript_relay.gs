@@ -1,38 +1,4 @@
-/**
- * Aimobix — Google Apps Script Relay  (our own implementation)
- *
- * Deploy once in YOUR OWN free Google account and every HTTPS request the app
- * carries is executed HERE, inside Google's network. Your ISP only ever sees
- * TLS to a Google frontend with SNI = a Google domain.
- *
- * DEPLOYMENT
- *   1. Go to https://script.google.com → New project
- *   2. Delete the default code, paste this entire file
- *   3. Change AUTH_KEY below to your own strong secret (letters+digits)
- *   4. Save → Deploy → New deployment → type: Web app
- *        Execute as: Me   |   Who has access: Anyone
- *   5. Authorize when Google asks (Advanced → Go to … (unsafe) → Allow)
- *   6. Copy the Deployment ID (the AKfyc… part of the /exec URL)
- *      and paste it into the app together with the same AUTH_KEY.
- *
- * PROTOCOL (device ⇄ this app) — JSON in, JSON out:
- *   Single: POST { k, m, u, h, b? }           → { s, h, b }
- *   Batch : POST { k, q: [ {m,u,h,b?}, … ] }  → { q: [ {s,h,b} | {e}, … ] }
- *     k = AUTH_KEY, m = HTTP method, u = target URL,
- *     h = request headers (object), b = base64 request body (optional),
- *     s = upstream status, h = upstream headers (object), b = base64 body.
- *   Anything else ("e" in the reply) is an error with a human message.
- *
- * Notes
- *   - UrlFetchApp.fetchAll runs the batch IN PARALLEL inside Google.
- *   - Redirects are NOT followed here — the device-side client sees the 30x
- *     and decides itself (no surprise method downgrades).
- *   - HEAD/OPTIONS/etc. are coerced by UrlFetchApp; send "m": "GET" instead.
- *   - Non-HTTP protocols cannot be relayed; other TCP ports may connect directly.
- *   - Consumer accounts: ~20,000 UrlFetchApp calls per day. Quotas are per user.
- */
-
-var AUTH_KEY = 'CHANGE_ME_TO_A_STRONG_SECRET';
+var AUTH_KEY = '';
 
 var DECOY_HTML = '<!DOCTYPE html><html><head><title>Web App</title></head>' +
   '<body><p>This Apps Script web app is not configured.</p></body></html>';
@@ -49,7 +15,7 @@ function doPost(e) {
   } catch (err) {
     return _decoy();
   }
-  if (!AUTH_KEY || AUTH_KEY === 'CHANGE_ME_TO_A_STRONG_SECRET') return _decoy();
+  if (!AUTH_KEY.trim() || AUTH_KEY === 'CHANGE_ME_TO_A_STRONG_SECRET') return _decoy();
   if (!req || req.k !== AUTH_KEY) return _json({ e: 'unauthorized' });
 
   try {

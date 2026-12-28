@@ -530,7 +530,7 @@ private fun copyAssetToClipboard(context: Context, assetName: String) {
     val text = context.assets.open(assetName).bufferedReader().use { it.readText() }
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText("Aimobix Code.gs", text))
-    android.widget.Toast.makeText(context, "کد اسکریپت کپی شد — در ویرایشگر بچسبانید", android.widget.Toast.LENGTH_LONG).show()
+    android.widget.Toast.makeText(context, "کد کپی شد. کل متن Code.gs را جایگزین کنید و رمز را در خط اول بنویسید.", android.widget.Toast.LENGTH_LONG).show()
 }
 
 private fun toast(context: Context, text: String) =
@@ -556,8 +556,8 @@ private fun GoogleScriptWizard(
             Step("قدم ۱ — چرا این روش؟", "این روش فقط درخواست‌های HTTP و HTTPS سازگار را به اسکریپت حساب شما می‌فرستد. محتوای این درخواست‌ها در اسکریپت قابل خواندن است."),
             Step("قدم ۲ — وارد script.google.com شوید", "با حساب گوگل خودتان وارد https://script.google.com شوید. اگر در حال حاضر فیلتر است، یک‌بار با اینترنتِ آزاد (یا یک VPN موقت فقط برای همین صفحه) باز کنید؛ بعد از نصب دیگر لازم نیست — برنامه فقط شناسهٔ استقرار را می‌خواند."),
             Step("قدم ۳ — پروژهٔ جدید", "«پروژه جدید» (New project) را بزنید. یک فایل Code.gs با نمونهٔ myFunction باز می‌شود. تمام محتوای آن را پاک کنید."),
-            Step("قدم ۴ — کد ما را بچسبانید", "به برنامهٔ Aimobix برگردید و دکمهٔ «کپی کد اسکریپت» را بزنید (پایین همین راهنما). بعد در ویرایشگر گوگل، Ctrl/Cmd+V کنید. کل فایل باید دقیقاً همین کد باشد."),
-            Step("قدم ۵ — رمز AUTH_KEY را عوض کنید", "مقدار متغیر var AUTH_KEY\n\nرا به یک رمز طولانیِ خودتان (حروف+عدد، حداقل ۲۰ کاراکتر) تغییر دهید. همین رمز را در قدم ۹ وارد برنامه می‌کنید. رمز را جایی یادداشت کنید — گم شود یعنی اسکریپت بلااستفاده می‌شود."),
+            Step("قدم ۴ — جایگزینی کل فایل", "«کپی کد اسکریپت» را بزنید. در ویرایشگر گوگل همهٔ متن Code.gs را انتخاب و پاک کنید. کد را یک بار بچسبانید. اولین خط با var AUTH_KEY شروع می‌شود. بعد از آخرین } نباید متن یا علامتی باقی بماند."),
+            Step("قدم ۵ — تنظیم رمز", "در خط اول، بین دو علامت نقل‌قول تکی، رمز خودتان را وارد کنید. برای رمز جدید از دست‌کم ۲۰ حرف و رقم انگلیسی تصادفی استفاده کنید. علامت‌های نقل‌قول را نگه دارید. در برنامه همان رمز را بدون علامت نقل‌قول وارد کنید."),
             Step("قدم ۶ — ذخیره و «استقرار»", "Ctrl/Cmd+S را بزنید. بعد بالا سمت راست: «استقرار» (Deploy) ← «استقرار جدید» (New deployment)."),
             Step("قدم ۷ — نوع استقرار", "کنار «انتخاب نوع» (Select type) روی چرخ‌دنده ⚙ بزنید و «برنامهٔ وب» (Web app) را انتخاب کنید.\n\nتنظیمات:\n• Execute as → «من» (Me)\n• Who has access → «هر کسی» (Anyone)\n\nبعد «استقرار» (Deploy) را بزنید."),
             Step("قدم ۸ — اجازهٔ دسترسی", "کد و مجوزهای درخواستی را بررسی کنید. فقط به پروژهٔ خودتان و در صورت اعتماد مجوز بدهید."),

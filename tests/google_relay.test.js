@@ -19,10 +19,17 @@ const script = {
     },
   },
 };
-vm.runInNewContext(fs.readFileSync('app/src/main/assets/googlescript_relay.gs', 'utf8'), script);
+const source = fs.readFileSync('app/src/main/assets/googlescript_relay.gs', 'utf8');
+const firstLine = "var AUTH_KEY = '';";
+assert.equal(source.split(/\r?\n/)[0], firstLine);
+assert.ok(!source.includes('/*') && !source.includes('*/'), 'Keep the pasted script free of block comments');
+new vm.Script(source, {filename: 'Code.gs'}).runInNewContext(script);
 const post = data => script.doPost({postData: {contents: JSON.stringify(data)}});
 assert.equal(post({k: script.AUTH_KEY}), 'unconfigured');
-script.AUTH_KEY = 'test';
+// Reproduce the only edit in the setup wizard and parse the resulting Code.gs.
+const configured = source.replace(firstLine, "var AUTH_KEY = 'test';");
+new vm.Script(configured, {filename: 'Code.gs'}).runInNewContext(script);
+assert.equal(script.AUTH_KEY, 'test');
 assert.equal(post({k: 'wrong'}).e, 'unauthorized');
 const item = {k: 'test', m: 'PATCH', u: 'https://example.org/a%2Fb', b: 'AP8=',
   h: {'Content-Type': 'application/octet-stream', 'Content-Length': '9', 'X-Test': 'value'}};

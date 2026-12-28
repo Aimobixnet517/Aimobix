@@ -5,6 +5,7 @@ on:
     branches: [main, "arena/**"]
     paths:
       - "app/**"
+      - "tests/google_relay.test.js"
       - "gradle/**"
       - "build.gradle.kts"
       - "settings.gradle.kts"
@@ -36,6 +37,9 @@ jobs:
     steps:
       - name: Checkout Aimobix
         uses: actions/checkout@v4
+
+      - name: Check Apps Script syntax and relay behavior
+        run: node --test tests/google_relay.test.js
 
       - name: Check Mozilla JNI bridge contract
         run: python3 tests/test_mozilla_jni_contract.py
@@ -854,6 +858,8 @@ jobs:
           with zipfile.ZipFile(path) as z:
               names = set(z.namelist())
               assert 'AndroidManifest.xml' in names
+              with open('app/src/main/assets/googlescript_relay.gs', 'rb') as relay:
+                  assert z.read('assets/googlescript_relay.gs') == relay.read(), f'{path}: relay source changed during packaging'
               libabis = {n.split('/')[1] for n in names if n.startswith('lib/') and n.endswith('.so')}
               for w in [x for x in want.split(',') if x]:
                   assert w in libabis, f'{path}: missing lib for {w}: {libabis}'
