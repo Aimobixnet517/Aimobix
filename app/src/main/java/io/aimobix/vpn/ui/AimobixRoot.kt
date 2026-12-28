@@ -442,6 +442,12 @@ fun AimobixRoot(
         if (MethodRegistry.methods.none { it.id == settings.selectedMethodId }) {
             preferencesStore.setSelectedMethod(MethodRegistry.methods.first().id)
         } else if (MethodRegistry.engineFor(settings.selectedMethodId).capabilities.isVpnTunnel) {
+            if (vpnState.phase == ConnectionPhase.DISCONNECTED || vpnState.phase == ConnectionPhase.ERROR) {
+                val policy = MethodRegistry.engineFor(settings.selectedMethodId).capabilities.effectivePolicy(settings)
+                GlobalDnsResolver.updateConfig(policy.dnsConfig)
+                AdBlockRepository.setEnabled(policy.blockAds)
+                if (policy.blockAds) scope.launch(Dispatchers.IO) { AdBlockRepository.init(context) }
+            }
             AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = false)
         }
         refreshIpNow(settleDelayMs = 350L)
@@ -602,6 +608,8 @@ fun AimobixRoot(
 
                         AppScreen.SETTINGS -> SettingsScreen(
                             settings = settings,
+                            pendingReconnect = pendingSettingsRestart && isConnected,
+                            onApplySavedSettings = { applySavedSettings() },
                             adBlockLiveNotice = adBlockLiveNotice,
                             copy = copy,
                             onToggleAutoRefreshIp = { preferencesStore.setAutoRefreshIp(it) },
@@ -623,8 +631,7 @@ fun AimobixRoot(
                             },
                             onToggleBlockAds = { enabled ->
                                 preferencesStore.setBlockAds(enabled)
-                                val target = if (hasSession) vpnState.activeMethodId else settings.selectedMethodId
-                                AdBlockRepository.setEnabled(enabled && MethodRegistry.engineFor(target).capabilities.supportsCustomAdBlockList)
+                                if (!hasSession) AdBlockRepository.setEnabled(enabled)
                                 if (enabled) {
                                     AdBlockUpdateWorker.schedule(context)
                                     scope.launch { AdBlockRepository.updateLists(context, "toggle-on") }
@@ -636,18 +643,24 @@ fun AimobixRoot(
                             // Explicit exception: updating Ads & Spam filter while connected applies LIVE right away!
                             onManualUpdateAdBlock = {
                                 scope.launch {
-                                    AdBlockRepository.updateLists(context, "manual")
-                                    if (isConnected) {
-                                        AimobixVpnService.applyPolicy(context, restartIfNeeded = false)
+                                    val before = AdBlockRepository.status.value.lastUpdatedEpochMs
+                                    val updated = AdBlockRepository.updateLists(context, "manual")
+                                    if (updated.lastUpdatedEpochMs > before) {
                                         adBlockLiveNotice = true
+                                        val live = VpnStateBus.state.value
+                                        if (live.phase == ConnectionPhase.CONNECTED && !pendingSettingsRestart &&
+                                            live.activeMethodId == settings.selectedMethodId && updated.enabled
+                                        ) AimobixVpnService.applyPolicy(context, methodId = live.activeMethodId)
                                     }
                                 }
                             },
                             onUpdateDnsConfig = { newDns ->
                                 preferencesStore.setDnsConfig(newDns)
-                                val target = if (hasSession) vpnState.activeMethodId else settings.selectedMethodId
-                                GlobalDnsResolver.updateConfig(MethodRegistry.engineFor(target).capabilities.effectiveDns(newDns))
-                                if (hasSession) pendingSettingsRestart = true
+                                if (hasSession) {
+                                    pendingSettingsRestart = true
+                                } else {
+                                    GlobalDnsResolver.updateConfig(MethodRegistry.engineFor(settings.selectedMethodId).capabilities.effectiveDns(newDns))
+                                }
                             },
                         )
                     }
@@ -782,15 +795,8 @@ fun AimobixRoot(
                                 ProtonConfigBuilder.buildWireGuardConf(
                                     server = srv,
                                     session = session,
-                                    policy = io.aimobix.vpn.model.GlobalVpnPolicy(
-                                        smartRouting = settings.smartRouting,
-                                        appRoutingMode = settings.appRoutingMode,
-                                        excludedPackages = settings.excludedPackages,
-                                        blockAds = settings.blockAds,
-                                        dnsConfig = settings.dnsConfig,
-                                        protonSettings = settings.protonSettings,
-                                    ),
-                                    mtu = 1280,
+                                    policy = MethodRegistry.engineFor(ProtonEngine.ID).capabilities.effectivePolicy(settings),
+                                    mtu = settings.protonSettings.mtuOverride.takeIf { it in 1280..1500 } ?: 1280,
                                     selfPackage = context.packageName,
                                 )
                             } else {

@@ -12,7 +12,6 @@ import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.ContentSigner
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 import java.io.File
 import java.math.BigInteger
 import java.security.KeyPair
@@ -22,7 +21,6 @@ import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.cert.X509Certificate
 import java.util.Date
-import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.security.auth.x500.X500Principal
@@ -42,10 +40,11 @@ object GoogleCa {
     private const val LEAF_VALIDITY_DAYS = 397L
 
     private val secureRandom = SecureRandom()
-    // Private instance — used DIRECTLY by BC machinery (never looked up by name), so the
-    // stripped preinstalled "BC" cannot interfere.
-    private val bcProvider = BouncyCastleProvider()
-    private val sslContexts = ConcurrentHashMap<String, SSLContext>()
+    // Android supplies RSA and X.509 via JCA. Keep BC only for certificate
+    // structure building so the release APK needs no reflective provider registry.
+    private val sslContexts = object : LinkedHashMap<String, SSLContext>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SSLContext>?) = size > 64
+    }
 
     @Volatile private var cachedCa: CaMaterial? = null
 
@@ -58,7 +57,7 @@ object GoogleCa {
         val cert = loadCertificate(certFile)
         cert.checkValidity()
         require(cert.basicConstraints >= 0 && cert.keyUsage?.getOrNull(5) == true)
-        cert.verify(cert.publicKey, bcProvider)
+        cert.verify(cert.publicKey)
         val key = loadPrivateKey(keyFile)
         require((key as java.security.interfaces.RSAPrivateKey).modulus ==
             (cert.publicKey as java.security.interfaces.RSAPublicKey).modulus)
@@ -71,100 +70,100 @@ object GoogleCa {
         synchronized(this) {
             cachedCa?.let { return it }
             val dir = File(context.applicationContext.filesDir, "gst-ca").apply { mkdirs() }
-            val certFile = File(dir, "ca.crt")
-            val keyFile = File(dir, "ca.key")
-            if (certFile.exists() || keyFile.exists()) {
-                // Never silently replace a root the user may already have installed.
-                return readMaterial(certFile, keyFile).also { cachedCa = it }
-            }
-            val keyPairGenerator = KeyPairGenerator.getInstance("RSA", bcProvider)
-            keyPairGenerator.initialize(2048, secureRandom)
-            val keyPair = keyPairGenerator.generateKeyPair()
-            val now = System.currentTimeMillis()
-            val name = X500Principal("CN=$CA_COMMON_NAME")
-            val builder = JcaX509v3CertificateBuilder(
-                name,
-                BigInteger(128, secureRandom),
-                Date(now - 60_000),
-                Date(now + CA_VALIDITY_DAYS * 86_400_000L),
-                name,
-                keyPair.public,
-            )
-            builder.addExtension(org.bouncycastle.asn1.x509.Extension.basicConstraints, true, BasicConstraints(true))
-            builder.addExtension(
-                org.bouncycastle.asn1.x509.Extension.keyUsage,
-                true,
-                KeyUsage(KeyUsage.keyCertSign or KeyUsage.cRLSign),
-            )
-            val signer = JcaContentSignerBuilder("SHA256withRSA").setProvider(bcProvider).build(keyPair.private)
-            val holder: X509CertificateHolder = builder.build(signer)
-            val cert = JcaX509CertificateConverter().setProvider(bcProvider).getCertificate(holder)
-            try {
-                keyFile.writeBytes(keyPair.private.encoded)
-                certFile.writeBytes(cert.encoded)
-            } catch (e: java.io.IOException) {
-                keyFile.delete()
-                certFile.delete()
-                throw e
-            }
-            val material = CaMaterial(cert, keyPair)
-            cachedCa = material
-            return material
+            return loadOrCreate(dir).also { cachedCa = it }
         }
     }
 
+    @Synchronized
+    internal fun loadOrCreate(dir: File): CaMaterial {
+        val certFile = File(dir, "ca.crt")
+        val keyFile = File(dir, "ca.key")
+        if (certFile.exists() || keyFile.exists()) {
+            // Never silently replace a root the user may already have installed.
+            return readMaterial(certFile, keyFile)
+        }
+        val keyPairGenerator = KeyPairGenerator.getInstance("RSA")
+        keyPairGenerator.initialize(2048, secureRandom)
+        val keyPair = keyPairGenerator.generateKeyPair()
+        val now = System.currentTimeMillis()
+        val name = X500Principal("CN=$CA_COMMON_NAME")
+        val builder = JcaX509v3CertificateBuilder(
+            name,
+            BigInteger(128, secureRandom),
+            Date(now - 60_000),
+            Date(now + CA_VALIDITY_DAYS * 86_400_000L),
+            name,
+            keyPair.public,
+        )
+        builder.addExtension(org.bouncycastle.asn1.x509.Extension.basicConstraints, true, BasicConstraints(true))
+        builder.addExtension(
+            org.bouncycastle.asn1.x509.Extension.keyUsage,
+            true,
+            KeyUsage(KeyUsage.keyCertSign or KeyUsage.cRLSign),
+        )
+        val signer = JcaContentSignerBuilder("SHA256withRSA").build(keyPair.private)
+        val holder: X509CertificateHolder = builder.build(signer)
+        val cert = JcaX509CertificateConverter().getCertificate(holder)
+        try {
+            keyFile.writeBytes(keyPair.private.encoded)
+            certFile.writeBytes(cert.encoded)
+        } catch (e: java.io.IOException) {
+            keyFile.delete()
+            certFile.delete()
+            throw e
+        }
+        return readMaterial(certFile, keyFile)
+    }
+
     /** SSLContext that serves a leaf certificate for [host] signed by the local CA. */
+    @Synchronized
     fun serverContext(context: Context, host: String): SSLContext {
         sslContexts[host]?.let { return it }
-        synchronized(sslContexts) {
-            sslContexts[host]?.let { return it }
-            val caMaterial = ca(context)
-            val leafKeys = KeyPairGenerator.getInstance("RSA", bcProvider)
-                .apply { initialize(2048, secureRandom) }
-                .generateKeyPair()
-            val now = System.currentTimeMillis()
-            val issuer = caMaterial.cert.subjectX500Principal
-            val subject = X500Principal("CN=${host.take(64)}")
-            val builder = JcaX509v3CertificateBuilder(
-                issuer,
-                BigInteger(128, secureRandom),
-                Date(now - 60_000),
-                Date(now + LEAF_VALIDITY_DAYS * 86_400_000L),
-                subject,
-                leafKeys.public,
-            )
-            val isIp = parseIpv4Literal(host) != null || ':' in host
-            val san = GeneralNames(
-                if (isIp) GeneralName(GeneralName.iPAddress, host) else GeneralName(GeneralName.dNSName, host),
-            )
-            builder.addExtension(org.bouncycastle.asn1.x509.Extension.subjectAlternativeName, false, san)
-            builder.addExtension(org.bouncycastle.asn1.x509.Extension.basicConstraints, true, BasicConstraints(false))
-            builder.addExtension(
-                org.bouncycastle.asn1.x509.Extension.keyUsage,
-                true,
-                KeyUsage(KeyUsage.digitalSignature or KeyUsage.keyEncipherment),
-            )
-            builder.addExtension(
-                org.bouncycastle.asn1.x509.Extension.extendedKeyUsage,
-                false,
-                ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth),
-            )
-            val signer: ContentSigner = JcaContentSignerBuilder("SHA256withRSA")
-                .setProvider(bcProvider)
-                .build(caMaterial.keyPair.private)
-            val leafHolder = builder.build(signer)
-            val leaf = JcaX509CertificateConverter().setProvider(bcProvider).getCertificate(leafHolder)
-            val chain = arrayOf<Certificate>(leaf, caMaterial.cert)
-            val keyStore = KeyStore.getInstance("PKCS12")
-            keyStore.load(null, null)
-            keyStore.setKeyEntry("leaf", leafKeys.private, CharArray(0), chain)
-            val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-            kmf.init(keyStore, CharArray(0))
-            val ctx = SSLContext.getInstance("TLS")
-            ctx.init(kmf.keyManagers, null, secureRandom)
-            sslContexts[host] = ctx
-            return ctx
-        }
+        val caMaterial = ca(context)
+        val leafKeys = KeyPairGenerator.getInstance("RSA")
+            .apply { initialize(2048, secureRandom) }
+            .generateKeyPair()
+        val now = System.currentTimeMillis()
+        val issuer = caMaterial.cert.subjectX500Principal
+        val subject = X500Principal("CN=${host.take(64)}")
+        val builder = JcaX509v3CertificateBuilder(
+            issuer,
+            BigInteger(128, secureRandom),
+            Date(now - 60_000),
+            Date(now + LEAF_VALIDITY_DAYS * 86_400_000L),
+            subject,
+            leafKeys.public,
+        )
+        val isIp = parseIpv4Literal(host) != null || ':' in host
+        val san = GeneralNames(
+            if (isIp) GeneralName(GeneralName.iPAddress, host) else GeneralName(GeneralName.dNSName, host),
+        )
+        builder.addExtension(org.bouncycastle.asn1.x509.Extension.subjectAlternativeName, false, san)
+        builder.addExtension(org.bouncycastle.asn1.x509.Extension.basicConstraints, true, BasicConstraints(false))
+        builder.addExtension(
+            org.bouncycastle.asn1.x509.Extension.keyUsage,
+            true,
+            KeyUsage(KeyUsage.digitalSignature or KeyUsage.keyEncipherment),
+        )
+        builder.addExtension(
+            org.bouncycastle.asn1.x509.Extension.extendedKeyUsage,
+            false,
+            ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth),
+        )
+        val signer: ContentSigner = JcaContentSignerBuilder("SHA256withRSA")
+            .build(caMaterial.keyPair.private)
+        val leafHolder = builder.build(signer)
+        val leaf = JcaX509CertificateConverter().getCertificate(leafHolder)
+        val chain = arrayOf<Certificate>(leaf, caMaterial.cert)
+        val keyStore = KeyStore.getInstance("PKCS12")
+        keyStore.load(null, null)
+        keyStore.setKeyEntry("leaf", leafKeys.private, CharArray(0), chain)
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        kmf.init(keyStore, CharArray(0))
+        val ctx = SSLContext.getInstance("TLS")
+        ctx.init(kmf.keyManagers, null, secureRandom)
+        sslContexts[host] = ctx
+        return ctx
     }
 
     /** Dotted-quad literals only (never DNS). Returns the 4 address bytes or null. */
@@ -238,6 +237,6 @@ object GoogleCa {
 
     private fun loadPrivateKey(file: File): java.security.PrivateKey {
         val spec = java.security.spec.PKCS8EncodedKeySpec(file.readBytes())
-        return java.security.KeyFactory.getInstance("RSA", bcProvider).generatePrivate(spec)
+        return java.security.KeyFactory.getInstance("RSA").generatePrivate(spec)
     }
 }

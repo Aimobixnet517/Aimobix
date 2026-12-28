@@ -10,6 +10,9 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.PreferencesStore
+import io.aimobix.vpn.engine.MethodRegistry
+import io.aimobix.vpn.model.ConnectionPhase
+import io.aimobix.vpn.service.VpnStateBus
 import java.util.concurrent.TimeUnit
 
 /**
@@ -24,9 +27,13 @@ class AdBlockUpdateWorker(
     override suspend fun doWork(): Result {
         val prefs = PreferencesStore(applicationContext)
         val settings = prefs.settings.value
-        val enabled = settings.blockAds
-        AdBlockRepository.init(applicationContext, enabled)
-        if (!enabled) return Result.success()
+        val state = VpnStateBus.state.value
+        val method = when (state.phase) {
+            ConnectionPhase.CONNECTED, ConnectionPhase.CONNECTING -> state.activeMethodId
+            else -> settings.selectedMethodId
+        }
+        if (!settings.blockAds || !MethodRegistry.engineFor(method).capabilities.supportsCustomAdBlockList)
+            return Result.success()
         val updated = AdBlockRepository.updateLists(applicationContext, reason = "auto-15m")
         return if (updated.activeSources > 0) Result.success() else Result.retry()
     }

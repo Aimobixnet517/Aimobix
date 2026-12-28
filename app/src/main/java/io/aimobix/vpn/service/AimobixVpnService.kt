@@ -106,10 +106,7 @@ class AimobixVpnService : VpnService() {
     private fun currentPolicy(): GlobalVpnPolicy {
         val settings = preferencesStore.reloadFromDisk()
         val caps = MethodRegistry.engineFor(activeMethodId).capabilities
-        val policy = settings.toPolicy().copy(
-            dnsConfig = caps.effectiveDns(settings.dnsConfig),
-            blockAds = caps.supportsCustomAdBlockList && settings.blockAds,
-        )
+        val policy = caps.effectivePolicy(settings)
         AdBlockRepository.setEnabled(policy.blockAds)
         GlobalDnsResolver.updateConfig(policy.dnsConfig)
         return policy
@@ -187,10 +184,11 @@ class AimobixVpnService : VpnService() {
                             promoteForeground(connectingNotificationText(methodId))
                             startTunnel(methodId, currentPolicy())
                         } else {
-                            (application as? io.aimobix.vpn.AimobixApp)?.awaitAdBlock()
+                            val policy = currentPolicy()
+                            if (policy.blockAds) AdBlockRepository.init(applicationContext)
                             if (!stillCurrent()) return@withLock
                             runCatching {
-                                MethodRegistry.engineFor(methodId).applyPolicy(currentPolicy(), false)
+                                MethodRegistry.engineFor(methodId).applyPolicy(policy, false)
                             }.onFailure { t ->
                                 AppLog.warn(LogCategory.VPN, "applyPolicy failed: ${describeThrowable(t)}")
                             }
@@ -362,8 +360,8 @@ class AimobixVpnService : VpnService() {
         ) { session ->
             // Wait inside the start gate, so Stop can cancel even while the
             // persisted rules are loading off the main thread.
-            (application as? io.aimobix.vpn.AimobixApp)?.awaitAdBlock()
-            AdBlockRepository.setEnabled(policy.blockAds)
+            if (policy.blockAds) AdBlockRepository.init(applicationContext)
+            if (!session.isCurrent()) return@runStart
             ConnectTrace.record("startGate admitted ($methodId)")
             val prep = runCatching { prepare(this@AimobixVpnService) }.getOrNull()
             if (prep != null) {

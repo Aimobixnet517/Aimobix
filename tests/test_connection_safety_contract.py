@@ -111,7 +111,7 @@ class ConnectionSafetyContractTests(unittest.TestCase):
     def test_offline_app_picker_cancellation_and_lazy_rendering(self):
         screen = (ROOT / 'app/src/main/java/io/aimobix/vpn/ui/screens/SettingsScreen.kt').read_text()
         repo = (ROOT / 'app/src/main/java/io/aimobix/vpn/data/InstalledAppsRepository.kt').read_text()
-        effect = screen.split('LaunchedEffect(secSplit, appReloadVersion)', 1)[1].split('LaunchedEffect(secLogs)', 1)[0]
+        effect = screen.split('LaunchedEffect(secSplit, appReloadVersion)', 1)[1].split('LaunchedEffect(copiedLogs)', 1)[0]
         self.assertIn('finally', effect)
         self.assertIn('appLoadEpoch.get() == loadEpoch', effect)
         self.assertIn('forceReload = true', effect)

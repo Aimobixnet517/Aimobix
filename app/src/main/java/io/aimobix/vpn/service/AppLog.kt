@@ -233,6 +233,7 @@ object AppLog {
         val target = File(dir, "aimobix_log_$stamp.txt")
         val content = buildString {
             appendLine("=== Aimobix Log Export ($stamp) ===")
+            appendLine("Version ${io.aimobix.vpn.BuildConfig.VERSION_NAME} (${io.aimobix.vpn.BuildConfig.VERSION_CODE})")
             appendLine()
             appendLine(formatAll(filter = filter, errorsOnly = errorsOnly, includeLanternLogs = includeLanternLogs))
             val protonErr = File(filesDir, "last_proton_error.txt")

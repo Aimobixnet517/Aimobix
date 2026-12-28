@@ -1,6 +1,7 @@
 package io.aimobix.vpn
 
 import io.aimobix.vpn.engine.core.MethodCapabilities
+import io.aimobix.vpn.model.AppSettings
 import io.aimobix.vpn.model.DnsConfig
 import io.aimobix.vpn.model.DnsMode
 import org.junit.Assert.assertEquals
@@ -18,5 +19,18 @@ class MethodDnsTest {
             assertEquals(if (encrypted) DnsConfig() else saved, numeric.effectiveDns(saved))
             assertEquals(saved, full.effectiveDns(saved))
         }
+    }
+
+    @Test fun runtimePolicyDoesNotChangeSavedSettingsOnMethodSwitch() {
+        val saved = AppSettings(blockAds = true, excludedPackages = setOf("app.example"),
+            dnsConfig = DnsConfig(mode = DnsMode.IPV4, presetId = "saved"))
+        val limited = MethodCapabilities(false, false, false, true, false, supportsCustomIpDns = false)
+        val full = MethodCapabilities(true, true, true, true, true)
+        val effective = limited.effectivePolicy(saved)
+        assertEquals(false, effective.blockAds)
+        assertEquals(DnsMode.AUTO, effective.dnsConfig.mode)
+        assertEquals(saved.excludedPackages, effective.excludedPackages)
+        assertEquals(emptySet<String>(), limited.copy(supportsSplitTunnel = false).effectivePolicy(saved).excludedPackages)
+        assertEquals(saved.toPolicy(), full.effectivePolicy(saved))
     }
 }

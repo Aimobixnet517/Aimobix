@@ -141,6 +141,7 @@ object AdBlockRepository {
         "tapad.com", "tremorhub.com", "tribalfusion.com", "turn.com", "yieldmo.com",
     )
 
+    private val HOSTS_WHITESPACE = Regex("\\s+")
     private val DOMAIN_LINE_REGEX = Regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
 
     private val client = OkHttpClient.Builder()
@@ -175,65 +176,62 @@ object AdBlockRepository {
     val status: StateFlow<AdBlockStatus> = _status.asStateFlow()
 
     @Synchronized
-    fun init(context: Context, enabled: Boolean) {
-        enabledFlag = enabled
+    fun init(context: Context) {
+        if (initialized) return
         val appCtx = context.applicationContext
         val dir = File(appCtx.filesDir, CACHE_DIR).apply { mkdirs() }
         val file = File(dir, CACHE_FILE)
         ruleSetFile = File(dir, RULESET_FILE)
-        if (!initialized) {
-            val startedAt = android.os.SystemClock.elapsedRealtime()
-            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val loaded = if (file.exists() && file.length() > 0L) {
-                runCatching {
-                    val set = HashSet<String>(minOf(MAX_DOMAINS, 64_000))
-                    file.useLines(Charsets.UTF_8) { seq ->
-                        for (line in seq) {
-                            val d = line.trim()
-                            if (isValidBlockDomain(d)) {
-                                set.add(d)
-                                if (set.size >= MAX_DOMAINS) break
-                            }
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val loaded = if (file.exists() && file.length() > 0L) {
+            runCatching {
+                val set = HashSet<String>(minOf(MAX_DOMAINS, 64_000))
+                file.useLines(Charsets.UTF_8) { seq ->
+                    for (line in seq) {
+                        val d = line.trim()
+                        if (isValidBlockDomain(d)) {
+                            set.add(d)
+                            if (set.size >= MAX_DOMAINS) break
                         }
                     }
-                    set
-                }.getOrDefault(emptySet())
-            } else {
-                emptySet()
-            }
-            if (loaded.size >= BASELINE_DOMAINS.size) {
-                domainSet = loaded
-            } else {
-                domainSet = BASELINE_DOMAINS.filterTo(HashSet()) { isValidBlockDomain(it) }
-            }
-            // Ensure sing-box v3 ruleset file always exists immediately on startup (not only after sync!)
-            val rs = ruleSetFile
-            if (rs != null) {
-                // Regenerate on startup to remove stale/invalid entries and keep the
-                // exported rule set consistent with the authoritative cached list.
-                writeSingBoxRuleSet(rs, domainSet)
-            }
-            _status.value = AdBlockStatus(
-                enabled = enabledFlag,
-                totalDomains = domainSet.size,
-                activeSources = prefs.getInt(KEY_ACTIVE_SOURCES, 0),
-                totalSources = SOURCES.size,
-                blockedHits = hitCounter.get(),
-                lastUpdatedEpochMs = prefs.getLong(KEY_LAST_UPDATED_MS, 0L),
-                lastError = prefs.getString(KEY_LAST_ERROR, null),
-                isBaselineOnly = prefs.getBoolean(KEY_IS_BASELINE, loaded.size < BASELINE_DOMAINS.size),
-            )
-            initialized = true
-            AppLog.info(
-                LogCategory.ADBLOCK,
-                "Initialized (enabled=$enabledFlag domains=${domainSet.size} baseline=${_status.value.isBaselineOnly} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt})"
-            )
+                }
+                set
+            }.getOrDefault(emptySet())
         } else {
-            _status.update { it.copy(enabled = enabled) }
+            emptySet()
         }
+        if (loaded.size >= BASELINE_DOMAINS.size) {
+            domainSet = loaded
+        } else {
+            domainSet = BASELINE_DOMAINS.filterTo(HashSet()) { isValidBlockDomain(it) }
+        }
+        // Ensure sing-box v3 ruleset file always exists immediately on startup (not only after sync!)
+        val rs = ruleSetFile
+        if (rs != null) {
+            // Regenerate on startup to remove stale/invalid entries and keep the
+            // exported rule set consistent with the authoritative cached list.
+            writeSingBoxRuleSet(rs, domainSet)
+        }
+        _status.value = AdBlockStatus(
+            enabled = enabledFlag,
+            totalDomains = domainSet.size,
+            activeSources = prefs.getInt(KEY_ACTIVE_SOURCES, 0),
+            totalSources = SOURCES.size,
+            blockedHits = hitCounter.get(),
+            lastUpdatedEpochMs = prefs.getLong(KEY_LAST_UPDATED_MS, 0L),
+            lastError = prefs.getString(KEY_LAST_ERROR, null),
+            isBaselineOnly = prefs.getBoolean(KEY_IS_BASELINE, loaded.size < BASELINE_DOMAINS.size),
+        )
+        initialized = true
+        AppLog.info(
+            LogCategory.ADBLOCK,
+            "Initialized (enabled=$enabledFlag domains=${domainSet.size} baseline=${_status.value.isBaselineOnly} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt})"
+        )
     }
 
     fun setEnabled(enabled: Boolean) {
+        if (enabledFlag == enabled && _status.value.enabled == enabled) return
         enabledFlag = enabled
         _status.update { it.copy(enabled = enabled) }
         AppLog.info(LogCategory.ADBLOCK, "Global Block ads set to $enabled (domains=${domainSet.size})")
@@ -332,8 +330,13 @@ object AdBlockRepository {
 
     fun isAllowlisted(domain: String): Boolean {
         val clean = domain.trim().trimEnd('.').lowercase(Locale.US)
-        return ALLOWLIST_SUFFIXES.any { allowed ->
-            clean == allowed || clean.endsWith(".$allowed")
+        // Walk parent labels without allocating a new suffix per allowlist entry.
+        var suffix = clean
+        while (true) {
+            if (suffix in ALLOWLIST_SUFFIXES) return true
+            val dot = suffix.indexOf('.')
+            if (dot < 0) return false
+            suffix = suffix.substring(dot + 1)
         }
     }
 
@@ -349,7 +352,7 @@ object AdBlockRepository {
             val host = line.removePrefix("||").substringBefore('^').substringBefore('$').trim().lowercase(Locale.US)
             return host.takeIf { isValidBlockDomain(it) }
         }
-        val parts = line.split(Regex("\\s+"))
+        val parts = line.split(HOSTS_WHITESPACE, limit = 3)
         val token = when {
             parts.size >= 2 && (parts[0] == "0.0.0.0" || parts[0] == "127.0.0.1" || parts[0] == "::" || parts[0] == "::1") -> parts[1]
             parts.size == 1 -> parts[0]
@@ -367,7 +370,7 @@ object AdBlockRepository {
     }
 
     suspend fun updateLists(context: Context, reason: String): AdBlockStatus = withContext(Dispatchers.IO) {
-        init(context, enabledFlag)
+        init(context)
         if (!updateMutex.tryLock()) {
             return@withContext _status.value
         }
@@ -395,31 +398,29 @@ object AdBlockRepository {
                 AppLog.info(LogCategory.ADBLOCK, "Backoff skip (${BACKOFF_MS / 3_600_000}h): ${skipped.joinToString()}")
             }
 
-            val results = coroutineScope {
-                toFetch.map { src ->
-                    async { fetchSource(src) }
-                }.awaitAll()
-            }
-
             val merged = HashSet<String>(minOf(MAX_DOMAINS, 85_000))
             merged.addAll(BASELINE_DOMAINS.filter { isValidBlockDomain(it) })
             var okSources = 0
             val errors = mutableListOf<String>()
 
-            for ((src, domains, err) in results) {
-                if (domains != null && domains.isNotEmpty()) {
-                    okSources++
-                    backoffPrefs.edit().remove(BACKOFF_KEY + src.id).apply()
-                    for (d in domains) {
-                        if (merged.size >= MAX_DOMAINS) break
-                        merged.add(d)
+            // Merge in source order. Keep at most two parsed sources in memory.
+            for (batch in toFetch.chunked(2)) {
+                val results = coroutineScope { batch.map { src -> async { fetchSource(src) } }.awaitAll() }
+                for ((src, domains, err) in results) {
+                    if (domains != null && domains.isNotEmpty()) {
+                        okSources++
+                        backoffPrefs.edit().remove(BACKOFF_KEY + src.id).apply()
+                        for (d in domains) {
+                            if (merged.size >= MAX_DOMAINS) break
+                            merged.add(d)
+                        }
+                        AppLog.info(LogCategory.ADBLOCK, "Source OK: ${src.name} (+${domains.size} domains)")
+                    } else {
+                        backoffPrefs.edit().putLong(BACKOFF_KEY + src.id, System.currentTimeMillis()).apply()
+                        val msg = "${src.name}: ${err ?: "empty"}"
+                        errors.add(msg)
+                        AppLog.warn(LogCategory.ADBLOCK, "Source failed: $msg")
                     }
-                    AppLog.info(LogCategory.ADBLOCK, "Source OK: ${src.name} (+${domains.size} domains)")
-                } else {
-                    backoffPrefs.edit().putLong(BACKOFF_KEY + src.id, System.currentTimeMillis()).apply()
-                    val msg = "${src.name}: ${err ?: "empty"}"
-                    errors.add(msg)
-                    AppLog.warn(LogCategory.ADBLOCK, "Source failed: $msg")
                 }
             }
 
@@ -494,7 +495,12 @@ object AdBlockRepository {
                 AppLog.error(LogCategory.ADBLOCK, "All ${SOURCES.size} sources failed: $errSummary")
                 return@withContext failed
             }
+        } catch (e: java.io.IOException) {
+            AppLog.warn(LogCategory.ADBLOCK, "Could not save filter list: ${e.javaClass.simpleName}")
+            _status.update { it.copy(isUpdating = false, lastError = e.message ?: "Storage error") }
+            _status.value
         } finally {
+            _status.update { it.copy(isUpdating = false) }
             updateMutex.unlock()
         }
     }

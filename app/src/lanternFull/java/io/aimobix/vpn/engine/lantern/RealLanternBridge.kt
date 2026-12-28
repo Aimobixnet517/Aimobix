@@ -639,11 +639,13 @@ private class RealLanternBridge : LanternBridge {
                     ConnectTrace.record("Mobile.startVPN() returned (${SystemClock.elapsedRealtime() - tVpn}ms)")
                 }
 
+                currentCoroutineContext().ensureActive()
                 onStatus("Verifying tunnel…")
                 var connected = false
-                repeat(CONNECTED_POLL_ATTEMPTS) { attempt ->
+                for (attempt in 0 until CONNECTED_POLL_ATTEMPTS) {
+                    currentCoroutineContext().ensureActive()
                     connected = runCatching { Mobile.isVPNConnected() }.getOrDefault(false)
-                    if (connected) return@repeat
+                    if (connected) break
                     if (attempt < CONNECTED_POLL_ATTEMPTS - 1) {
                         delay(CONNECTED_POLL_INTERVAL_MS)
                     }
@@ -663,6 +665,7 @@ private class RealLanternBridge : LanternBridge {
                         ConnectTrace.record("Location: $loc")
                     }
 
+                currentCoroutineContext().ensureActive()
                 DefaultNetworkMonitor.setRecoveryArmed(true)
                 // Bind sing-box immediately to the live physical interface on Connect #1
                 // (prevents stale interface routing that previously required disconnect + reconnect!)

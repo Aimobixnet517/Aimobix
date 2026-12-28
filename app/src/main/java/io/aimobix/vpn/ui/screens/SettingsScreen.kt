@@ -86,7 +86,6 @@ import io.aimobix.vpn.model.DnsMode
 import io.aimobix.vpn.model.DnsTestResult
 import io.aimobix.vpn.model.InstalledAppInfo
 import io.aimobix.vpn.model.LogCategory
-import io.aimobix.vpn.model.LogLevel
 import io.aimobix.vpn.service.AppLog
 import io.aimobix.vpn.service.VpnStateBus
 import io.aimobix.vpn.ui.components.GlassToggleSwitch
@@ -121,11 +120,13 @@ private fun customIdFor(mode: DnsMode): String = when (mode) {
  *  - Tapping a section header expands/collapses it smoothly.
  *  - Changes do NOT disconnect/restart the active VPN — exiting Settings notifies the user.
  *  - Exception: tapping **Update** inside Ads & Spam Filter immediately updates AND applies live!
- *  - Shows clean **`Aimobix · v1.0.0`** (no `draft` text on phone).
+ *  - Shows version and build code to identify the installed APK.
  */
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    pendingReconnect: Boolean,
+    onApplySavedSettings: () -> Unit,
     adBlockLiveNotice: Boolean = false,
     copy: AimobixCopy,
     onToggleAutoRefreshIp: (Boolean) -> Unit,
@@ -151,13 +152,10 @@ fun SettingsScreen(
 
     val adStatus by AdBlockRepository.status.collectAsState()
     val vpnState by VpnStateBus.state.collectAsState()
-    val logEntries by AppLog.entries.collectAsState()
 
-    var lastCrash by remember { mutableStateOf(AimobixApp.readLastCrash(context)) }
     var stagedThemePalette by remember { mutableStateOf<AimobixThemePalette?>(null) }
     var selectedLogCategory by remember { mutableStateOf<LogCategory?>(null) }
     var errorsOnly by remember { mutableStateOf(false) }
-    var lanternLogTail by remember { mutableStateOf("") }
     var copyingLogs by remember { mutableStateOf(false) }
     var exportingLogs by remember { mutableStateOf(false) }
     var copiedLogs by remember { mutableStateOf(false) }
@@ -177,9 +175,6 @@ fun SettingsScreen(
     val appLoadEpoch = remember { java.util.concurrent.atomic.AtomicInteger(0) }
     var splitSearch by remember { mutableStateOf("") }
 
-    val dnsTestResults = remember { mutableStateMapOf<String, DnsTestResult>() }
-    val dnsTestingKeys = remember { mutableStateMapOf<String, Boolean>() }
-
     var customDot by remember(settings.dnsConfig.customDot) { mutableStateOf(settings.dnsConfig.customDot) }
     var customDoh by remember(settings.dnsConfig.customDoh) { mutableStateOf(settings.dnsConfig.customDoh) }
     var customV4Primary by remember(settings.dnsConfig.customIpv4Primary) { mutableStateOf(settings.dnsConfig.customIpv4Primary) }
@@ -187,6 +182,11 @@ fun SettingsScreen(
     var customV6Primary by remember(settings.dnsConfig.customIpv6Primary) { mutableStateOf(settings.dnsConfig.customIpv6Primary) }
     var customV6Secondary by remember(settings.dnsConfig.customIpv6Secondary) { mutableStateOf(settings.dnsConfig.customIpv6Secondary) }
     var customError by remember { mutableStateOf<String?>(null) }
+    // A previous test does not describe a different resolver or method.
+    val testInputs = listOf(settings.selectedMethodId, customDot, customDoh,
+        customV4Primary, customV4Secondary, customV6Primary, customV6Secondary)
+    val dnsTestResults = remember(testInputs) { mutableStateMapOf<String, DnsTestResult>() }
+    val dnsTestingKeys = remember(testInputs) { mutableStateMapOf<String, Boolean>() }
 
     LaunchedEffect(secSplit, appReloadVersion) {
         val loadEpoch = appLoadEpoch.incrementAndGet()
@@ -208,19 +208,6 @@ fun SettingsScreen(
             }
         } else {
             loadingApps = false
-        }
-    }
-
-    LaunchedEffect(secLogs) {
-        if (secLogs) {
-            while (true) {
-                val (tail, crash) = withContext(Dispatchers.IO) {
-                    AppLog.readLanternTail(maxLines = 80) to AimobixApp.readLastCrash(context)
-                }
-                lanternLogTail = tail
-                lastCrash = crash
-                delay(750L)
-            }
         }
     }
 
@@ -293,7 +280,7 @@ fun SettingsScreen(
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 )
                 Text(
-                    text = "Aimobix ${BuildConfig.VERSION_NAME.substringBefore(" (")}",
+                    text = "Aimobix ${BuildConfig.VERSION_NAME.substringBefore(" (")} · ${BuildConfig.VERSION_CODE}",
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
@@ -305,6 +292,24 @@ fun SettingsScreen(
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
+        }
+
+        val connected = vpnState.phase == io.aimobix.vpn.model.ConnectionPhase.CONNECTED
+        val fa = settings.language == AppLanguage.FA
+        val currentName = MethodRegistry.descriptorFor(vpnState.activeMethodId).localizedName(settings.language)
+        if (connected && settings.selectedMethodId != vpnState.activeMethodId) {
+            Text(
+                if (fa) "اتصال فعلی با $currentName است. گزینه‌های نمایش‌داده‌شده برای $activeMethodLabel هستند."
+                else "Connected through $currentName. Options shown here are for $activeMethodLabel.",
+                color = AimobixColors.AmberGold, fontSize = 12.sp,
+            )
+        }
+        if (pendingReconnect) {
+            SmallGlassChip(
+                text = if (fa) "اعمال و اتصال مجدد با $currentName" else "Apply and reconnect with $currentName",
+                accent = AimobixColors.ConnectedGreen,
+                onClick = onApplySavedSettings,
+            )
         }
 
         // 0. Theme & Launcher Icon (Collapsed by default)
@@ -965,10 +970,10 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Full Live Log viewer (collapsed by default; app logs stream and Lantern tail refreshes every second)
+        // 5. Read diagnostics only on explicit export or copy.
         AccordionSettingsCard(
             title = copy.logSectionTitle,
-            summary = "${logEntries.size}",
+            summary = copy.exportTxtLabel,
             expanded = secLogs,
             onToggle = { secLogs = !secLogs },
         ) {
@@ -998,56 +1003,6 @@ fun SettingsScreen(
                         onClick = { selectedLogCategory = if (selectedLogCategory == cat) null else cat },
                     )
                 }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            val filteredText = remember(logEntries, selectedLogCategory, errorsOnly) {
-                logEntries
-                    .filter { entry ->
-                        val catOk = selectedLogCategory == null || entry.category == selectedLogCategory
-                        val errOk = !errorsOnly || entry.level == LogLevel.ERROR || entry.level == LogLevel.WARN
-                        catOk && errOk
-                    }
-                    .takeLast(160)
-                    .joinToString("\n") { AppLog.formatEntry(it) }
-            }
-
-            val combinedLog = buildString {
-                if (filteredText.isNotBlank()) append(filteredText)
-                if (lanternLogTail.isNotBlank()) {
-                    if (isNotEmpty()) append("\n\n=== ${copy.logLanternLogsLabel} ===\n")
-                    append(lanternLogTail)
-                }
-                if (lastCrash.isNotBlank()) {
-                    if (isNotEmpty()) append("\n\n=== ${copy.crashLogTitle} ===\n")
-                    append(lastCrash.take(700))
-                }
-            }
-            val logScrollState = rememberScrollState()
-            LaunchedEffect(combinedLog) {
-                val wasFollowingTail = logScrollState.maxValue - logScrollState.value <= 24
-                delay(60L)
-                if (wasFollowingTail) logScrollState.animateScrollTo(logScrollState.maxValue)
-            }
-
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Text(
-                    text = combinedLog.ifBlank { copy.logEmpty },
-                    fontSize = 9.5.sp,
-                    lineHeight = 13.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    textAlign = TextAlign.Start,
-                    color = if (combinedLog.isBlank()) AimobixColors.TextSecondary else Color(0xFFDCE2F0),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 90.dp, max = 230.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.Black.copy(alpha = 0.56f))
-                        .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
-                        .verticalScroll(logScrollState)
-                        .padding(10.dp),
-                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -1117,6 +1072,7 @@ fun SettingsScreen(
                                             includeLanternLogs = true,
                                         ),
                                     )
+                                    val lastCrash = AimobixApp.readLastCrash(context)
                                     if (lastCrash.isNotBlank()) {
                                         append("\n\n=== ${copy.crashLogTitle} ===\n")
                                         append(lastCrash)
@@ -1134,7 +1090,6 @@ fun SettingsScreen(
                     accent = AimobixColors.TextSecondary,
                     onClick = {
                         AppLog.clear()
-                        lanternLogTail = ""
                         copiedLogs = false
                     },
                 )

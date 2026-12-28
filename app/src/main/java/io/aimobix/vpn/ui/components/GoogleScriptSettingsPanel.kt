@@ -93,6 +93,7 @@ internal fun GoogleScriptSettingsPanel(
     var caHealth by remember { mutableStateOf("در حال بررسی گواهی…") }
     val relayTest = remember { mutableStateMapOf<String, String>() }
     var testingId by remember { mutableStateOf("") }
+    LaunchedEffect(frontDomain, pinnedIp) { relayTest.clear() }
 
     val dateFmt = remember { SimpleDateFormat("MM/dd HH:mm", Locale.US) }
 
@@ -112,12 +113,16 @@ internal fun GoogleScriptSettingsPanel(
             try {
                 withContext(Dispatchers.IO) {
                     val der = GoogleCa.ca(context).cert.encoded
-                    val stream = context.contentResolver.openOutputStream(uri, "wt")
+                    val stream = context.contentResolver.openOutputStream(uri)
                         ?: error("فایل قابل نوشتن نیست")
                     stream.use { it.write(der) }
                 }
                 toast(context, "گواهی ذخیره شد. برای نصب به تنظیمات امنیت گوشی بروید.")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                io.aimobix.vpn.service.AppLog.warn(io.aimobix.vpn.model.LogCategory.APP,
+                    "CA export failed: ${e.javaClass.simpleName}")
                 toast(context, "ذخیره نشد: ${e.message ?: e.javaClass.simpleName}")
             } finally {
                 caRevision++
@@ -172,6 +177,9 @@ internal fun GoogleScriptSettingsPanel(
                     "${relays.size} رله ذخیره شده است · ${GoogleScriptStore.activeIpPool(context).size} آی‌پی گوگل در چرخش · فرانت: $frontDomain",
                     fontSize = 11.sp, color = AimobixColors.TextSecondary,
                 )
+                if (frontDraft != frontDomain || pinnedDraft != pinnedIp) {
+                    Text("قبل از تست رله، تغییرات دامنه و آی‌پی را ذخیره کنید.", color = AimobixColors.AmberGold, fontSize = 11.sp)
+                }
                 if (lastScan > 0) {
                     Text("آخرین اسکن: ${dateFmt.format(Date(lastScan))}", fontSize = 10.sp, color = AimobixColors.TextSecondary.copy(alpha = 0.7f))
                 }
@@ -210,6 +218,7 @@ internal fun GoogleScriptSettingsPanel(
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(
+                            enabled = testingId.isEmpty() && frontDraft == frontDomain && pinnedDraft == pinnedIp,
                             onClick = {
                                 if (testingId.isEmpty()) {
                                     testingId = relay.id

@@ -9,6 +9,7 @@ import io.aimobix.vpn.data.AdBlockRepository
 import io.aimobix.vpn.data.EngineUpdateRepository
 import io.aimobix.vpn.data.PreferencesStore
 import io.aimobix.vpn.data.PublicIpService
+import io.aimobix.vpn.engine.MethodRegistry
 import io.aimobix.vpn.engine.core.GlobalDnsResolver
 import io.aimobix.vpn.engine.proton.ProtonStore
 import io.aimobix.vpn.model.LogCategory
@@ -21,7 +22,6 @@ import io.aimobix.vpn.worker.EngineUpdateWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.PrintWriter
@@ -33,12 +33,6 @@ import java.util.Locale
 class AimobixApp : Application() {
 
     private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var adBlockStartup: kotlinx.coroutines.Deferred<Unit>? = null
-
-    suspend fun awaitAdBlock() {
-        adBlockStartup?.await()
-    }
-
     lateinit var preferencesStore: PreferencesStore
         private set
 
@@ -101,8 +95,10 @@ class AimobixApp : Application() {
 
         val current = preferencesStore.settings.value
         ProtonStore.init(this)
-        adBlockStartup = startupScope.async { AdBlockRepository.init(this@AimobixApp, current.blockAds) }
-        GlobalDnsResolver.updateConfig(current.dnsConfig)
+        val policy = MethodRegistry.engineFor(current.selectedMethodId).capabilities.effectivePolicy(current)
+        AdBlockRepository.setEnabled(policy.blockAds)
+        if (policy.blockAds) startupScope.launch { AdBlockRepository.init(this@AimobixApp) }
+        GlobalDnsResolver.updateConfig(policy.dnsConfig)
 
         if (current.dailyEngineSync) {
             EngineUpdateWorker.schedule(this)

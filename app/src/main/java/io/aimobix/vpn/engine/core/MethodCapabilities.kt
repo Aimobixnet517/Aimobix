@@ -1,5 +1,7 @@
 package io.aimobix.vpn.engine.core
 
+import io.aimobix.vpn.model.AppSettings
+import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.DnsConfig
 import io.aimobix.vpn.model.DnsMode
 
@@ -36,4 +38,10 @@ data class MethodCapabilities(
     // Never overwrite the user's saved preset when switching methods.
     fun effectiveDns(config: DnsConfig): DnsConfig =
         if (supportsDns(config.mode)) config else DnsConfig()
+
+    fun effectivePolicy(settings: AppSettings): GlobalVpnPolicy = settings.toPolicy().copy(
+        dnsConfig = effectiveDns(settings.dnsConfig),
+        blockAds = supportsCustomAdBlockList && settings.blockAds,
+        excludedPackages = if (supportsSplitTunnel) settings.excludedPackages else emptySet(),
+    )
 }
