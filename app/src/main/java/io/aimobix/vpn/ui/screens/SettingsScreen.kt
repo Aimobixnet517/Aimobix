@@ -146,6 +146,7 @@ fun SettingsScreen(
 
     val activeEngine = remember(settings.selectedMethodId) { MethodRegistry.engineFor(settings.selectedMethodId) }
     val caps = activeEngine.capabilities
+    val effectiveMode = caps.effectiveDns(settings.dnsConfig).mode
     val activeMethodLabel = if (settings.language == AppLanguage.FA) activeEngine.descriptor.nameFa else activeEngine.descriptor.nameEn
 
     val adStatus by AdBlockRepository.status.collectAsState()
@@ -662,11 +663,11 @@ fun SettingsScreen(
         // 4. Global DNS & Auto MTU (Collapsed by default)
         AccordionSettingsCard(
             title = copy.dnsSectionTitle,
-            summary = settings.dnsConfig.mode.name,
+            summary = effectiveMode.name,
             expanded = secDns,
             onToggle = { secDns = !secDns },
         ) {
-            Row(
+            if (caps.supportsAutoMtu) Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
@@ -678,7 +679,7 @@ fun SettingsScreen(
             ) {
                 Text(text = copy.mtuAutoLabel, fontSize = 11.5.sp, color = AimobixColors.TextSecondary)
                 Text(
-                    text = if (vpnState.lastAutoMtu > 0) "${vpnState.lastAutoMtu} B" else "Auto",
+                    text = if (vpnState.activeMethodId == settings.selectedMethodId && vpnState.lastAutoMtu > 0) "${vpnState.lastAutoMtu} B" else "Auto",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
@@ -695,13 +696,8 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 DnsMode.entries.forEach { mode ->
-                    val modeSupported = when (mode) {
-                        DnsMode.DOT, DnsMode.DOH -> caps.supportsEncryptedDns
-                        DnsMode.IPV4 -> caps.supportsCustomIpDns
-                        DnsMode.IPV6 -> caps.supportsCustomIpDns && caps.supportsIpv6Dns
-                        else -> true
-                    }
-                    val selected = settings.dnsConfig.mode == mode
+                    val modeSupported = caps.supportsDns(mode)
+                    val selected = effectiveMode == mode
                     FilterChipPill(
                         label = if (modeSupported) mode.name else "🔒 ${mode.name}",
                         selected = selected,
@@ -763,7 +759,8 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (settings.dnsConfig.mode == DnsMode.AUTO) {
+            if (effectiveMode == DnsMode.AUTO && !caps.supportsCustomIpDns) return@AccordionSettingsCard
+            if (effectiveMode == DnsMode.AUTO) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -787,7 +784,7 @@ fun SettingsScreen(
                     )
                 }
             } else {
-                val activeMode = settings.dnsConfig.mode
+                val activeMode = effectiveMode
                 val presets = remember(activeMode) { DnsConfigHelper.presetsFor(activeMode) }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     presets.forEach { preset ->

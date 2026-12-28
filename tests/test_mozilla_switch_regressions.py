@@ -26,7 +26,8 @@ class MozillaRegressionChecks(unittest.TestCase):
         self.assertIn('private var ownedMethodId: String? = null', service)
         self.assertIn('previousMethod != null && previousMethod != methodId', service)
         self.assertIn('preferencesStore.reloadFromDisk().selectedMethodId', service)
-        self.assertIn('if (nativeReady && hadVpn)', bridge)
+        self.assertIn('val wasRunningNative = nativeReady && hadVpn', bridge)
+        self.assertIn('Mobile.stopVPN()', bridge.split('if (wasRunningNative) {', 1)[1].split('.onFailure', 1)[0])
 
 
 if __name__ == '__main__':

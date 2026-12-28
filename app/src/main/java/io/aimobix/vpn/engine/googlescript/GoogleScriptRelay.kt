@@ -4,7 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 import java.net.URI
 import java.security.MessageDigest
-import java.util.Base64
+import android.util.Base64
 
 /** Outcome of a single relay round-trip. */
 sealed class RelayResult {
@@ -63,7 +63,7 @@ object RelayClient {
                 put("u", url)
                 put("h", JSONObject(headers))
                 if (body != null && body.isNotEmpty()) {
-                    put("b", Base64.getEncoder().encodeToString(body))
+                    put("b", Base64.encodeToString(body, Base64.NO_WRAP))
                 }
             }
             val payload = json.toString().toByteArray(Charsets.UTF_8)
@@ -74,24 +74,24 @@ object RelayClient {
                 val (status, respHeaders, respBody) = frontedHttpExchange(
                     ip = googleIp,
                     sni = sni,
-                    method = "POST",
+                    method = if (redirects == 0) "POST" else "GET",
                     hostHeader = targetHost,
                     path = path,
-                    headers = mapOf(
+                    headers = if (redirects > 0) mapOf("Accept" to "application/json") else mapOf(
                         "Content-Type" to "application/json; charset=utf-8",
                         "Accept" to "application/json",
                         "User-Agent" to "Aimobix-GoogleScript/1.1",
                     ),
-                    body = payload,
+                    body = if (redirects == 0) payload else ByteArray(0),
                 ) ?: return RelayResult.Failure("پاسخی از سرور دریافت نشد")
 
-                // Apps Script answers /exec with a 302 to script.googleusercontent.com; the POST
-                // must be replayed there (a browser GET would land on the decoy).
-                if (status in intArrayOf(301, 302, 303, 307, 308) && redirects < MAX_REDIRECTS) {
-                    val location = respHeaders["location"]
-                    val uri = runCatching { URI(location) }.getOrNull()
-                    if (uri != null && uri.host != null &&
-                        (uri.host.endsWith("google.com") || uri.host.endsWith("googleusercontent.com"))
+                // ContentService returns a one-use URL for the result. Fetch it
+                // without replaying the deployment key or the original operation.
+                if (status in 300..399 && redirects < MAX_REDIRECTS) {
+                    val uri = respHeaders["location"]?.let { runCatching { URI(it) }.getOrNull() }
+                    if (uri != null && uri.scheme == "https" && uri.userInfo == null &&
+                        (uri.port == -1 || uri.port == 443) &&
+                        uri.host == "script.googleusercontent.com"
                     ) {
                         targetHost = uri.host
                         path = buildString {
@@ -132,7 +132,7 @@ object RelayClient {
                 }
                 val bodyB64 = obj.optString("b", "")
                 val upstreamBody = if (bodyB64.isBlank()) ByteArray(0)
-                    else runCatching { Base64.getDecoder().decode(bodyB64) }.getOrNull()
+                    else runCatching { Base64.decode(bodyB64, Base64.DEFAULT) }.getOrNull()
                     ?: return RelayResult.Failure("بدنهٔ پاسخ قابل رمزگشایی نبود")
                 return RelayResult.Success(code, upstreamHeaders, upstreamBody)
             }
@@ -174,12 +174,12 @@ object RelayClient {
         headers: Map<String, String>,
         body: ByteArray,
     ): Triple<Int, Map<String, String>, ByteArray>? {
+        val raw = java.net.Socket()
         var socket: javax.net.ssl.SSLSocket? = null
         return try {
             // Android's public TLS socket factory: SNI must be pinned to the cover
             // domain (not the IP) before the handshake.
             // Dial with explicit timeout — createSocket(host, port) has no connect timeout.
-            val raw = java.net.Socket()
             raw.connect(java.net.InetSocketAddress(ip, 443), CONNECT_TIMEOUT_MS)
             val factory = javax.net.ssl.SSLContext.getDefault().socketFactory
             socket = (factory.createSocket(raw, ip, 443, true) as javax.net.ssl.SSLSocket).apply {
@@ -205,7 +205,7 @@ object RelayClient {
             out.write(body)
             out.flush()
 
-            val input = socket.inputStream
+            val input = socket.inputStream.buffered()
             val response = Http1.readMessage(input)
             val parts = response.requestLine.split(' ', limit = 3)
             val status = parts.getOrNull(1)?.toIntOrNull() ?: return null
@@ -214,6 +214,7 @@ object RelayClient {
             null
         } finally {
             runCatching { socket?.close() }
+            runCatching { raw.close() }
         }
     }
 

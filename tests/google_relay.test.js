@@ -1,0 +1,40 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const calls = [];
+const script = {
+  HtmlService: {createHtmlOutput: () => 'unconfigured'},
+  ContentService: {
+    MimeType: {JSON: 'json'},
+    createTextOutput: value => ({setMimeType: () => JSON.parse(value)}),
+  },
+  Utilities: {
+    base64Decode: text => Buffer.from(text, 'base64'),
+    base64Encode: data => data.toString('base64'),
+  },
+  UrlFetchApp: {
+    fetch(url, options) {
+      calls.push({url, options});
+      return {getResponseCode: () => 201, getHeaders: () => ({}), getContent: () => options.payload};
+    },
+  },
+};
+vm.runInNewContext(fs.readFileSync('app/src/main/assets/googlescript_relay.gs', 'utf8'), script);
+const post = data => script.doPost({postData: {contents: JSON.stringify(data)}});
+assert.equal(post({k: script.AUTH_KEY}), 'unconfigured');
+script.AUTH_KEY = 'test';
+assert.equal(post({k: 'wrong'}).e, 'unauthorized');
+const item = {k: 'test', m: 'PATCH', u: 'https://example.org/a%2Fb', b: 'AP8=',
+  h: {'Content-Type': 'application/octet-stream', 'Content-Length': '9', 'X-Test': 'value'}};
+assert.match(post({...item, m: 'CONNECT'}).e, /unsupported/);
+assert.equal(calls.length, 0);
+const response = post(item);
+assert.equal(response.s, 201);
+assert.equal(response.b, item.b);
+assert.equal(calls[0].url, item.u);
+const {options} = calls[0];
+assert.equal(options.method, 'patch');
+assert.equal(options.escaping, false);
+assert.equal(options.contentType, item.h['Content-Type']);
+assert.deepEqual(Object.keys(options.headers), ['X-Test']);
+assert.equal(options.validateHttpsCertificates, true);

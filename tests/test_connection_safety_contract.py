@@ -27,9 +27,11 @@ class ConnectionSafetyContractTests(unittest.TestCase):
         self.assertIn('currentCfg.mode != DnsMode.AUTO', source)
         self.assertIn('currentResult.error?.contains("Fake-IP"', source)
 
-    def test_mozilla_does_not_claim_custom_dns_for_device_traffic(self):
+    def test_mozilla_custom_dns_is_wired_to_core(self):
         source = (ROOT / 'app/src/mozillaCore/java/io/aimobix/vpn/mozilla/MozillaEngine.kt').read_text()
-        self.assertIn('supportsCustomIpDns = false', source)
+        self.assertIn('supportsCustomIpDns = true', source)
+        self.assertIn('DnsConfigHelper.activeEndpoints(policy.dnsConfig)', source)
+        self.assertIn('mobile.Mobile.setAimobixDNS(endpoint)', source)
 
     def test_slow_link_does_not_rotate_lantern_relays(self):
         source = (ROOT / 'app/src/lanternFull/java/io/aimobix/vpn/engine/lantern/RealLanternBridge.kt').read_text()
@@ -98,8 +100,9 @@ class ConnectionSafetyContractTests(unittest.TestCase):
         patch = (ROOT / 'engine/patches/mozilla-aimobix-adblock.patch').read_text()
         workflow = (ROOT / '.github/workflows/ci-build.yml').read_text()
         engine = (ROOT / 'app/src/mozillaCore/java/io/aimobix/vpn/mozilla/MozillaEngine.kt').read_text()
-        self.assertIn('o.exchange = aimobixExchange(names.Exchange)', patch)
-        self.assertGreaterEqual(patch.count('aimobixBlocks.Load() != nil'), 2)
+        self.assertIn('o.exchange = aimobixExchange(aimobixUpstreamDNS(o, names.Exchange))', patch)
+        self.assertIn('aimobixBlocks.Load() != nil || aimobixCustomDNS.Load() != nil', patch)
+        self.assertGreaterEqual(patch.count('o.exchange != nil && aimobixOwnsDNS()'), 2)
         self.assertIn('TestAimobixDNSBlock', patch)
         self.assertIn('mozilla-aimobix-adblock.patch', workflow)
         self.assertIn('setAimobixAdBlock(blocklistPath, policy.blockAds)', engine)
@@ -162,9 +165,11 @@ class ConnectionSafetyContractTests(unittest.TestCase):
         self.assertIn('continuation.invokeOnCancellation { call.cancel() }', source)
         self.assertIn('call.enqueue(object : Callback', source)
 
-    def test_each_push_creates_distinct_draft_without_deleting_release(self):
+    def test_push_refreshes_existing_draft_without_deleting_release(self):
         workflow = (ROOT / '.github/workflows/ci-build.yml').read_text()
-        self.assertIn('TAG="v1.0.0-draft-${Vc}"', workflow)
+        self.assertIn('TAG="v1.1.0"', workflow)
+        self.assertIn('--draft --target "${GITHUB_SHA}"', workflow)
+        self.assertIn('gh release upload "${TAG}"', workflow)
         self.assertNotIn('gh release delete "${TAG}"', workflow)
 
 

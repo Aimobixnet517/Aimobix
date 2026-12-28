@@ -29,7 +29,7 @@ object GoogleScriptStore {
     private const val KEY_PINNED_IP = "pinned_ip"
     private const val KEY_WORKING_IPS = "working_ips"
     private const val KEY_SCAN_LAST_MS = "scan_last_ms"
-    private const val KEY_IP_ROUNDROBIN = "ip_roundrobin"
+    private val ipCursor = AtomicInteger(0)
 
     const val DEFAULT_FRONT_DOMAIN = "www.google.com"
     /** Well-known Google edge frontends (Google's own anycast IPs). Used when goog.json cannot be fetched. */
@@ -83,6 +83,7 @@ object GoogleScriptStore {
         prefs(context).edit().putString(KEY_RELAYS, arr.toString()).apply()
     }
 
+    @Synchronized
     fun addRelay(context: Context, deploymentIdRaw: String, authKeyRaw: String): GoogleScriptRelay {
         val relay = GoogleScriptRelay(
             id = java.util.UUID.randomUUID().toString(),
@@ -98,6 +99,7 @@ object GoogleScriptStore {
         return relay
     }
 
+    @Synchronized
     fun removeRelay(context: Context, id: String) {
         saveRelays(context, relays(context).filterNot { it.id == id })
     }
@@ -114,13 +116,20 @@ object GoogleScriptStore {
         return pool[rr.getAndIncrement().mod(pool.size).let { if (it < 0) it + pool.size else it }]
     }
 
+    @Synchronized
     fun markRelayOk(context: Context, relay: GoogleScriptRelay) {
-        val list = relays(context).map {
-            if (it.id == relay.id) it.copy(lastOkMs = System.currentTimeMillis(), cooldownUntilMs = 0L) else it
-        }
+        val now = System.currentTimeMillis()
+        if (relay.cooldownUntilMs == 0L && now - relay.lastOkMs in 0L..59_999L) return
+        val list = relays(context).toMutableList()
+        val i = list.indexOfFirst { it.id == relay.id }
+        if (i < 0) return
+        val current = list[i]
+        if (current.cooldownUntilMs == 0L && now - current.lastOkMs in 0L..59_999L) return
+        list[i] = current.copy(lastOkMs = now, cooldownUntilMs = 0L)
         saveRelays(context, list)
     }
 
+    @Synchronized
     fun cooldownRelay(context: Context, relay: GoogleScriptRelay, minutes: Int = 10) {
         val list = relays(context).map {
             if (it.id == relay.id) it.copy(cooldownUntilMs = System.currentTimeMillis() + minutes * 60_000L) else it
@@ -171,9 +180,7 @@ object GoogleScriptStore {
     fun nextActiveIp(context: Context): String {
         val pool = activeIpPool(context)
         if (pool.size == 1) return pool[0]
-        val n = prefs(context).getInt(KEY_IP_ROUNDROBIN, 0)
-        prefs(context).edit().putInt(KEY_IP_ROUNDROBIN, (n + 1) % 4096).apply()
-        return pool[n.mod(pool.size).let { if (it < 0) it + pool.size else it }]
+        return pool[ipCursor.getAndIncrement().mod(pool.size)]
     }
 
     // ── Normalization (pure, unit-tested) ───────────────────────────────

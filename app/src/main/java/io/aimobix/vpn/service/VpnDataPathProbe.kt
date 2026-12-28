@@ -50,6 +50,10 @@ object VpnDataPathProbe {
         "http://neverssl.com/",
     )
 
+    // On networks where the first endpoint times out, avoid paying that
+    // timeout on every health check. Only promote verified HTTPS responses.
+    @Volatile private var lastHealthyHttps: String? = null
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             // Force A records: the OpenVPN TUN installs an IPv6 catch-all (leak guard)
@@ -107,7 +111,10 @@ object VpnDataPathProbe {
         var attempts = 0
         var lastEndpoint = ""
         var lastDetail = "no HTTPS response"
-        for (url in endpoints) {
+        val preferred = lastHealthyHttps
+        val ordered = if (preferred == null || preferred == endpoints.first()) endpoints
+            else listOf(preferred) + endpoints.filterNot { it == preferred }
+        for (url in ordered) {
             val remaining = deadlineMs - SystemClock.elapsedRealtime()
             if (remaining <= 0L) break
             attempts++
@@ -139,7 +146,11 @@ object VpnDataPathProbe {
             }.onFailure { error ->
                 lastDetail = error.javaClass.simpleName
             }.getOrNull()
-            if (outcome != null) return outcome
+            if (outcome != null) {
+                if (url.startsWith("https://")) lastHealthyHttps = url
+                return outcome
+            }
+            if (url == preferred) lastHealthyHttps = null
         }
         return VpnDataPathProbeResult(
             isHealthy = false,

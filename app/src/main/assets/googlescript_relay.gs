@@ -28,9 +28,8 @@
  *   - Redirects are NOT followed here — the device-side client sees the 30x
  *     and decides itself (no surprise method downgrades).
  *   - HEAD/OPTIONS/etc. are coerced by UrlFetchApp; send "m": "GET" instead.
- *   - Non-HTTP protocols cannot be relayed; the app tunnels them directly.
- *   - Consumer accounts: ~20,000 UrlFetchApp calls per day. Deploy 2–3
- *     scripts and paste all of them into the app to rotate quotas.
+ *   - Non-HTTP protocols cannot be relayed; other TCP ports may connect directly.
+ *   - Consumer accounts: ~20,000 UrlFetchApp calls per day. Quotas are per user.
  */
 
 var AUTH_KEY = 'CHANGE_ME_TO_A_STRONG_SECRET';
@@ -40,8 +39,7 @@ var DECOY_HTML = '<!DOCTYPE html><html><head><title>Web App</title></head>' +
 
 function doGet() {
   // Scanners probe with GET. A boring placeholder reveals nothing.
-  return ContentService.createTextOutput(DECOY_HTML)
-    .setMimeType(ContentService.MimeType.HTML);
+  return HtmlService.createHtmlOutput(DECOY_HTML);
 }
 
 function doPost(e) {
@@ -51,7 +49,8 @@ function doPost(e) {
   } catch (err) {
     return _decoy();
   }
-  if (!req || req.k !== AUTH_KEY) return _decoy();
+  if (!AUTH_KEY || AUTH_KEY === 'CHANGE_ME_TO_A_STRONG_SECRET') return _decoy();
+  if (!req || req.k !== AUTH_KEY) return _json({ e: 'unauthorized' });
 
   try {
     if (Object.prototype.toString.call(req.q) === '[object Array]') {
@@ -64,8 +63,7 @@ function doPost(e) {
 }
 
 function _decoy() {
-  return ContentService.createTextOutput(DECOY_HTML)
-    .setMimeType(ContentService.MimeType.HTML);
+  return HtmlService.createHtmlOutput(DECOY_HTML);
 }
 
 function _json(obj) {
@@ -79,13 +77,22 @@ function _isHttpUrl(u) {
 
 function _buildOptions(item) {
   var method = String(item.m || 'GET').toUpperCase();
+  if (!/^(GET|POST|PUT|PATCH|DELETE)$/.test(method)) throw new Error('unsupported method');
   var opts = {
-    method: method,
-    headers: (item.h && typeof item.h === 'object') ? item.h : {},
+    method: method.toLowerCase(),
+    headers: {},
+    escaping: false,
     muteHttpExceptions: true,
     followRedirects: false,
     validateHttpsCertificates: true,
   };
+  // Preserve encoded API query strings and binary/JSON upload types.
+  Object.keys(item.h || {}).forEach(function (name) {
+    var lower = name.toLowerCase();
+    if (/^(host|connection|content-length|transfer-encoding|accept-encoding|expect)$/.test(lower)) return;
+    if (lower === 'content-type') opts.contentType = String(item.h[name]);
+    else opts.headers[name] = String(item.h[name]);
+  });
   if (item.b) {
     try {
       opts.payload = Utilities.base64Decode(String(item.b));

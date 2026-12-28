@@ -1,5 +1,8 @@
 package io.aimobix.vpn.engine.core
 
+import io.aimobix.vpn.model.DnsConfig
+import io.aimobix.vpn.model.DnsMode
+
 /**
  * Declares the real, runtime-enforced capabilities of each VPN connection method.
  * Settings UI reads this directly to disable/lock unsupported controls honestly
@@ -22,4 +25,15 @@ data class MethodCapabilities(
     val isVpnTunnel: Boolean = true,
     /** True only if numeric DNS choices actually configure device-traffic DNS. */
     val supportsCustomIpDns: Boolean = true,
-)
+) {
+    fun supportsDns(mode: DnsMode): Boolean = when (mode) {
+        DnsMode.AUTO -> true
+        DnsMode.DOT, DnsMode.DOH -> supportsEncryptedDns
+        DnsMode.IPV4 -> supportsCustomIpDns
+        DnsMode.IPV6 -> supportsCustomIpDns && supportsIpv6Dns
+    }
+
+    // Never overwrite the user's saved preset when switching methods.
+    fun effectiveDns(config: DnsConfig): DnsConfig =
+        if (supportsDns(config.mode)) config else DnsConfig()
+}

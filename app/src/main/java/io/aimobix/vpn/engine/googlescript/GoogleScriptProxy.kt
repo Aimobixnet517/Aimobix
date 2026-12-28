@@ -251,7 +251,8 @@ class GoogleScriptProxy(private val context: Context) : AutoCloseable {
 
             val (url, _) = resolveTarget(scheme, host, port, defaultPort, target)
             val upstreamHeaders = cleanRequestHeaders(request.headers, host)
-            val relayed = relayWithFailover(method, url, upstreamHeaders, request.body)
+            // UrlFetchApp does not expose HEAD. Discard the GET body below.
+            val relayed = relayWithFailover(if (method == "HEAD") "GET" else method, url, upstreamHeaders, request.body)
 
             val keepAlive = !request.headers["connection"].orEmpty().lowercase().contains("close")
             val responseHeaders = LinkedHashMap<String, String>()
@@ -283,7 +284,7 @@ class GoogleScriptProxy(private val context: Context) : AutoCloseable {
                 output,
                 "HTTP/1.1 $status ${reasonPhrase(status)}",
                 responseHeaders,
-                body,
+                if (method == "HEAD") ByteArray(0) else body,
                 keepAlive,
             )
             if (!keepAlive) break
@@ -310,7 +311,8 @@ class GoogleScriptProxy(private val context: Context) : AutoCloseable {
         val healthy = relays.filter { it.cooldownUntilMs <= now }.ifEmpty { relays }
         var lastDetail = "نامشخص"
         val sni = GoogleScriptStore.frontDomain(context)
-        val order = healthy.shuffled().take(3)
+        // A lost response does not mean the upstream write failed.
+        val order = healthy.shuffled().take(if (method == "GET") 3 else 1)
         for (relay in order) {
             val ip = GoogleScriptStore.nextActiveIp(context)
             when (val result = RelayClient.relay(relay, method, url, headers, body, ip, sni)) {

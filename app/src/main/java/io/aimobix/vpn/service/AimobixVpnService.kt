@@ -86,7 +86,7 @@ class AimobixVpnService : VpnService() {
         preferencesStore = (application as? io.aimobix.vpn.AimobixApp)?.preferencesStore ?: PreferencesStore(this)
         ProtonStore.init(this)
         val settings = preferencesStore.reloadFromDisk()
-        GlobalDnsResolver.updateConfig(settings.dnsConfig)
+        GlobalDnsResolver.updateConfig(MethodRegistry.engineFor(settings.selectedMethodId).capabilities.effectiveDns(settings.dnsConfig))
         ensureNotificationChannel(this)
         ConnectTrace.record("Service.onCreate()")
     }
@@ -105,9 +105,14 @@ class AimobixVpnService : VpnService() {
 
     private fun currentPolicy(): GlobalVpnPolicy {
         val settings = preferencesStore.reloadFromDisk()
-        AdBlockRepository.setEnabled(settings.blockAds)
-        GlobalDnsResolver.updateConfig(settings.dnsConfig)
-        return settings.toPolicy()
+        val caps = MethodRegistry.engineFor(activeMethodId).capabilities
+        val policy = settings.toPolicy().copy(
+            dnsConfig = caps.effectiveDns(settings.dnsConfig),
+            blockAds = caps.supportsCustomAdBlockList && settings.blockAds,
+        )
+        AdBlockRepository.setEnabled(policy.blockAds)
+        GlobalDnsResolver.updateConfig(policy.dnsConfig)
+        return policy
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
