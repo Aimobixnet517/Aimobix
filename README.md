@@ -7,7 +7,7 @@
 ### Features
 
 - Connect through **Lantern, Proton VPN, Mozilla VPN, and Tor**
-- Google Script method: relays every site and HTTPS app through **your own** free Google Apps Script deployment (SNI fronting to Google edge IPs, auto-scanned on your network); ships a step-by-step setup wizard, multi-relay round-robin, and a one-time local CA install for HTTPS interception
+- **Google Script** uses your own Apps Script deployment. Web mode handles HTTP on port 80 and compatible HTTPS on port 443. HTTPS requires trust in a local CA and exposes plaintext to your script. Other ports and UDP are blocked in web mode. Enable **برنامه‌ها و وب با موزیلا** in method settings and reconnect to route only TCP/80 to Apps Script and other TCP and UDP traffic through your signed-in Mozilla tunnel. Hybrid mode needs no user CA and displays the Mozilla exit IP. Excluded apps bypass both routes.
 - Choose a connection method and server, and switch between methods
 - Manage Mozilla accounts and view usage information when available
 - Display the public IP address and connection location when available
@@ -26,7 +26,7 @@
 ### Возможности
 
 - Подключение через **Lantern, Proton VPN, Mozilla VPN и Tor**
-- Метод «Google Script»: весь сайт и любые HTTPS-приложения идут через **ваше собственное** бесплатное развёртывание Google Apps Script (SNI-фронт к Google edge IP, автоматически сканируются в вашей сети); внутри — пошаговый мастер настройки, round-robin нескольких реле и одноразовая установка локального CA для перехвата HTTPS
+- **Google Script** использует ваш проект Apps Script. Веб-режим поддерживает HTTP на порту 80 и совместимые HTTPS-приложения на порту 443. Для HTTPS нужно доверие локальному сертификату CA, а скрипт получает данные в открытом виде. Остальные порты и UDP заблокированы. Для гибридного режима войдите в Mozilla, включите «برنامه‌ها و وب با موزیلا» и подключитесь заново. Только TCP/80 идёт через скрипт, остальной TCP и UDP идут через Mozilla. Сертификат CA не нужен. Отображается IP Mozilla. Исключённые приложения обходят оба маршрута.
 - Выбор способа подключения и сервера, а также переключение между способами
 - Управление учётными записями Mozilla и просмотр информации об использовании, если она доступна
 - Отображение публичного IP-адреса и местоположения подключения, если они доступны
@@ -45,7 +45,7 @@
 ### امکانات
 
 - اتصال از طریق **Lantern، Proton VPN، Mozilla VPN و Tor**
-- متود «گوگل اسکریپت»: همهٔ سایت‌ها و اپ‌های HTTPS از طریق **استقرار رایگان گوگل اپز اسکریپت خودتان** عبور می‌کنند (SNI فرانت به IPهای Google edge — اسکن خودکار روی شبکهٔ خودتان)؛ داخل برنامه: راهنمای گام‌به‌گام، رله‌های چندتایی با چرخش، و نصب یک‌بارهٔ CA محلی برای HTTPS
+- **گوگل اسکریپت** در حالت وب، HTTP روی پورت ۸۰ و HTTPS سازگار روی پورت ۴۴۳ را به اسکریپت شخصی شما می‌فرستد. برای HTTPS در این حالت باید برنامهٔ مقصد گواهی محلی را بپذیرد و محتوای رمزگشایی‌شده در اختیار اسکریپت قرار می‌گیرد. پورت‌های دیگر و UDP مسدود می‌شوند. برای حالت ترکیبی ابتدا وارد حساب موزیلا شوید، سپس در تنظیمات گوگل اسکریپت «برنامه‌ها و وب با موزیلا» را روشن کنید و دوباره وصل شوید. فقط TCP روی پورت ۸۰ به اسکریپت می‌رود. سایر اتصال‌های TCP و UDP از موزیلا می‌گذرند. در این حالت نیازی به نصب گواهی نیست و IP موزیلا نمایش داده می‌شود. برنامه‌های مستثنا از هر دو مسیر خارج‌اند.
 - انتخاب متود و سرور و جابه‌جایی بین روش‌های اتصال
 - مدیریت حساب‌های موزیلا و مشاهدهٔ اطلاعات مصرف، در صورت در دسترس بودن
 - نمایش IP عمومی و اطلاعات موقعیت اتصال، در صورت دسترسی
