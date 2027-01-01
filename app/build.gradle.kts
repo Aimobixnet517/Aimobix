@@ -15,7 +15,6 @@ val mozillaCoreAarFile = file("libs/core.aar")
 val hasMozillaCoreAar = mozillaCoreAarFile.exists()
 val torGenerated = file("build/generated/aimobix-tor")
 val torPtAar = file("libs/iptproxy-shaded.aar")
-val psiAar = file("libs/psiphon.aar")
 val hasTorCore = torPtAar.isFile && file("${torGenerated}/compat/java/org/torproject/jni/TorService.java").isFile &&
     file("${torGenerated}/jni/arm64-v8a/libtor.so").isFile && file("${torGenerated}/jni/armeabi-v7a/libtor.so").isFile
 
@@ -118,7 +117,6 @@ android {
         getByName("main") {
             java.srcDir(if (hasLanternAar) "src/lanternFull/java" else "src/lanternPreview/java")
         java.srcDir(if (hasMozillaCoreAar) "src/mozillaCore/java" else "src/mozillaPreview/java")
-            java.srcDir(if (psiAar.isFile) "src/psiphonFull/java" else "src/psiphonPreview/java")
             java.srcDir(if (hasTorCore) "src/torFull/java" else "src/torPreview/java")
             if (hasTorCore) {
                 java.srcDir("${torGenerated}/compat/java")
@@ -220,7 +218,6 @@ dependencies {
     if (hasMozillaCoreAar) {
         implementation(files(mozillaCoreAarFile))
     }
-    if (psiAar.isFile) implementation(files(psiAar))
     if (hasTorCore) implementation(files(torPtAar))
     implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.1.0")
     implementation(project(":hev-socks5-tunnel"))

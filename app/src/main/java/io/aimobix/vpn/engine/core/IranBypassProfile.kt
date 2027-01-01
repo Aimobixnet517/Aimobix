@@ -21,6 +21,7 @@ object IranBypassProfile {
     val DOMAIN_SUFFIXES: List<String> = listOf(
         // All Iranian TLDs (*.ir, *.co.ir, *.gov.ir, *.ac.ir, *.org.ir, *.net.ir, *.sch.ir, *.id.ir)
         "*.ir",
+        "*.xn--mgba3a4f16a",
         // E-commerce, classifieds & travel
         "digikala.com",
         "dkstatics-public.com",
@@ -79,6 +80,12 @@ object IranBypassProfile {
         "iranserver.com",
         "kavenegar.com",
     )
+
+    fun tunnelConfig(config: String, enabled: Boolean): String {
+        if (!enabled) return config
+        val suffixes = DOMAIN_SUFFIXES.joinToString(",") { it.removePrefix("*.") }
+        return config.trimEnd() + "\ndirect-domains: '$suffixes'\n"
+    }
 
     val BYPASS_PACKAGES: List<String> = listOf(
         // Superapps, rideshare, delivery & shopping

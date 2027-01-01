@@ -10,13 +10,6 @@ import java.security.MessageDigest
 internal class RelayBridge(val token: String = RelayScript.newKey()) {
     init { require(Regex("[0-9a-f]{48}").matches(token)) }
 
-    fun attachTo(core: String, port: Int): String {
-        require(port in 1..65535)
-        require(core.lineSequence().any { it.trim() == "socks5:" })
-        require(core.lineSequence().none { it.trim() == "http-relay:" || it.trim() == "..." })
-        return core.trimEnd() + "\nhttp-relay:\n  port: $port\n  token: '$token'\n"
-    }
-
     fun authenticate(input: InputStream, output: OutputStream): Boolean {
         val data = DataInputStream(input)
         fun bytes() = ByteArray(data.readUnsignedByte()).also { data.readFully(it) }

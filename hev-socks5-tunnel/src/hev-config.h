@@ -44,7 +44,7 @@ const char *hev_config_get_tunnel_post_up_script (void);
 const char *hev_config_get_tunnel_pre_down_script (void);
 
 HevConfigServer *hev_config_get_socks5_server (void);
-HevConfigServer *hev_config_get_session_server (unsigned short tcp_port);
+int hev_config_is_direct_domain (const char *name);
 
 int hev_config_get_mapdns_address (void);
 int hev_config_get_mapdns_port (void);

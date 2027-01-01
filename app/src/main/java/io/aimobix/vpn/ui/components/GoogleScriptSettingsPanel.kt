@@ -79,7 +79,6 @@ internal fun GoogleScriptSettingsPanel(
     fun refresh(changed: Boolean = true) { tick++; if (changed) onChanged() }
 
     val relays = remember(tick) { GoogleScriptStore.relays(context) }
-    val hybrid = remember(tick) { GoogleScriptStore.hybrid(context) }
     val standard = remember(tick) { GoogleScriptStore.standardHttps(context) }
     val frontDomain = remember(tick) { GoogleScriptStore.frontDomain(context) }
     val pinnedIp = remember(tick) { GoogleScriptStore.pinnedIp(context) }
@@ -106,8 +105,8 @@ internal fun GoogleScriptSettingsPanel(
         caRevision++
         onPauseOrDispose { }
     }
-    LaunchedEffect(caRevision, hybrid) {
-        if (!hybrid) caHealth = withContext(Dispatchers.IO) { GoogleCa.describeHealth(context) }
+    LaunchedEffect(caRevision) {
+        caHealth = withContext(Dispatchers.IO) { GoogleCa.describeHealth(context) }
     }
     val exportCa = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/x-x509-ca-cert"),
@@ -374,7 +373,7 @@ internal fun GoogleScriptSettingsPanel(
             }
         }
 
-        if (!hybrid) {
+        run {
             // ── گواهی CA ─────────────────────────────────────────────
             PanelCard {
                 Text("گواهی ریشه برای HTTPS سازگار", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
@@ -439,9 +438,9 @@ internal fun GoogleScriptSettingsPanel(
             Text("محدودیت‌ها — بدانید پیش از شروع", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = AimobixColors.TextPrimary)
             Spacer4()
             listOfNotNull(
-                if (hybrid) null else "رله فقط HTTP روی پورت ۸۰ و HTTPS روی ۴۴۳ را برای سایت‌ها و برنامه‌های سازگار پوشش می‌دهد. در حالت وب، پورت‌های دیگر و UDP مسدود می‌شوند.",
-                if (hybrid) null else "در HTTPS برنامه باید به گواهی کاربر اعتماد کند. محتوای درخواست در گوشی و اسکریپت قابل خواندن است. فقط از اسکریپت خودتان استفاده کنید.",
-                "برای برنامه‌ها و تماس‌ها از حالت ترکیبی یا VPN کامل استفاده کنید.",
+                "رله فقط HTTP روی پورت ۸۰ و HTTPS روی ۴۴۳ را برای سایت‌ها و برنامه‌های سازگار پوشش می‌دهد. در حالت وب، پورت‌های دیگر و UDP مسدود می‌شوند.",
+                "در HTTPS برنامه باید به گواهی کاربر اعتماد کند. محتوای درخواست در گوشی و اسکریپت قابل خواندن است. فقط از اسکریپت خودتان استفاده کنید.",
+                "برای برنامه‌ها و تماس‌ها از VPN کامل استفاده کنید.",
                 "سهمیهٔ روزانهٔ گوگل به حساب وابسته است. ساخت چند استقرار با یک حساب سهمیه را بیشتر نمی‌کند.",
                 "حساب گوگل شما: فقط کدِ شما و Fetch شما داخل گوگل اجراست؛ ما به حساب شما دسترسی نداریم.",
             ).forEach { line ->
@@ -494,7 +493,6 @@ internal fun GoogleScriptSettingsPanel(
     // ── راهنمای گام‌به‌گام (تمام‌صفحه) ──────────────────────────
     if (wizardOpen) {
         GoogleScriptWizard(
-            hybrid = hybrid,
             onDismiss = { wizardOpen = false },
             onCopyCode = { copyRelayScript(context, GoogleScriptStore.setupKey(context)) },
             onOpenScriptSite = {
@@ -582,14 +580,13 @@ private fun copyPem(context: Context, pem: String) {
 /** گام‌به‌گام از صفر تا اتصال — همان ترتیبی که کاربر در گوشی طی می‌کند. */
 @Composable
 private fun GoogleScriptWizard(
-    hybrid: Boolean,
     onDismiss: () -> Unit,
     onCopyCode: () -> Unit,
     onOpenScriptSite: () -> Unit,
     onShareCa: () -> Unit,
 ) {
     data class Step(val title: String, val body: String)
-    val steps = remember(hybrid) {
+    val steps = remember {
         listOf(
             Step("قدم ۱ — چرا این روش؟", "این روش فقط درخواست‌های HTTP و HTTPS سازگار را به اسکریپت حساب شما می‌فرستد. محتوای این درخواست‌ها در اسکریپت قابل خواندن است."),
             Step("قدم ۲ — وارد script.google.com شوید", "با حساب گوگل خودتان وارد https://script.google.com شوید. اگر در حال حاضر فیلتر است، یک‌بار با اینترنتِ آزاد (یا یک VPN موقت فقط برای همین صفحه) باز کنید؛ بعد از نصب دیگر لازم نیست — برنامه فقط شناسهٔ استقرار را می‌خواند."),
@@ -600,9 +597,9 @@ private fun GoogleScriptWizard(
             Step("قدم ۷ — نوع استقرار", "کنار «انتخاب نوع» (Select type) روی چرخ‌دنده ⚙ بزنید و «برنامهٔ وب» (Web app) را انتخاب کنید.\n\nتنظیمات:\n• Execute as → «من» (Me)\n• Who has access → «هر کسی» (Anyone)\n\nبعد «استقرار» (Deploy) را بزنید."),
             Step("قدم ۸ — اجازهٔ دسترسی", "کد و مجوزهای درخواستی را بررسی کنید. فقط به پروژهٔ خودتان و در صورت اعتماد مجوز بدهید."),
             Step("قدم ۹ — شناسهٔ استقرار را بردارید", "بعد از استقرار، گوگل یک آدرس می‌دهد:\nhttps://script.google.com/macros/s/AKfyc…/exec\n\nشناسهٔ AKfyc… را کپی کنید: در برنامه ← تنظیمات متد «گوگل اسکریپت» ← «+ افزودن رله» ← لینک یا شناسه را بچسبانید و رمز خودکار را نگه دارید ← «افزودن» ← بعد ردیف ← دکمهٔ «تست». باید بنویسد ✅ درست شد."),
-            if (hybrid) Step("قدم ۱۰ — حساب موزیلا", "در متد موزیلا وارد حساب شوید. حالت ترکیبی نیازی به نصب گواهی ندارد.") else Step("قدم ۱۰ — فقط در حالت وب، برای HTTPS سازگار", "در برنامه دکمهٔ «📤 خروجی گواهی» را بزنید؛ محل ذخیرهٔ فایل aimobix-relay-ca.crt را انتخاب کنید. بعد:\n\n۱) تنظیمات گوشی ← «امنیت و حریم خصوصی»\n۲) «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی»\n۳) «گواهی CA» ← فایل را انتخاب کنید ← تأیید\n\nدر حالت ترکیبی از این مرحله عبور کنید."),
+            Step("قدم ۱۰ — فقط در حالت وب، برای HTTPS سازگار", "در برنامه دکمهٔ «📤 خروجی گواهی» را بزنید؛ محل ذخیرهٔ فایل aimobix-relay-ca.crt را انتخاب کنید. بعد:\n\n۱) تنظیمات گوشی ← «امنیت و حریم خصوصی»\n۲) «رمزنگاری و اعتبارنامه‌ها» ← «نصب یک گواهی»\n۳) «گواهی CA» ← فایل را انتخاب کنید ← تأیید"),
             Step("قدم ۱۱ — اتصال", "رله را تست کنید. در حالت وب، وضعیت گواهی را نیز بررسی کنید. سپس در صفحهٔ اصلی روی اتصال بزنید. موفقیت تست رله به معنی پذیرش گواهی در همهٔ برنامه‌ها نیست."),
-            Step("قدم ۱۲ — نکته‌های حرفه‌ای", "سهمیه به حساب گوگل وابسته است. چند استقرار در یک حساب سهمیه را افزایش نمی‌دهد. برای برنامه‌ها و UDP حالت ترکیبی را انتخاب کنید."),
+            Step("قدم ۱۲ — نکته‌های حرفه‌ای", "سهمیه به حساب گوگل وابسته است. چند استقرار در یک حساب سهمیه را افزایش نمی‌دهد. برای برنامه‌ها و UDP از متد دیگری استفاده کنید."),
         )
     }
     var index by remember { mutableStateOf(0) }
@@ -644,7 +641,7 @@ private fun GoogleScriptWizard(
                     Spacer4()
                     TextButton(onClick = onOpenScriptSite, modifier = Modifier.fillMaxWidth()) { Text("باز کردن script.google.com ←", fontSize = 12.sp) }
                 }
-                if (index == 9 && !hybrid) {
+                if (index == 9) {
                     Button(onClick = onShareCa, modifier = Modifier.fillMaxWidth()) { Text("📤 خروجی گواهی CA", fontSize = 12.sp) }
                 }
             }

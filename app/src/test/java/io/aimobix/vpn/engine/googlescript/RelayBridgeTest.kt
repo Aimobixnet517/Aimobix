@@ -10,15 +10,6 @@ import org.junit.Test
 class RelayBridgeTest {
     private val bridge = RelayBridge()
 
-    @Test fun hybridKeepsOriginalListenerAndAddsOnlyOneRelay() {
-        val original = "socks5:\n  address: '127.0.0.1'\n  port: 19010\n  username: core\n"
-        val merged = bridge.attachTo(original, 19020)
-        assertTrue(merged.startsWith(original + "http-relay:\n  port: 19020\n"))
-        assertTrue(merged.contains(bridge.token))
-        assertTrue(runCatching { bridge.attachTo(merged, 19021) }.isFailure)
-        assertTrue(runCatching { bridge.attachTo(original, 0) }.isFailure)
-    }
-
     @Test fun unauthenticatedAndIncorrectClientsAreRejected() {
         val out = ByteArrayOutputStream()
         assertFalse(bridge.authenticate(byteArrayOf(5, 1, 0).inputStream(), out))

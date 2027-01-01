@@ -5,13 +5,10 @@ Based on the ELF hash-table-aware Mozilla shad­er in ci-build.yml. Output is
 written atomically only after the native and Java contract checks pass.
 """
 import os, sys, zipfile, struct, traceback, tempfile, shutil
-psiphon = "--psiphon" in sys.argv
-if psiphon:
-    sys.argv.remove("--psiphon")
-namespace = "px" if psiphon else "pt"
+namespace = "pt"
 prefix = ("Java_" + namespace + "_").encode()
 package = (namespace + "/").encode()
-library = b"psigo" if psiphon else b"ptpgo"
+library = b"ptpgo"
 so_name = "lib" + library.decode() + ".so"
 summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
 def summary(msg):
@@ -287,7 +284,7 @@ try:
 
     # Always retain the dynamically bound runtime and the generated PT API.
     with open(os.path.join(tmp, "proguard.txt"), "ab") as f:
-        for path in ([namespace, "psi", "ca.psiphon"] if psiphon else [namespace, "IPtProxy"]):
+        for path in [namespace, "IPtProxy"]:
             f.write(f"\n-keep class {path}.** {{ *; }}\n-keep interface {path}.** {{ *; }}\n".encode())
 
     # 1) Native libs: gomobile writes them under jni/<abi>/ (AGP normalizes

@@ -7,20 +7,17 @@ import io.aimobix.vpn.engine.core.MethodCapabilities
 import io.aimobix.vpn.engine.core.VpnMethodEngine
 import io.aimobix.vpn.model.GlobalVpnPolicy
 import io.aimobix.vpn.model.IpInfo
-import io.aimobix.vpn.engine.MethodRegistry
-import io.aimobix.vpn.mozilla.MozillaEngine
 import io.aimobix.vpn.model.VpnMethodDescriptor
 import io.aimobix.vpn.mozilla.Tun2Socks
 import io.aimobix.vpn.service.ConnectTrace
 import io.aimobix.vpn.service.VpnStateBus
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** One Android TUN. In hybrid mode only TCP/80 uses the user's Apps Script. */
 class GoogleScriptEngine : VpnMethodEngine {
 
     override val descriptor = VpnMethodDescriptor(
@@ -39,8 +36,7 @@ class GoogleScriptEngine : VpnMethodEngine {
     )
     override val isCoreBundled = true
 
-    @Volatile private var companionEngine: MozillaEngine? = null
-    val hybridActive: Boolean get() = companionEngine != null
+    private var pingJob: Job? = null
     private val running = AtomicBoolean(false)
     @Volatile private var proxy: GoogleScriptProxy? = null
     @Volatile private var tun: ParcelFileDescriptor? = null
@@ -97,41 +93,27 @@ class GoogleScriptEngine : VpnMethodEngine {
             failures.add(result?.detail ?: "زمان تست رله تمام شد")
         }
         if (preflightOk == null) {
-            throw EngineConfigurationException(
+            throw IllegalStateException(
                 "تست گوگل اسکریپت ناموفق بود — " + failures.distinct().joinToString(" / "),
             )
         }
 
-        val hybrid = GoogleScriptStore.hybrid(context)
-        val mozilla = if (hybrid) MethodRegistry.engineFor(MozillaEngine.ID) as? MozillaEngine else null
-        if (hybrid && (mozilla == null || !mozilla.isCoreBundled || !mozilla.hasUsableAccount(context))) {
-            throw EngineConfigurationException("برای حالت ترکیبی ابتدا در متد موزیلا وارد حساب شوید.")
-        }
-        val proxyInstance = GoogleScriptProxy(context, httpOnly = hybrid)
+        val proxyInstance = GoogleScriptProxy(context)
         val socksPort = proxyInstance.start()
         proxy = proxyInstance
         withContext(Dispatchers.IO) { proxyInstance.bridge.verifyListener(socksPort) }
-        if (mozilla != null) {
-            companionEngine = mozilla
-            tunConfig = File(vpnService.noBackupFilesDir, "aimobix-hybrid.yml")
-            mozilla.startWithRelay(vpnService, createBuilder, policy, proxyInstance)
-            check(mozilla.isRunning() && Tun2Socks.running) { "Hybrid TUN stopped during startup" }
-            running.set(true)
-            ConnectTrace.record("Google Script HTTP + Mozilla VPN")
-            return
-        }
-
         val config = File(vpnService.noBackupFilesDir, HEV_CONFIG_NAME)
-        config.writeText(hevConfig(socksPort, proxyInstance.bridge.token), Charsets.UTF_8)
+        config.writeText(io.aimobix.vpn.engine.core.IranBypassProfile.tunnelConfig(hevConfig(socksPort, proxyInstance.bridge.token), policy.iranSites), Charsets.UTF_8)
         tunConfig = config
 
         val builder = createBuilder().setSession("Aimobix")
             .setMtu(1400)
             .addAddress("172.19.0.1", 30)
-            .addRoute("0.0.0.0", 0)
+
             .addDnsServer("172.19.0.2")
             .addAddress("fdfe:dcba:9876::1", 126)
-            .addRoute("::", 0)
+
+        io.aimobix.vpn.engine.core.IranRoutes.full(context, builder, policy.iranSites)
         builder.addDisallowedApplication(context.packageName)
         for (pkg in policy.effectiveExcludedPackages(context.packageName)) {
             runCatching { builder.addDisallowedApplication(pkg) }
@@ -160,16 +142,39 @@ class GoogleScriptEngine : VpnMethodEngine {
         check(Tun2Socks.running) { "hev-socks5-tunnel stopped during startup" }
         running.set(true)
         ConnectTrace.record("Google Script: تست رله موفق بود ($pingMs ms)")
-        VpnStateBus.updatePingMs(pingMs)
+        VpnStateBus.updatePingMs(pingMs.coerceAtLeast(1L))
+        pingJob?.cancel()
+        pingJob = CoroutineScope(Dispatchers.IO).launch {
+            var failures = 0
+            while (isActive && running.get()) {
+                delay(60_000)
+                val elapsed = runCatching { measureRelay(context) }.getOrDefault(-1L)
+                if (!isActive || !running.get()) break
+                VpnStateBus.updatePingMs(elapsed)
+                failures = if (elapsed < 0) failures + 1 else 0
+                if (failures >= 3) {
+                    failures = 0
+                    io.aimobix.vpn.service.AimobixVpnService.requestTunnelRecovery(context, ID, "relay unavailable")
+                }
+            }
+        }
+    }
+
+    internal fun measureRelay(context: Context): Long {
+        val relay = GoogleScriptStore.nextRelay(context) ?: return -1
+        val ip = GoogleScriptStore.relayIp(context)
+        val start = System.nanoTime()
+        val result = RelayClient.probe(context, relay, ip, GoogleScriptStore.frontDomain(context))
+        if (result !is RelayResult.Success) return -1
+        return ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
     }
 
     override suspend fun stop() {
         running.set(false)
-        val mozilla = companionEngine
-        companionEngine = null
+        pingJob?.cancel()
+        pingJob = null
         try {
-            if (mozilla != null) mozilla.stop()
-            else if (tun != null) runCatching { Tun2Socks.stop() }
+            if (tun != null) runCatching { Tun2Socks.stop() }
         } finally {
             runCatching { proxy?.close() }
             proxy = null
@@ -186,25 +191,15 @@ class GoogleScriptEngine : VpnMethodEngine {
 
     override fun onPhysicalNetworkChanged(online: Boolean) {
         FastGoogleDns.invalidate()
-        companionEngine?.onPhysicalNetworkChanged(online)
     }
 
-    override fun isRunning(): Boolean = running.get() && Tun2Socks.running &&
-        (companionEngine?.isRunning() ?: true)
+    override fun isRunning(): Boolean = running.get() && Tun2Socks.running
 
-    override fun currentLocation(): String = if (hybridActive)
-        "گوگل اسکریپت + موزیلا" else "گوگل اسکریپت (فقط وب)"
+    override fun currentLocation(): String = "گوگل اسکریپت (فقط وب)"
 
     /** Public exit address, read through the relay — the app UID bypasses the TUN. */
     suspend fun readExitIp(context: Context): Result<IpInfo> = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        companionEngine?.let { engine ->
-            for (attempt in 1..5) {
-                val answer = engine.readExitIp(appContext)
-                if (answer.isSuccess || attempt == 5) return@withContext answer
-                delay(1200)
-            }
-        }
         val ip = GoogleScriptStore.relayIp(appContext)
         val sni = GoogleScriptStore.frontDomain(appContext)
         val relay = GoogleScriptStore.nextRelay(appContext)

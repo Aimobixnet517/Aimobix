@@ -231,7 +231,7 @@ class AimobixUnitTest {
             assertFalse("Leading dot rejected by Lantern core: $s", s.startsWith("."))
             assertFalse("Whitespace not allowed: $s", s.contains(' '))
             if (s.startsWith("*.")) {
-                assertEquals("*.ir", s)
+                assertTrue(s in setOf("*.ir", "*.xn--mgba3a4f16a"))
             }
         }
         assertEquals(".ir", IranBypassProfile.canonicalSuffix("*.ir"))

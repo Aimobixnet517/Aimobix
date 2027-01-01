@@ -281,6 +281,7 @@ data class MozillaSettings(
  */
 data class GlobalVpnPolicy(
     val smartRouting: Boolean = true,
+    val iranSites: Boolean = false,
     val appRoutingMode: AppRoutingMode = AppRoutingMode.EXCLUDE_SELECTED,
     val excludedPackages: Set<String> = emptySet(),
     val blockAds: Boolean = false,
@@ -331,6 +332,7 @@ data class LogEntry(
 data class AppSettings(
     val language: AppLanguage = AppLanguage.FA,
     val smartRouting: Boolean = true,
+    val iranSites: Boolean = false,
     val appRoutingMode: AppRoutingMode = AppRoutingMode.EXCLUDE_SELECTED,
     val excludedPackages: Set<String> = emptySet(),
     val blockAds: Boolean = false,
@@ -347,6 +349,7 @@ data class AppSettings(
 ) {
     fun toPolicy(): GlobalVpnPolicy = GlobalVpnPolicy(
         smartRouting = smartRouting,
+        iranSites = iranSites,
         appRoutingMode = appRoutingMode,
         excludedPackages = excludedPackages,
         blockAds = blockAds,

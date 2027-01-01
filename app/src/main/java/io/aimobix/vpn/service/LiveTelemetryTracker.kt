@@ -66,7 +66,7 @@ object LiveTelemetryTracker {
     @Volatile
     private var job: Job? = null
 
-    fun start(probeAppRoute: Boolean = true, onStallDetected: (() -> Unit)? = null) {
+    fun start(context: android.content.Context, probeAppRoute: Boolean = true, onStallDetected: (() -> Unit)? = null) {
         if (job?.isActive == true) return
         val uid = Process.myUid()
         job = scope.launch {
@@ -110,12 +110,13 @@ object LiveTelemetryTracker {
                 // Some engines must exclude this app's UID to prevent a routing loop.
                 // Its direct-route RTT is not a measurement of the VPN tunnel.
                 if (probeAppRoute && (tick == 1 || tick % PING_EVERY_TICKS == 0)) {
-                    val measured = measureRealPingMs()
+                    val measured = runCatching { VpnDataPathProbe.vpnLatency(context) }.getOrDefault(-1L)
+                    if (!isActive) break
+                    VpnStateBus.updatePingMs(measured)
                     lastPingMs = measured
                     if (measured > 0L) {
                         pingFails = 0
                         stallNotified = false
-                        VpnStateBus.updatePingMs(measured)
                     } else if (!activeFlow) {
                         pingFails++
                         if (pingFails >= STALL_THRESHOLD_FAILS && !stallNotified) {
@@ -125,6 +126,7 @@ object LiveTelemetryTracker {
                     }
                 }
 
+                if (!probeAppRoute) lastPingMs = VpnStateBus.state.value.lastPingMs
                 if (history.size >= MAX_SAMPLES) history.removeFirst()
                 history.addLast(TelemetrySample(rxBytesPerSec = rxBps, txBytesPerSec = txBps, pingMs = lastPingMs))
 
@@ -163,11 +165,6 @@ object LiveTelemetryTracker {
     private fun safeUidTx(uid: Int): Long {
         val v = runCatching { TrafficStats.getUidTxBytes(uid) }.getOrDefault(0L)
         return if (v == TrafficStats.UNSUPPORTED.toLong() || v < 0L) 0L else v
-    }
-
-    private fun measureRealPingMs(): Long {
-        val result = VpnDataPathProbe.probeOnce()
-        return if (result.isHealthy) result.latencyMs else -1L
     }
 
     /** Fresh HTTPS canary used before an automatic tunnel restart; TCP connect alone is not proof of data flow. */

@@ -56,16 +56,8 @@ object InternalUpdate {
                     check(manifest.lastCheckError==null)
                     if(manifest.hasNewerCommit) "نسخهٔ جدید" else "به‌روز"
                 },
-                checkOne("سایفون") {
-                    val request=Request.Builder().url("https://api.github.com/repos/Psiphon-Labs/psiphon-tunnel-core/releases/latest").build()
-                    client.newCall(request).execute().use {
-                        check(it.isSuccessful)
-                        val latest=JSONObject(it.body!!.string()).getString("tag_name")
-                        "نصب‌شده v2.0.44 • آخرین $latest"
-                    }
-                }
             ).awaitAll().joinToString("\n")
-            app.getSharedPreferences("updates",0).edit().putString("report",results).apply()
+            app.getSharedPreferences("updates",0).edit().putString("reportV2",results).apply()
             results
         }
     }

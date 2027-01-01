@@ -251,7 +251,7 @@ internal class OpenVpnTunnelCallbackAdapter(
                 builder.addAddress(checkNotNull(parseOpenVpnIpLiteral(address)), prefix)
             }
             state.routes.distinct().forEach { (address, prefix, _) ->
-                builder.addRoute(checkNotNull(parseOpenVpnIpLiteral(address)), prefix)
+                io.aimobix.vpn.engine.core.IranRoutes.add(context, builder, checkNotNull(parseOpenVpnIpLiteral(address)).hostAddress!!, prefix, policy.iranSites)
             }
 
             // IPv6 leak guard: a full-tunnel session whose profile pushed no IPv6 route
@@ -262,7 +262,7 @@ internal class OpenVpnTunnelCallbackAdapter(
             if (shouldInstallIpv6CatchAllRoute(state.routes, requireFullTunnelRoute)) {
                 val catchAllV6 = parseOpenVpnIpLiteral("::")
                 if (catchAllV6 != null) {
-                    builder.addRoute(catchAllV6, 0)
+                    io.aimobix.vpn.engine.core.IranRoutes.add(context, builder, "::", 0, policy.iranSites)
                     AppLog.info(
                         LogCategory.VPN,
                         "OpenVPN TUN installed IPv6 catch-all ::/0 (profile pushed no v6 route)",
@@ -297,6 +297,7 @@ internal class OpenVpnTunnelCallbackAdapter(
             // Split tunnel: app exclusions are part of the requested security policy.
             policy.effectiveExcludedPackages(context.packageName).forEach { builder.addDisallowedApplication(it) }
 
+            io.aimobix.vpn.engine.core.IranRoutes.exclude(context, builder, policy.iranSites)
             val pfd = builder.establish() ?: throw IllegalStateException("Android refused to establish the OpenVPN TUN")
             pfd.detachFd()
         } catch (t: Throwable) {

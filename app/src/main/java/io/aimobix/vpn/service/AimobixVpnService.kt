@@ -44,6 +44,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicBoolean
@@ -364,65 +365,7 @@ class AimobixVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun backupFor(id: String): String? {
-        val prefs = getSharedPreferences("chain",0)
-        if (prefs.getString("primary", null) != id) return null
-        return prefs.getString("backup", null)?.takeIf { backup ->
-            backup != id && MethodRegistry.methods.any { it.id == backup && it.isAvailable }
-        }
-    }
-
-    private var chainWatch: Job? = null
-
-    private fun watchChain(id: String, backup: String, generation: Long) {
-        chainWatch?.cancel()
-        chainWatch = serviceScope.launch {
-            fun current() = generation == startRequestGeneration && !userDisconnected &&
-                activeMethodId == id && ownedMethodId == id &&
-                VpnStateBus.state.value.phase == ConnectionPhase.CONNECTED
-            val engine = MethodRegistry.engineFor(id)
-            var failures = 0
-            while (current()) {
-                delay(30000)
-                if (!current()) break
-                val ok = runCatching {
-                    engine.isRunning() && when (engine) {
-                        is MozillaEngine -> engine.readExitIp(applicationContext).isSuccess
-                        is io.aimobix.vpn.engine.tor.TorEngine -> engine.readExitIp().isSuccess
-                        is io.aimobix.vpn.engine.psiphon.PsiphonEngine -> engine.readExitIp().isSuccess
-                        is io.aimobix.vpn.engine.googlescript.GoogleScriptEngine ->
-                            engine.readExitIp(applicationContext).isSuccess
-                        else -> true
-                    }
-                }.getOrDefault(false)
-                failures = if (ok) 0 else failures + 1
-                if (failures < 3) continue
-                recoveryMutex.withLock {
-                    if (!current()) return@withLock
-                    chainWatch = null
-                    if (!stopTunnel(false, methodId=id, keepForeground=true, switchingTo=backup)) {
-                        if (generation == startRequestGeneration && !userDisconnected) {
-                            VpnStateBus.setError("توقف روش قبلی تأیید نشد")
-                            stopForegroundCompat()
-                            stopSelf()
-                        }
-                        return@withLock
-                    }
-                    if (generation == startRequestGeneration && !userDisconnected && activeMethodId == id) {
-                        activeMethodId = backup
-                        preferencesStore.setSelectedMethod(backup)
-                        startTunnel(backup, currentPolicy())
-                    }
-                }
-                break
-            }
-        }
-    }
-
     private suspend fun startTunnel(methodId: String, policy: GlobalVpnPolicy) {
-        val generation = startRequestGeneration
-        val backup = backupFor(methodId)
-        var switch = false
         val accepted = startGate.runStart(
             onDeclined = { reason ->
                 ConnectTrace.record("startGate declined: $reason")
@@ -464,7 +407,6 @@ class AimobixVpnService : VpnService() {
                                 // transports fail; 900 s was consumed before the tunnel could finish.
                                 "tor" -> 1_800_000L
                                 "googlescript" -> 155_000L
-                                "psiphon" -> if (getSharedPreferences("chain",0).getBoolean("torHop",false)) 2150000L else 330000L
                                 else -> SpeedConfigProfile.CONNECT_TIMEOUT_MS
                             },
                             onDeadline = {
@@ -487,7 +429,7 @@ class AimobixVpnService : VpnService() {
                         throw ce
                     } catch (failure: Throwable) {
                         val desc = describeThrowable(failure)
-                        val retryable = methodId != "psiphon" && backup == null && !deadlineHit && startAttempt < MAX_START_RETRIES &&
+                        val retryable = !deadlineHit && startAttempt < MAX_START_RETRIES &&
                             !userDisconnected && ownedMethodId == methodId &&
                             !desc.contains("permission", ignoreCase = true) &&
                             // Deterministic config problems (empty cache, unsupported
@@ -500,6 +442,12 @@ class AimobixVpnService : VpnService() {
                             VpnStateBus.setConnecting(methodId, "Retry $startAttempt/$MAX_START_RETRIES…")
                         }
                         delay(2_000L * startAttempt)
+                        // Do not exhaust all retries while cellular is replacing Wi-Fi.
+                        withTimeoutOrNull(15_000L) {
+                            while (UnderlyingNetworkMonitor.bestPhysicalNetwork(applicationContext) == null) {
+                                delay(750L)
+                            }
+                        }
                     }
                 }
                 val location = runCatching { engine.currentLocation() }.getOrDefault("")
@@ -519,8 +467,9 @@ class AimobixVpnService : VpnService() {
                     // so a direct probe would measure the physical line and could trigger
                     // bogus DNS-failover / recovery actions. Do not probe.
                     LiveTelemetryTracker.start(
+                        context = applicationContext,
                         probeAppRoute = methodId != MozillaEngine.ID && methodId != "tor" &&
-                            methodId != LanternEngine.ID && methodId != "googlescript" && methodId != "psiphon",
+                            methodId != LanternEngine.ID && methodId != "googlescript",
                     ) {
                         if (methodId == LanternEngine.ID) {
                             requestDnsFailover(this@AimobixVpnService)
@@ -533,7 +482,6 @@ class AimobixVpnService : VpnService() {
                         }
                     }
                     promoteForeground(connectedNotificationText(methodId))
-                    if (backup != null) watchChain(methodId, backup, generation)
                     refreshQuickTile()
                 }
                 if (!published) {
@@ -549,22 +497,12 @@ class AimobixVpnService : VpnService() {
                 Log.e(TAG, "Failed to start VPN engine ($methodId): $desc", t)
                 ConnectTrace.record("ERROR: $desc")
                 ConnectTrace.refreshErrorDiagnostics()
-                val stopped = runCatching { stopEngine(methodId) }.getOrDefault(false)
-                if (stopped && backup != null && !userDisconnected && generation == startRequestGeneration) {
-                    switch = session.publishIfCurrent { VpnStateBus.setConnecting(backup, "اتصال به روش پشتیبان") }
-                    return@runStart
-                }
+                runCatching { stopEngine(methodId) }
                 session.publishIfCurrent { VpnStateBus.setError(desc) }
                 stopForegroundCompat()
                 refreshQuickTile()
                 stopSelf()
             }
-        }
-        if (switch && backup != null && generation == startRequestGeneration && !userDisconnected &&
-            activeMethodId == methodId) {
-            activeMethodId = backup
-            preferencesStore.setSelectedMethod(backup)
-            startTunnel(backup, currentPolicy())
         }
         if (!accepted) {
             Log.d(TAG, "Ignored overlapping start request for $methodId")
@@ -590,11 +528,6 @@ class AimobixVpnService : VpnService() {
             return
         }
         VpnStateBus.requestIpRefresh()
-        if (methodId == MozillaEngine.ID || methodId == "tor" || methodId == "googlescript" || methodId == "psiphon") {
-            // These engines exclude this UID; app-route canaries are not VPN tests.
-            AppLog.info(LogCategory.NET, "$methodId excludes the app UID; skipping direct-route recovery probe")
-            return
-        }
         networkRecoveryJob = serviceScope.launch {
             // Give OpenVPN/WireGuard their native handover window before deciding the tunnel is stale.
             delay(NETWORK_HANDOVER_SETTLE_MS)
@@ -619,7 +552,17 @@ class AimobixVpnService : VpnService() {
             var alive = false
             if (phase == ConnectionPhase.CONNECTED) {
                 for (attempt in 1..RECOVERY_PROBE_ATTEMPTS) {
-                    alive = LiveTelemetryTracker.probeTunnelDataPath()
+                    if (generationAtTrigger != startRequestGeneration || userDisconnected) return@withLock
+                    val engine = MethodRegistry.engineFor(methodId)
+                    alive = runCatching {
+                        engine.isRunning() && when (engine) {
+                            is MozillaEngine -> engine.readExitIp(applicationContext).isSuccess
+                            is io.aimobix.vpn.engine.tor.TorEngine -> engine.readExitIp().isSuccess
+                            is io.aimobix.vpn.engine.googlescript.GoogleScriptEngine ->
+                                engine.measureRelay(applicationContext) > 0
+                            else -> VpnDataPathProbe.vpnLatency(applicationContext) > 0
+                        }
+                    }.getOrDefault(false)
                     if (alive || attempt == RECOVERY_PROBE_ATTEMPTS) break
                     delay(RECOVERY_PROBE_RETRY_MS)
                 }
@@ -672,8 +615,6 @@ class AimobixVpnService : VpnService() {
         switchingTo: String? = null,
     ): Boolean {
         var stopped = false
-        chainWatch?.cancel()
-        chainWatch = null
         if (!keepUnderlyingMonitor) {
             networkRecoveryJob?.cancel()
             networkRecoveryJob = null

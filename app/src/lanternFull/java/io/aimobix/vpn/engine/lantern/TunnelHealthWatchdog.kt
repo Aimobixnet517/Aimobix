@@ -32,7 +32,7 @@ import io.aimobix.vpn.engine.core.SpeedConfigProfile
  *     [onUnexpectedDisconnect] if the tunnel unexpectedly dropped while the user still wanted it up.
  */
 internal class TunnelHealthWatchdog(
-    @Suppress("UNUSED_PARAMETER") context: Context,
+    private val context: Context,
     private val isTunnelActive: () -> Boolean,
     private val onRecoverNetwork: (reason: String) -> Unit,
     private val onStallDnsFailover: () -> Unit = {},
@@ -43,13 +43,6 @@ internal class TunnelHealthWatchdog(
 ) {
     private var scope: CoroutineScope? = null
     private var loopJob: Job? = null
-
-    private val httpClient = OkHttpClient.Builder()
-        .connectionPool(okhttp3.ConnectionPool(2, 45, TimeUnit.SECONDS))
-        .connectTimeout(SpeedConfigProfile.HEALTH_PROBE_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
-        .readTimeout(SpeedConfigProfile.HEALTH_PROBE_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
-        .retryOnConnectionFailure(false)
-        .build()
 
     private val appUid: Int = android.os.Process.myUid()
     @Volatile private var lastTotalBytes: Long = -1L
@@ -106,6 +99,7 @@ internal class TunnelHealthWatchdog(
                     }
                 }
                 if (!online) {
+                    VpnStateBus.updatePingMs(-1L)
                     consecutiveFailures = 0
                     continue
                 }
@@ -143,10 +137,11 @@ internal class TunnelHealthWatchdog(
                     slowSampleCount = 0
                 }
 
-                val rttMs = probeTunnelRttMs()
+                val rttMs = runCatching { io.aimobix.vpn.service.VpnDataPathProbe.vpnLatency(context) }.getOrDefault(-1L)
+                if (!isActive) break
+                VpnStateBus.updatePingMs(rttMs)
                 if (rttMs >= 0L) {
                     consecutiveFailures = 0
-                    VpnStateBus.updatePingMs(rttMs)
                     probeCounter++
                     val quality = when {
                         rttMs <= PING_FAST_MS -> "fast"
@@ -215,40 +210,6 @@ internal class TunnelHealthWatchdog(
         val rx = android.net.TrafficStats.getUidRxBytes(appUid)
         val tx = android.net.TrafficStats.getUidTxBytes(appUid)
         return if (rx >= 0L && tx >= 0L) rx + tx else -1L
-    }
-
-    /** Measures real HTTPS 204 round-trip latency through the active tunnel; falls back to TCP:443. */
-    private fun probeTunnelRttMs(): Long {
-        val urls = listOf(SpeedConfigProfile.HTTP_PROBE_URL, SpeedConfigProfile.HTTP_PROBE_FALLBACK_URL)
-        for (url in urls) {
-            val t0 = SystemClock.elapsedRealtime()
-            val ok = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .head()
-                    .header("Cache-Control", "no-cache")
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    resp.code in 200..399
-                }
-            }.getOrDefault(false)
-            if (ok) {
-                return (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
-            }
-        }
-        for (host in SpeedConfigProfile.PROBE_HOSTS) {
-            val t0 = SystemClock.elapsedRealtime()
-            val ok = runCatching {
-                Socket().use { s ->
-                    s.connect(InetSocketAddress(host, 443), SpeedConfigProfile.HEALTH_PROBE_TIMEOUT_MS)
-                    true
-                }
-            }.getOrDefault(false)
-            if (ok) {
-                return (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
-            }
-        }
-        return -1L
     }
 
     companion object {

@@ -66,6 +66,7 @@ class PreferencesStore(context: Context) {
         )
         return AppSettings(
             language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),
+            iranSites = prefs.getBoolean("iran_sites", false),
             smartRouting = prefs.getBoolean(KEY_SMART_ROUTING, true),
             appRoutingMode = AppRoutingMode.fromKey(prefs.getString(KEY_APP_ROUTING_MODE, AppRoutingMode.EXCLUDE_SELECTED.key)),
             excludedPackages = rawExcluded,
@@ -75,14 +76,8 @@ class PreferencesStore(context: Context) {
             mozillaSettings = mozilla,
             autoRefreshIp = prefs.getBoolean(KEY_AUTO_IP, true),
             dailyEngineSync = prefs.getBoolean(KEY_DAILY_SYNC, true),
-            // Full auto is the default now; the two historical defaults (and a stored
-            // pre-auto choice) migrate to it, deliberate Tor/Proton/Mozilla stays.
-            selectedMethodId = when (val stored = prefs.getString(KEY_METHOD_ID, null)) {
-                // The full-auto tab was removed (user request, 2026-12-23); its stored
-                // selection falls back to the original default. Everything else is kept.
-                null, "", "auto" -> "lantern"
-                else -> stored
-            },
+            selectedMethodId = prefs.getString(KEY_METHOD_ID, null)
+                ?.takeIf { it in setOf("lantern", "mozilla", "proton", "tor", "googlescript") } ?: "lantern",
             themeId = prefs.getString(KEY_THEME_ID, "amber") ?: "amber",
             customThemeMono = prefs.getBoolean(KEY_THEME_CUSTOM_MONO, false),
             customThemePrimaryArgb = prefs.getInt(KEY_THEME_CUSTOM_PRIMARY, 0xFFFF6D00.toInt()),
@@ -94,6 +89,11 @@ class PreferencesStore(context: Context) {
         prefs.edit().putString(KEY_LANG, language.code).apply()
         _settings.value = readSettings()
         AppLog.info(LogCategory.APP, "Language changed -> ${language.code}")
+    }
+
+    fun setIranSites(enabled: Boolean) {
+        prefs.edit().putBoolean("iran_sites", enabled).putBoolean(KEY_SMART_ROUTING, enabled).apply()
+        _settings.value = readSettings()
     }
 
     fun setSmartRouting(enabled: Boolean) {

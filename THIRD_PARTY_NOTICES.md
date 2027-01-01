@@ -158,13 +158,3 @@ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
 OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
-
-## Psiphon Tunnel Core v2.0.44
-Psiphon Inc., GPL v3 or later. [Source and license](https://github.com/Psiphon-Labs/psiphon-tunnel-core/tree/v2.0.44).
-The Android library's gomobile namespace and JNI library are relocated by
-scripts/shade-iptproxy-aar.py. Public server-list verification keys, public list
-locations and generic test identifiers follow [MLMVPN](https://github.com/mlmvpn/mlmvpn_android).
-For distribution obtain assigned identifiers from Psiphon and satisfy GPL
-source distribution requirements for the combined binary.
-
-Psiphon bootstrap data (app/src/main/assets/server_entries.txt) from https://github.com/mlmvpn/mlmvpn_android at fa64b25dd61237a3f6738f1494deb20cf756eee7. See upstream GPLv3 license in docs/mlmvpn-LICENSE.

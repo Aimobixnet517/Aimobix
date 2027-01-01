@@ -77,6 +77,21 @@ object VpnDataPathProbe {
             .build()
     }
 
+    /** Never substitute the underlying network for a missing VPN during a handover. */
+    fun vpnLatency(context: android.content.Context): Long {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return -1
+        val network = cm.activeNetwork ?: return -1
+        if (cm.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) != true) return -1
+        val bound = client.newBuilder().socketFactory(network.socketFactory)
+            .proxy(java.net.Proxy.NO_PROXY)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    network.getAllByName(hostname).filterIsInstance<Inet4Address>()
+            }).build()
+        val result = probeUntil(SystemClock.elapsedRealtime() + MAX_CALL_TIMEOUT_MS * 3, bound, true)
+        return if (result.isHealthy && cm.activeNetwork == network) result.latencyMs else -1
+    }
+
     /** Performs one bounded round across the canaries, returning its real HTTP RTT. */
     fun probeOnce(): VpnDataPathProbeResult = probeUntil(SystemClock.elapsedRealtime() + MAX_CALL_TIMEOUT_MS * 2L)
 
@@ -107,7 +122,7 @@ object VpnDataPathProbe {
         last
     }
 
-    private fun probeUntil(deadlineMs: Long): VpnDataPathProbeResult {
+    private fun probeUntil(deadlineMs: Long, transport: OkHttpClient = client, httpsOnly: Boolean = false): VpnDataPathProbeResult {
         var attempts = 0
         var lastEndpoint = ""
         var lastDetail = "no HTTPS response"
@@ -115,6 +130,7 @@ object VpnDataPathProbe {
         val ordered = if (preferred == null || preferred == endpoints.first()) endpoints
             else listOf(preferred) + endpoints.filterNot { it == preferred }
         for (url in ordered) {
+            if (httpsOnly && !url.startsWith("https://")) continue
             val remaining = deadlineMs - SystemClock.elapsedRealtime()
             if (remaining <= 0L) break
             attempts++
@@ -126,7 +142,7 @@ object VpnDataPathProbe {
                 .header("Cache-Control", "no-cache, no-store")
                 .header("Connection", "close")
                 .build()
-            val call = client.newCall(request)
+            val call = transport.newCall(request)
             call.timeout().timeout(minOf(MAX_CALL_TIMEOUT_MS, remaining), TimeUnit.MILLISECONDS)
             val outcome = runCatching {
                 call.execute().use { response ->

@@ -99,47 +99,6 @@ jobs:
           sleep 25
           timeout 25 adb shell pidof io.aimobix.vpn
           timeout 25 adb shell dumpsys activity activities | grep -E "ResumedActivity.*io.aimobix.vpn|mResumedActivity.*io.aimobix.vpn" || timeout 20 adb shell dumpsys window | grep "mCurrentFocus.*io.aimobix.vpn"
-      - name: Check connection chain tabs and Psiphon selection
-        run: |
-          python3 - <<'PY'
-          import re, subprocess, time, xml.etree.ElementTree as ET
-
-          def adb(*args):
-              return subprocess.check_output(['adb', 'shell', *args], timeout=35)
-
-          def find(label, tap=True):
-              for _ in range(3):
-                  time.sleep(1)
-                  adb('uiautomator', 'dump', '/data/local/tmp/aimobix-window.xml')
-                  doc = ET.fromstring(adb('cat','/data/local/tmp/aimobix-window.xml'))
-                  for node in doc.iter('node'):
-                      text = node.get('text','').strip()
-                      caption = text.removeprefix('● ').removeprefix('🔗 ')
-                      if label == 'اول سایفون':
-                          if not caption.startswith(label):
-                              continue
-                      elif caption != label:
-                          continue
-                      x,y,r,b = map(int,re.findall(r'\d+',node.get('bounds')))
-                      if r <= x or b <= y:
-                          continue
-                      print('Visible:',label)
-                      if tap:
-                          adb('input','tap',str((x+r)//2),str((y+b)//2))
-                      return
-              raise RuntimeError('Missing control: '+label)
-
-          find('زنجیره اتصال')
-          find('ترکیبی')
-          find('تور سپس سایفون',False)
-          find('روش اول')
-          find('سایفون')
-          find('اول سایفون',False)
-          find('پشتیبان')
-          find('بدون پشتیبان')
-          find('ذخیره')
-          find('زنجیره اتصال',False)
-          PY
       - name: Diagnose emulator failures
         if: failure()
         run: |

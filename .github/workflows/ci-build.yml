@@ -38,13 +38,11 @@ jobs:
       - name: Checkout Aimobix
         uses: actions/checkout@v4
 
-      - name: Prepare pinned Psiphon SDK
-        run: bash scripts/prepare-psiphon.sh
 
       - name: Check Apps Script syntax and relay behavior
         run: node --test tests/google_relay.test.js
 
-      - name: Verify native HTTP relay selection and session reset
+      - name: Verify domestic domain routing and session reset
         run: python3 -m unittest discover tests -p test_relay_route.py
 
       - name: Check Mozilla JNI bridge contract
@@ -874,7 +872,7 @@ jobs:
               assert all(z.getinfo(n).compress_type == 0 for n in names if n == 'resources.arsc')
               mos = [n for n in names if n.startswith('lib/') and n.endswith('libmozgo.so')]
               for abi in [x for x in want.split(',') if x]:
-                  for lib in ('libciadpi.so', 'libtor.so', 'libpsigo.so'):
+                  for lib in ('libciadpi.so', 'libtor.so'):
                       assert f'lib/{abi}/{lib}' in names, f'{path}: lib/{abi}/{lib} missing'
               assert mos, f'{path}: libmozgo.so missing from APK (shade did not ship): {sorted(n for n in names if n.endswith(".so"))[:12]}'
               for n in mos:

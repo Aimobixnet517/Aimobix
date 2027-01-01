@@ -53,13 +53,6 @@ class MozillaEngine : VpnMethodEngine {
         vpnService: VpnService,
         createBuilder: () -> VpnService.Builder,
         policy: GlobalVpnPolicy,
-    ): Unit = startWithRelay(vpnService, createBuilder, policy, null)
-
-    internal suspend fun startWithRelay(
-        vpnService: VpnService,
-        createBuilder: () -> VpnService.Builder,
-        policy: GlobalVpnPolicy,
-        relay: io.aimobix.vpn.engine.googlescript.GoogleScriptProxy?,
     ): Unit = unavailable()
 
     override suspend fun stop() = Unit

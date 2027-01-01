@@ -23,12 +23,12 @@ import javax.net.ssl.SSLSocket
  *   HTTP  (:80)  → relayed through the Apps Script deployment inside Google.
  *   HTTPS (:443) → terminated with a per-host leaf signed by the app's local CA
  *                  (the user installs it once), then relayed the same way.
- *   other        → rejected. Hybrid sessions route non-HTTP via Mozilla before this listener.
+ *   other        → rejected.
  *
  * Everything the Apps Script relay fetches happens inside Google's network; our ISP
  * only ever sees TLS to a Google frontend.
  */
-internal class GoogleScriptProxy(private val context: Context, private val httpOnly: Boolean) : AutoCloseable {
+internal class GoogleScriptProxy(private val context: Context) : AutoCloseable {
     val bridge = RelayBridge()
 
     /** Notify the user about a broken Relay CA at most once per connection attempt cycle. */
@@ -131,7 +131,7 @@ internal class GoogleScriptProxy(private val context: Context, private val httpO
         val port = (portHi shl 8) or portLo
 
         when {
-            port == 80 || (!httpOnly && port == 443) -> {
+            port == 80 || port == 443 -> {
                 writeSocksReply(output, 0x00)
                 if (port == 80) servePlainHttp(socket, host, port) else serveTls(socket, host, port)
             }

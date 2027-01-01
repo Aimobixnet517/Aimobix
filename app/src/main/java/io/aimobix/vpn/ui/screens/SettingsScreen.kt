@@ -129,6 +129,7 @@ fun SettingsScreen(
     onApplySavedSettings: () -> Unit,
     adBlockLiveNotice: Boolean = false,
     copy: AimobixCopy,
+    onToggleIranSites: (Boolean) -> Unit,
     onToggleAutoRefreshIp: (Boolean) -> Unit,
     onChangeLanguage: (AppLanguage) -> Unit,
     onConfirmThemePreset: (AimobixThemePalette) -> Unit,
@@ -347,6 +348,16 @@ fun SettingsScreen(
             expanded = secGeneral,
             onToggle = { secGeneral = !secGeneral },
         ) {
+            ToggleRow(
+                badge = { GlobeGlassBadge(size = 36.dp) },
+                title = if (settings.language == AppLanguage.FA) "مسیریابی سایت های ایرانی" else "Route Iranian sites directly",
+                subtitle = if (settings.language == AppLanguage.FA)
+                    "پس از اتصال مجدد، سایت‌های شناسایی‌شده خارج از VPN باز می‌شوند و IP واقعی شما را می‌بینند. پوشش به روش اتصال، DNS و نسخهٔ اندروید بستگی دارد."
+                else "After reconnecting, recognized Iranian sites bypass the VPN and see your real IP. Coverage varies by method, DNS and Android version.",
+                checked = settings.iranSites,
+                onCheckedChange = onToggleIranSites,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
             ToggleRow(
                 badge = { GlobeGlassBadge(size = 36.dp) },
                 title = copy.autoRefreshIp,

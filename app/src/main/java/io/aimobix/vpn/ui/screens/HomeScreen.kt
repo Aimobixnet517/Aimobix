@@ -101,7 +101,6 @@ fun HomeScreen(
     copy: AimobixCopy,
     language: AppLanguage,
     onConnectToggle: () -> Unit,
-    onChainConnect: (String) -> Unit,
     onRefreshIp: () -> Unit,
     onOpenConfigs: () -> Unit,
     onOpenMethodSettings: () -> Unit,
@@ -200,7 +199,6 @@ fun HomeScreen(
                     ),
                 )
 
-                io.aimobix.vpn.ui.components.ChainButton(vpnState.phase == ConnectionPhase.DISCONNECTED || hasError, onChainConnect)
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -541,12 +539,7 @@ fun HomeScreen(
             // Real-time traffic & ping chart (live TrafficStats + real RTT — zero fake values!)
             Spacer(modifier = Modifier.height(14.dp))
             LiveTelemetryChart(
-                // Tor's own SOCKS probe measures the VPN; the telemetry sampler
-                // must not substitute the app's excluded direct network route.
-                snapshot = if (
-                    vpnState.activeMethodId == "tor" || vpnState.activeMethodId == "mozilla" ||
-                    vpnState.activeMethodId == "googlescript" || vpnState.activeMethodId == "psiphon"
-                ) telemetry.copy(currentPingMs = vpnState.lastPingMs) else telemetry,
+                snapshot = telemetry.copy(currentPingMs = vpnState.lastPingMs),
                 isConnected = isConnected,
                 copy = copy,
             )

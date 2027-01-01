@@ -408,6 +408,9 @@ class ProtonEngine : VpnMethodEngine {
         mtu: Int,
         selfPackage: String,
     ): List<ProtonTunnelService.Candidate> {
+        fun routeConfig(conf: String) = if (policy.iranSites)
+            io.aimobix.vpn.engine.core.IranRoutes.wireGuard(checkNotNull(appContext), conf)
+        else conf
         if (primary.isCustomImported && primary.customWgConf.isNotBlank()) {
             val label = primary.city.ifBlank { primary.name }
             val loc = "${SpeedConfigProfile.countryFlagEmoji(primary.countryCode)} $label".trim()
@@ -417,7 +420,7 @@ class ProtonEngine : VpnMethodEngine {
                     label = label,
                     location = loc,
                     port = primary.ports.firstOrNull() ?: 51820,
-                    wgConf = conf,
+                    wgConf = routeConfig(conf),
                     useRelay = false,
                     tag = primary.tag,
                 )
@@ -451,7 +454,7 @@ class ProtonEngine : VpnMethodEngine {
                 label = lbl,
                 location = loc,
                 port = lastPort,
-                wgConf = conf,
+                wgConf = routeConfig(conf),
                 entryIp = srv.entryIp,
                 entryIpv6 = srv.entryIpv6,
                 transportMode = pSettings.transportMode,

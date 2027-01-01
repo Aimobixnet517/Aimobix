@@ -575,13 +575,6 @@ class MozillaEngine : VpnMethodEngine {
         vpnService: VpnService,
         createBuilder: () -> VpnService.Builder,
         policy: GlobalVpnPolicy,
-    ) = startWithRelay(vpnService, createBuilder, policy, null)
-
-    internal suspend fun startWithRelay(
-        vpnService: VpnService,
-        createBuilder: () -> VpnService.Builder,
-        policy: GlobalVpnPolicy,
-        relay: io.aimobix.vpn.engine.googlescript.GoogleScriptProxy?,
     ) = withContext(Dispatchers.IO) {
         val context = vpnService.applicationContext
         if (!ensureCore(context, on = false)) {
@@ -631,21 +624,22 @@ class MozillaEngine : VpnMethodEngine {
         val coreConfigPath = mobile.Mobile.tunConfig(mtu)
             ?: throw IllegalStateException("Mozilla core did not produce a TUN config")
         val basePath = if (customDns) withoutMappedDns(context, coreConfigPath) else coreConfigPath
-        val configPath = if (relay == null) basePath else {
-            val merged = relay.bridge.attachTo(File(basePath).readText(), relay.port)
-            File(context.noBackupFilesDir, "aimobix-hybrid.yml").apply { writeText(merged) }.absolutePath
+        val configPath = if (!policy.iranSites) basePath else {
+            val text = io.aimobix.vpn.engine.core.IranBypassProfile.tunnelConfig(File(basePath).readText(), true)
+            File(context.noBackupFilesDir, "mozilla-domestic.yml").apply { writeText(text) }.absolutePath
         }
 
         val builder = createBuilder()
             .setSession("Aimobix")
             .setMtu(mtu)
             .addAddress("172.19.0.1", 30)
-            .addRoute("0.0.0.0", 0)
+
             // Without mapped DNS the address only needs to route into the TUN; the core
             // answers port 53 itself, whatever the destination.
             .addDnsServer(if (customDns) "1.1.1.1" else "172.19.0.2")
             .addAddress("fdfe:dcba:9876::1", 126)
-            .addRoute("::", 0)
+
+        io.aimobix.vpn.engine.core.IranRoutes.full(context, builder, policy.iranSites)
         applyApps(builder, policy, context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false) // metered=false -> system VPN is never a metered network

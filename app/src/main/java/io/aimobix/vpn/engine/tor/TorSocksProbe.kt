@@ -21,24 +21,33 @@ internal object TorSocksProbe {
 
     /** HTTPS response latency in ms; never falls back to a direct socket or local DNS. */
     fun measure(socksPort: Int, timeoutMs: Int = 15_000, username: String? = null, password: String? = null): Long {
+        val budget = (timeoutMs / 2).coerceAtLeast(1)
+        return try {
+            measureHost(socksPort, budget, username, password, "www.gstatic.com", "/generate_204")
+        } catch (_: IOException) {
+            measureHost(socksPort, budget, username, password, "cp.cloudflare.com", "/generate_204")
+        }
+    }
+
+    private fun measureHost(socksPort: Int, timeoutMs: Int, username: String?, password: String?, host: String, path: String): Long {
         val started = System.nanoTime()
-        val plain = connect(socksPort, HOST, 443, timeoutMs, username, password)
+        val plain = connect(socksPort, host, 443, timeoutMs, username, password)
         try {
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            val tls = factory.createSocket(plain, HOST, 443, true) as SSLSocket
+            val tls = factory.createSocket(plain, host, 443, true) as SSLSocket
             tls.use {
                 it.soTimeout = timeoutMs
                 val params = it.sslParameters
                 params.endpointIdentificationAlgorithm = "HTTPS"
                 it.sslParameters = params
                 it.startHandshake()
-                val request = "HEAD /api/ip HTTP/1.1\r\nHost: $HOST\r\nConnection: close\r\n\r\n"
+                val request = "HEAD $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n"
                 it.outputStream.write(request.toByteArray(Charsets.US_ASCII))
                 it.outputStream.flush()
                 val status = readStatusLine(DataInputStream(it.inputStream))
                 val parts = status.split(' ', limit = 3)
                 if (parts.size < 2 || (parts[0] != "HTTP/1.1" && parts[0] != "HTTP/1.0") ||
-                    parts[1].length != 3 || (parts[1].toIntOrNull() ?: 0) !in 200..299) {
+                    parts[1].length != 3 || parts[1] != "204") {
                     throw IOException("HTTPS probe returned a non-success status")
                 }
                 return ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)

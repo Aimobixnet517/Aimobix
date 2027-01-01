@@ -8,6 +8,7 @@
  */
 
 #include <stdio.h>
+#include <strings.h>
 #include <hev-sys.h>
 #include <lwip/tcp.h>
 #include <yaml.h>
@@ -34,8 +35,7 @@ static char tun_post_up_script[1024];
 static char tun_pre_down_script[1024];
 
 static HevConfigServer srv;
-static HevConfigServer http_relay;
-static char http_token[65];
+static char direct_suffixes[4096];
 
 static int mapdns_address;
 static int mapdns_port;
@@ -328,39 +328,21 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
     return 0;
 }
 
-/* Optional local HTTP relay. The main SOCKS credentials stay with the
- * main server. HTTPS and all UDP flows always use the main server. */
-static int
-parse_http_relay (yaml_document_t *doc, yaml_node_t *base)
+/* Only suffixes explicitly provided by the active session can bypass SOCKS. */
+int
+hev_config_is_direct_domain (const char *name)
 {
-    yaml_node_pair_t *p;
-    if (!base || base->type != YAML_MAPPING_NODE)
-        return -1;
-    for (p = base->data.mapping.pairs.start; p < base->data.mapping.pairs.top; p++) {
-        yaml_node_t *k = yaml_document_get_node (doc, p->key);
-        yaml_node_t *v = yaml_document_get_node (doc, p->value);
-        const char *key, *value;
-        if (!k || !v || k->type != YAML_SCALAR_NODE || v->type != YAML_SCALAR_NODE)
-            return -1;
-        key = (const char *)k->data.scalar.value;
-        value = (const char *)v->data.scalar.value;
-        if (!strcmp (key, "port")) {
-            char *end;
-            unsigned long port = strtoul (value, &end, 10);
-            if (*end || !port || port > 65535)
-                return -1;
-            http_relay.port = port;
-        } else if (!strcmp (key, "token")) {
-            if (strlen (value) != 48 || strspn (value, "0123456789abcdef") != 48)
-                return -1;
-            strcpy (http_token, value);
-        }
+    size_t n = strlen (name);
+    const char *suffix = direct_suffixes;
+    if (n && name[n - 1] == '.') n--;
+    while (*suffix) {
+        size_t len = strcspn (suffix, ",");
+        if (len && n >= len && (n == len || name[n - len - 1] == '.') &&
+            !strncasecmp (name + n - len, suffix, len))
+            return 1;
+        suffix += len;
+        if (*suffix) suffix++;
     }
-    if (!http_relay.port || !http_token[0])
-        return -1;
-    strcpy (http_relay.addr, "127.0.0.1");
-    http_relay.user = "relay";
-    http_relay.pass = http_token;
     return 0;
 }
 
@@ -530,8 +512,12 @@ hev_config_parse_doc (yaml_document_t *doc)
             res = hev_config_parse_tunnel (doc, node);
         else if (0 == strcmp (key, "socks5"))
             res = hev_config_parse_socks5 (doc, node);
-        else if (0 == strcmp (key, "http-relay"))
-            res = parse_http_relay (doc, node);
+        else if (0 == strcmp (key, "direct-domains")) {
+            if (!node || node->type != YAML_SCALAR_NODE ||
+                node->data.scalar.length >= sizeof (direct_suffixes))
+                return -1;
+            strcpy (direct_suffixes, (const char *)node->data.scalar.value);
+        }
         else if (0 == strcmp (key, "mapdns"))
             res = hev_config_parse_mapdns (doc, node);
         else if (0 == strcmp (key, "misc"))
@@ -583,8 +569,7 @@ hev_config_reset (void)
     memset (log_file, 0, sizeof (log_file));
     memset (pid_file, 0, sizeof (pid_file));
     memset (&srv, 0, sizeof (srv));
-    memset (&http_relay, 0, sizeof (http_relay));
-    memset (http_token, 0, sizeof (http_token));
+    direct_suffixes[0] = 0;
 
     tun_mtu = 8500;
     multi_queue = 0;
@@ -760,11 +745,6 @@ hev_config_get_socks5_server (void)
     return &srv;
 }
 
-HevConfigServer *
-hev_config_get_session_server (unsigned short tcp_port)
-{
-    return tcp_port == 80 && http_relay.port ? &http_relay : &srv;
-}
 
 int
 hev_config_get_mapdns_address (void)

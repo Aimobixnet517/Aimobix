@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 
-class HybridRoutingTest(unittest.TestCase):
+class DomesticRoutingTest(unittest.TestCase):
     def test_native_routing_and_config_reset(self):
         root = pathlib.Path(__file__).resolve().parents[1]
         hev = root / 'hev-socks5-tunnel'

@@ -252,7 +252,6 @@ fun MethodsRibbon(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 when (method.id) {
-            "psiphon" -> Text("Ⓟ", fontSize = 32.sp, color = AimobixColors.AmberGold)
             "tor" -> Text("🧅", fontSize = 27.sp)
             "googlescript" -> GoogleScriptGlassBadge(size = 40.dp)
             "proton" -> ProtonGlassBadge(size = 40.dp)

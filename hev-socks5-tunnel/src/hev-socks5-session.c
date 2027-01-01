@@ -19,6 +19,8 @@
 #include "hev-config.h"
 #include "hev-config-const.h"
 #include "hev-socks5-client.h"
+#include <hev-socks5-client-tcp.h>
+#include <hev-socks5-misc.h>
 #include "hev-socks5-tunnel.h"
 
 #include "hev-socks5-session.h"
@@ -36,7 +38,26 @@ hev_socks5_session_run (HevSocks5Session *self)
         return;
 
     iface = HEV_OBJECT_GET_IFACE (self, HEV_SOCKS5_SESSION_TYPE);
-    srv = hev_config_get_session_server (iface->tcp_port ? iface->tcp_port (self) : 0);
+    if (iface->tcp_port) {
+        HevSocks5Addr *target = HEV_SOCKS5_CLIENT_TCP (self)->addr;
+        if (target && target->atype == HEV_SOCKS5_ADDR_TYPE_NAME) {
+            char host[256];
+            memcpy (host, target->domain.addr, target->domain.len);
+            host[target->domain.len] = 0;
+            if (hev_config_is_direct_domain (host)) {
+                /* The service excludes this UID. Connect directly without
+                 * sending a SOCKS handshake or changing the TLS stream. */
+                if (hev_socks5_client_connect (HEV_SOCKS5_CLIENT (self), host,
+                                               iface->tcp_port (self)) == 0) {
+                    hev_socks5_set_timeout (HEV_SOCKS5 (self),
+                        hev_config_get_misc_tcp_read_write_timeout ());
+                    iface->splicer (self);
+                }
+                return;
+            }
+        }
+    }
+    srv = hev_config_get_socks5_server ();
 
     res = hev_socks5_client_connect (HEV_SOCKS5_CLIENT (self), srv->addr,
                                      srv->port);
