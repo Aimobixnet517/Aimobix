@@ -48,7 +48,7 @@ class PsiphonEngine : VpnMethodEngine {
                 val last = prefs.getString("last-$chained", "")
                 buildList<String> {
                     add("cdn")
-                    if (value("provider").isNotBlank() && DnsConfigHelper.isValidIpv4(value("ip"))) add("ip")
+                    if (value("provider").isNotBlank() && (DnsConfigHelper.isValidIpv4(value("ip")) || DnsConfigHelper.isValidIpv6(value("ip")))) add("ip")
                     add("direct")
                     if (!chained) add("community")
                 }.sortedByDescending { it == last }
@@ -91,10 +91,11 @@ class PsiphonEngine : VpnMethodEngine {
                     "ip" -> {
                         val ip = value("ip")
                         val provider = value("provider")
-                        if (!DnsConfigHelper.isValidIpv4(ip) || provider.isBlank())
-                            throw EngineConfigurationException("آدرس IPv4 و شناسهٔ CDN را بررسی کنید")
+                        val prefix = if (DnsConfigHelper.isValidIpv6(ip)) 128 else 32
+                        if ((prefix == 32 && !DnsConfigHelper.isValidIpv4(ip)) || provider.isBlank())
+                            throw EngineConfigurationException("آدرس IP و شناسهٔ CDN را بررسی کنید")
                         protocols("FRONTED-MEEK-OSSH")
-                        cfg.put("DNSResolverPreresolvedIPAddressCIDRs", JSONObject().put(provider, JSONArray().put("$ip/32")))
+                        cfg.put("DNSResolverPreresolvedIPAddressCIDRs", JSONObject().put(provider, JSONArray().put("$ip/$prefix")))
                         cfg.put("DNSResolverPreresolvedIPAddressProbability", 1.0)
                     }
                     "community", "personal" -> {
@@ -125,6 +126,12 @@ class PsiphonEngine : VpnMethodEngine {
                         "UNFRONTED-MEEK-HTTPS-OSSH","UNFRONTED-MEEK-OSSH","SHADOWSOCKS-OSSH","OSSH","SSH")
                     cfg.put("InproxyAllowClient", false).put("InproxyEnabled", false)
                 }
+                if (requested == "direct" && value("protocol").isNotEmpty()) {
+                    val pin = value("protocol")
+                    if (chained && pin == "QUIC-OSSH")
+                        throw EngineConfigurationException("تور از QUIC پشتیبانی نمی‌کند")
+                    protocols(pin)
+                }
                 val ready = CompletableDeferred<Unit>()
                 val tunnel = PsiphonTunnel.newPsiphonTunnel(object : PsiphonTunnel.HostService {
                     override fun getContext() = ctx
@@ -132,6 +139,9 @@ class PsiphonEngine : VpnMethodEngine {
                     override fun bindToDevice(fileDescriptor: Long) { check(vpnService.protect(fileDescriptor.toInt())) }
                     override fun onConnected() { connected = true; ready.complete(Unit) }
                     override fun onConnecting() { connected = false }
+                    override fun onAvailableEgressRegions(regions: MutableList<String>?) {
+                        if (!regions.isNullOrEmpty()) prefs.edit().putStringSet("regions", regions.toSet()).apply()
+                    }
                     override fun onConnectedServerRegion(code: String) { region = code }
                     override fun onExiting() {
                         connected = false

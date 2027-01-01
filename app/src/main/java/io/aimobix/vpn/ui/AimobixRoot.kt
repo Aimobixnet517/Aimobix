@@ -887,6 +887,10 @@ fun AimobixRoot(
                         pendingSettingsRestart = true
                     }
                 },
+                onPsiphonReconnect = {
+                    methodSettingsOpen = false
+                    if (vpnState.activeMethodId == "psiphon") applySavedSettings()
+                },
                 onTorReconnect = {
                     methodSettingsOpen = false
                     if (vpnState.activeMethodId == "tor") applySavedSettings()

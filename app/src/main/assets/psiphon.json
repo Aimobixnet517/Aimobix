@@ -8,12 +8,42 @@
       "URL": "aHR0cHM6Ly9zMy5hbWF6b25hd3MuY29tL3BzaXBob24vd2ViL2lvaHEtd2FhNC1xNGR0L3NlcnZlcl9saXN0X2NvbXByZXNzZWQ=",
       "OnlyAfterAttempts": 0,
       "SkipVerify": false
+    },
+    {
+      "URL": "aHR0cHM6Ly93d3cuZ3BhbGx0aGluZ3NudW1iZXJ3ZWF0aGVyLmNvbS93ZWIvaW9ocS13YWE0LXE0ZHQvc2VydmVyX2xpc3RfY29tcHJlc3NlZA==",
+      "OnlyAfterAttempts": 2,
+      "SkipVerify": false
+    },
+    {
+      "URL": "aHR0cHM6Ly93d3cuc3RvcmFnZWpzc3RyYXRlZ2llc2ZhYnVsb3VzLmNvbS93ZWIvaW9ocS13YWE0LXE0ZHQvc2VydmVyX2xpc3RfY29tcHJlc3NlZA==",
+      "OnlyAfterAttempts": 2,
+      "SkipVerify": false
+    },
+    {
+      "URL": "aHR0cHM6Ly93d3cuZGlhbW9uZGJlcmxpbmdhbWVycGxhbmV0LmNvbS93ZWIvaW9ocS13YWE0LXE0ZHQvc2VydmVyX2xpc3RfY29tcHJlc3NlZA==",
+      "OnlyAfterAttempts": 2,
+      "SkipVerify": false
     }
   ],
   "ObfuscatedServerListRootURLs": [
     {
       "URL": "aHR0cHM6Ly9zMy5hbWF6b25hd3MuY29tL3BzaXBob24vd2ViL2lvaHEtd2FhNC1xNGR0L29zbA==",
       "OnlyAfterAttempts": 0,
+      "SkipVerify": false
+    },
+    {
+      "URL": "aHR0cHM6Ly93d3cuZ3BhbGx0aGluZ3NudW1iZXJ3ZWF0aGVyLmNvbS93ZWIvaW9ocS13YWE0LXE0ZHQvb3Ns",
+      "OnlyAfterAttempts": 2,
+      "SkipVerify": false
+    },
+    {
+      "URL": "aHR0cHM6Ly93d3cuc3RvcmFnZWpzc3RyYXRlZ2llc2ZhYnVsb3VzLmNvbS93ZWIvaW9ocS13YWE0LXE0ZHQvb3Ns",
+      "OnlyAfterAttempts": 2,
+      "SkipVerify": false
+    },
+    {
+      "URL": "aHR0cHM6Ly93d3cuZGlhbW9uZGJlcmxpbmdhbWVycGxhbmV0LmNvbS93ZWIvaW9ocS13YWE0LXE0ZHQvb3Ns",
+      "OnlyAfterAttempts": 2,
       "SkipVerify": false
     }
   ],

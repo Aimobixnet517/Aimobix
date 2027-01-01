@@ -88,11 +88,11 @@ fun ChainButton(available: Boolean, connect: (String) -> Unit) {
 }
 
 @Composable
-fun PsiphonPanel() {
+fun PsiphonPanel(onReconnect: () -> Unit) {
     val prefs = LocalContext.current.getSharedPreferences("psiphon",0)
     var mode by remember { mutableStateOf(prefs.getString("mode","auto")) }
     Text("سایفون • روش اتصال",color=AimobixColors.TextPrimary)
-    listOf("auto" to "خودکار • اول آخرین روش موفق", "direct" to "مستقیم • همهٔ پروتکل‌ها", "cdn" to "دامین فرانتینگ (CDN)",
+    listOf("auto" to "خودکار • اول آخرین روش موفق", "direct" to "مستقیم • انتخاب پروتکل", "cdn" to "دامین فرانتینگ (CDN)",
         "ip" to "آی‌پی تمیز", "community" to "رلهٔ کاربران", "personal" to "کاندوئیت شخصی",
         "proxy" to "پراکسی سرور").forEach { (key,title) ->
         Row(Modifier.fillMaxWidth().clickable {
@@ -112,14 +112,59 @@ fun PsiphonPanel() {
             visualTransformation=if(secret) PasswordVisualTransformation() else VisualTransformation.None)
     }
     when(mode) {
-        "ip" -> { field("ip","IPv4"); field("provider","شناسهٔ ارائه‌دهندهٔ CDN") }
+        "ip" -> {
+            field("ip","IPv4 / IPv6")
+            var provider by remember { mutableStateOf(prefs.getString("provider", "").orEmpty()) }
+            Row {
+                listOf("BACEC04E64813F2B" to "Akamai", "089D05B86ACE8D3B" to "Fastly").forEach { (id, name) ->
+                    TextButton(onClick = {
+                        provider = id
+                        prefs.edit().putString("provider", id).apply()
+                    }) { Text(if (id == provider) "✓ $name" else name) }
+                }
+            }
+        }
+        "direct" -> {
+            var protocol by remember { mutableStateOf(prefs.getString("protocol", "").orEmpty()) }
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                listOf("", "TLS-OSSH", "QUIC-OSSH", "OSSH", "SSH", "SHADOWSOCKS-OSSH",
+                    "UNFRONTED-MEEK-HTTPS-OSSH", "UNFRONTED-MEEK-OSSH").forEach { name ->
+                    TextButton(onClick = {
+                        protocol = name
+                        prefs.edit().putString("protocol", name).apply()
+                    }) { Text((if (protocol == name) "✓ " else "") + name.ifEmpty { "همه" }) }
+                }
+            }
+        }
         "personal" -> field("pair","لینک یا شناسهٔ جفت‌سازی",true)
         "proxy" -> {
             Text("https://host:443  •  socks5://host:1080  •  http://host:8080",color=AimobixColors.TextSecondary)
             field("proxy","نشانی کامل پراکسی",true)
         }
     }
-    field("region","کد دوحرفی کشور خروجی • خالی برای خودکار")
+    var region by remember { mutableStateOf(prefs.getString("region","").orEmpty().uppercase()) }
+    var expanded by remember { mutableStateOf(false) }
+    val countries = prefs.getStringSet("regions", null)?.sorted()
+        ?: "AT AU BE CA CH CZ DE DK ES FI FR GB ID IE IN IT JP LT NL NO PL RO RS SE SG US".split(" ")
+    fun label(code: String) = if (code.isEmpty()) "خودکار" else
+        "$code · ${java.util.Locale("", code).getDisplayCountry(java.util.Locale("fa"))}"
+    Box {
+        OutlinedButton(onClick = { expanded = true }) { Text("کشور خروجی · ${label(region)}") }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = 340.dp)) {
+            (listOf("") + countries).forEach { code ->
+                DropdownMenuItem(text = { Text(label(code)) }, onClick = {
+                    region = code
+                    prefs.edit().putString("region", code).apply()
+                    expanded = false
+                })
+            }
+        }
+    }
+    val state by io.aimobix.vpn.service.VpnStateBus.state.collectAsState()
+    if (state.activeMethodId == "psiphon" && state.phase == io.aimobix.vpn.model.ConnectionPhase.CONNECTED) {
+        Button(onClick = onReconnect) { Text("اعمال و اتصال مجدد") }
+    }
     Text("تغییرات در اتصال بعدی اعمال می‌شود. فقط ترافیک TCP و درخواست‌های DNS پشتیبانی می‌شوند.",color=AimobixColors.TextSecondary)
 }
 

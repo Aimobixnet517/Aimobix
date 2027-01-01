@@ -104,6 +104,7 @@ fun MethodSettingsSheet(
     mozillaSettings: MozillaSettings,
     onUpdateMozillaSettings: (MozillaSettings) -> Unit,
     onTorSettingsChanged: () -> Unit = {},
+    onPsiphonReconnect: () -> Unit = {},
     onTorReconnect: () -> Unit = {},
     onGoogleScriptSettingsChanged: () -> Unit = {},
     copy: AimobixCopy,
@@ -266,7 +267,7 @@ fun MethodSettingsSheet(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     UpdatePanel()
-                    if (activeMethod.id == "psiphon") PsiphonPanel()
+                    if (activeMethod.id == "psiphon") PsiphonPanel(onPsiphonReconnect)
                     else if (activeMethod.id == "tor") {
                         TorSettingsPanel(language = language, onChanged = onTorSettingsChanged, onReconnect = onTorReconnect)
                     } else if (activeMethod.id == io.aimobix.vpn.engine.googlescript.GoogleScriptEngine.ID) {

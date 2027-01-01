@@ -21,7 +21,7 @@ class AimobixTileService : TileService() {
         val app = applicationContext as? AimobixApp ?: return
         val phase = VpnStateBus.state.value.phase
         if (phase == ConnectionPhase.CONNECTED || phase == ConnectionPhase.CONNECTING) {
-            AimobixVpnService.stop(this)
+            runCatching { AimobixVpnService.stop(this) }.onFailure { VpnStateBus.setError("VPN stop failed") }
         } else {
             val prepare = VpnService.prepare(this)
             if (prepare == null) {

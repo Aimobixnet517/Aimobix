@@ -74,6 +74,8 @@ class AimobixVpnService : VpnService() {
     @Volatile private var networkRecoveryJob: Job? = null
     @Volatile private var lastTunnelRecoveryAtMs: Long = 0L
     @Volatile private var startRequestGeneration: Long = 0L
+    // onStartCommand and completion below both run on the main thread.
+    private var queuedStart: Intent? = null
     private val userStopInProgress = AtomicBoolean(false)
     /** Serializes engine starts with automatic failover/recovery so stale signals cannot stop a new method. */
     private val recoveryMutex = Mutex()
@@ -128,6 +130,7 @@ class AimobixVpnService : VpnService() {
                 }
             }
             ACTION_STOP -> {
+                queuedStart = null
                 userDisconnected = true
                 startRequestGeneration++
                 if (!userStopInProgress.compareAndSet(false, true)) {
@@ -148,12 +151,23 @@ class AimobixVpnService : VpnService() {
                     }
                 }
                 serviceScope.launch {
+                    var clean = false
                     try {
-                        stopTunnel(stopServiceAfter = false)
-                        stopSelfResult(startId)
+                        clean = stopTunnel(stopServiceAfter = false)
                     } finally {
-                        userStopInProgress.set(false)
                         slowStopNotice.cancel()
+                        withContext(NonCancellable + Dispatchers.Main.immediate) {
+                            userStopInProgress.set(false)
+                            val next = queuedStart
+                            queuedStart = null
+                            if (!clean) {
+                                VpnStateBus.setError("توقف تونل تأیید نشد")
+                                stopSelf()
+                            } else if (next != null) {
+                                runCatching { androidx.core.content.ContextCompat.startForegroundService(this@AimobixVpnService, next) }
+                                    .onFailure { VpnStateBus.setError(describeThrowable(it)) }
+                            } else if (userDisconnected) stopSelf()
+                        }
                     }
                 }
             }
@@ -291,9 +305,9 @@ class AimobixVpnService : VpnService() {
             }
             else -> {
                 if (userStopInProgress.get()) {
-                    // A startForegroundService request must be promoted even if declined.
+                    queuedStart = intent?.let { Intent(it) }
                     promoteForeground(connectingNotificationText(activeMethodId))
-                    VpnStateBus.setError("VPN is still stopping; wait for cleanup before reconnecting")
+                    VpnStateBus.updateDetail("در انتظار پایان قطع اتصال…")
                     return START_NOT_STICKY
                 }
                 userDisconnected = false
@@ -323,7 +337,7 @@ class AimobixVpnService : VpnService() {
                     if (requestGeneration != startRequestGeneration || userDisconnected || activeMethodId != methodId) {
                         return@launch
                     }
-                    if (previousMethod != null) {
+                    if (previousMethod != null && previousMethod != methodId) {
                         // Cancel any in-flight start/recovery for the old engine before waiting
                         // for its recovery lock, so changing methods remains responsive.
                         stopTunnel(
@@ -920,9 +934,7 @@ class AimobixVpnService : VpnService() {
         }
 
         fun stop(context: Context) {
-            runCatching {
-                context.startService(Intent(context, AimobixVpnService::class.java).apply { action = ACTION_STOP })
-            }
+            checkNotNull(context.startService(Intent(context, AimobixVpnService::class.java).apply { action = ACTION_STOP }))
         }
 
         fun applyPolicy(
