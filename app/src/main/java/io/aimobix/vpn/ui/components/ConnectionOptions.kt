@@ -61,7 +61,7 @@ fun ChainButton(available: Boolean, connect: (String) -> Unit) {
                     Switch(hop,{hop=it})
                     Text(" تور سپس سایفون")
                 }
-                Text("با انتخاب سایفون، ابتدا تور وصل می‌شود و سایفون از آن عبور می‌کند. این گزینه جای حالت و پراکسی سایفون را می‌گیرد.",fontSize=13.sp)
+                Text("با انتخاب سایفون، ابتدا تور وصل می‌شود و سایفون از آن عبور می‌کند. فقط خودکار، مستقیم، CDN و آی‌پی تمیز پشتیبانی می‌شوند.",fontSize=13.sp)
             } else {
                 Text("اول " + MethodRegistry.descriptorFor(primary).nameFa + "، پشتیبان " +
                     (if (backup.isBlank()) "خاموش" else MethodRegistry.descriptorFor(backup).nameFa))
@@ -90,9 +90,9 @@ fun ChainButton(available: Boolean, connect: (String) -> Unit) {
 @Composable
 fun PsiphonPanel() {
     val prefs = LocalContext.current.getSharedPreferences("psiphon",0)
-    var mode by remember { mutableStateOf(prefs.getString("mode","direct")) }
+    var mode by remember { mutableStateOf(prefs.getString("mode","auto")) }
     Text("سایفون • روش اتصال",color=AimobixColors.TextPrimary)
-    listOf("direct" to "مستقیم • همهٔ پروتکل‌ها", "cdn" to "دامین فرانتینگ (CDN)",
+    listOf("auto" to "خودکار • اول آخرین روش موفق", "direct" to "مستقیم • همهٔ پروتکل‌ها", "cdn" to "دامین فرانتینگ (CDN)",
         "ip" to "آی‌پی تمیز", "community" to "رلهٔ کاربران", "personal" to "کاندوئیت شخصی",
         "proxy" to "پراکسی سرور").forEach { (key,title) ->
         Row(Modifier.fillMaxWidth().clickable {
@@ -113,7 +113,7 @@ fun PsiphonPanel() {
     }
     when(mode) {
         "ip" -> { field("ip","IPv4"); field("provider","شناسهٔ ارائه‌دهندهٔ CDN") }
-        "personal" -> field("pair","شناسهٔ جفت‌سازی",true)
+        "personal" -> field("pair","لینک یا شناسهٔ جفت‌سازی",true)
         "proxy" -> {
             Text("https://host:443  •  socks5://host:1080  •  http://host:8080",color=AimobixColors.TextSecondary)
             field("proxy","نشانی کامل پراکسی",true)

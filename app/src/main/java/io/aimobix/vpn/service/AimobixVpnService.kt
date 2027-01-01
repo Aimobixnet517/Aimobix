@@ -149,7 +149,8 @@ class AimobixVpnService : VpnService() {
                 }
                 serviceScope.launch {
                     try {
-                        stopTunnel(stopServiceAfter = true)
+                        stopTunnel(stopServiceAfter = false)
+                        stopSelfResult(startId)
                     } finally {
                         userStopInProgress.set(false)
                         slowStopNotice.cancel()
@@ -322,7 +323,7 @@ class AimobixVpnService : VpnService() {
                     if (requestGeneration != startRequestGeneration || userDisconnected || activeMethodId != methodId) {
                         return@launch
                     }
-                    if (previousMethod != null && previousMethod != methodId) {
+                    if (previousMethod != null) {
                         // Cancel any in-flight start/recovery for the old engine before waiting
                         // for its recovery lock, so changing methods remains responsive.
                         stopTunnel(
@@ -449,7 +450,7 @@ class AimobixVpnService : VpnService() {
                                 // transports fail; 900 s was consumed before the tunnel could finish.
                                 "tor" -> 1_800_000L
                                 "googlescript" -> 155_000L
-                                "psiphon" -> if (getSharedPreferences("chain",0).getBoolean("torHop",false)) 1950000L else 160000L
+                                "psiphon" -> if (getSharedPreferences("chain",0).getBoolean("torHop",false)) 2150000L else 330000L
                                 else -> SpeedConfigProfile.CONNECT_TIMEOUT_MS
                             },
                             onDeadline = {
@@ -472,7 +473,7 @@ class AimobixVpnService : VpnService() {
                         throw ce
                     } catch (failure: Throwable) {
                         val desc = describeThrowable(failure)
-                        val retryable = backup == null && !deadlineHit && startAttempt < MAX_START_RETRIES &&
+                        val retryable = methodId != "psiphon" && backup == null && !deadlineHit && startAttempt < MAX_START_RETRIES &&
                             !userDisconnected && ownedMethodId == methodId &&
                             !desc.contains("permission", ignoreCase = true) &&
                             // Deterministic config problems (empty cache, unsupported

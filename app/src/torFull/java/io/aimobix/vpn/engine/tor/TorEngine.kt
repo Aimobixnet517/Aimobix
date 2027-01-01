@@ -1,4 +1,5 @@
 package io.aimobix.vpn.engine.tor
+import io.aimobix.vpn.engine.core.TunnelDns
 
 import io.aimobix.vpn.engine.sni.SniShield
 import android.content.ComponentName
@@ -49,10 +50,11 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         id = ID, nameFa = "تور", nameEn = "Tor", engineTag = "Tor",
         supportsConfigs = false, supportsMethodSettings = true, isAvailable = true,
     )
+    private var dnsBridge: TunnelDns? = null
     override val capabilities = MethodCapabilities(
-        supportsCustomAdBlockList = false, supportsEncryptedDns = false,
-        supportsIpv6Dns = false, supportsSplitTunnel = true, supportsAutoMtu = false,
-        supportsCustomIpDns = false,
+        supportsCustomAdBlockList = false, supportsEncryptedDns = true,
+        supportsIpv6Dns = true, supportsSplitTunnel = true, supportsAutoMtu = false,
+        supportsCustomIpDns = true,
     )
     override val isCoreBundled = true
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -272,7 +274,8 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         val descriptor = builder.establish() ?: error("VPN permission revoked")
         // Own the descriptor before entering JNI; a thrown native call leaves state uncertain.
         vpn = descriptor
-        val started = try { Tun2Socks.start(config.absolutePath, descriptor) } catch (failure: Throwable) {
+        if (policy.dnsConfig.mode != io.aimobix.vpn.model.DnsMode.AUTO) dnsBridge = TunnelDns(descriptor, socksPort, policy.dnsConfig)
+        val started = try { Tun2Socks.start(config.absolutePath, dnsBridge?.native ?: descriptor) } catch (failure: Throwable) {
             shutdownUnconfirmed = true
             throw failure
         }
@@ -682,7 +685,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         if (vpn != null && !shutdownUnconfirmed) {
             val stopped = runCatching { Tun2Socks.stop() }.getOrDefault(false)
             if (!stopped) shutdownUnconfirmed = true
-            else { vpn?.close(); vpn = null; tunConfig?.delete(); tunConfig = null }
+            else { dnsBridge?.close(); dnsBridge = null; vpn?.close(); vpn = null; tunConfig?.delete(); tunConfig = null }
         }
         check(!shutdownUnconfirmed) { "Tor TUN shutdown could not be confirmed; restart app" }
     }

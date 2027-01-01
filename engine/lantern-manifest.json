@@ -8,10 +8,10 @@
     "id": "lantern",
     "displayName": "Lantern",
     "upstreamRepo": "getlantern/lantern",
-    "upstreamCommit": "ea91ef72ffd429473f492c0a831948afd2400ade",
-    "upstreamCommitDate": "2026-12-30T23:08:06Z",
-    "upstreamReleaseTag": "v11.0.2-beta.4",
-    "upstreamReleaseDate": "2026-12-31T03:41:15Z",
+    "upstreamCommit": "d7e4fcf5ef3da026210fe6543d4ba491dcae5098",
+    "upstreamCommitDate": "2026-12-17T13:58:30Z",
+    "upstreamReleaseTag": "v11.0.1-beta.4",
+    "upstreamReleaseDate": "2026-12-04T14:53:08Z",
     "goVersion": "1.26.12",
     "gomobileJavaPkg": "lantern.io",
     "buildTags": "with_gvisor,with_quic,with_wireguard,with_utls,with_grpc",
@@ -28,6 +28,6 @@
     "https://github.com/mlmvpn/mlmvpn_android"
   ],
   "latestReleaseUrl": "https://github.com/Aimobixnet517/Aimobix/releases",
-  "updatedAt": "2026-12-31T04:41:38Z",
-  "checksumSha256": "bdcf4cdf68c07e90b02af9d86350548a9ba1f592d8df9333df9d384c11fecf46"
+  "updatedAt": "2026-12-15T18:56:16Z",
+  "checksumSha256": "3ff1bbdca5ec53fe9bd06e87b24b557898c9e7b48a88848cdbc958ab47d341e0"
 }
