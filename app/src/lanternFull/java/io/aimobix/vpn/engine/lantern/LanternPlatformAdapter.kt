@@ -220,13 +220,13 @@ internal class LanternPlatformAdapter(
                 val r4 = tunOptions.inet4RouteRange
                 while (r4.hasNext()) {
                     val p = r4.next()
-                    io.aimobix.vpn.engine.core.IranRoutes.add(vpnService, builder, p.address(), p.prefix(), policy.iranSites)
+                    io.aimobix.vpn.engine.core.IranRoutes.add(vpnService, builder, p.address(), p.prefix(), policy.smartRouting)
                     r4Count++
                 }
                 val r6 = tunOptions.inet6RouteRange
                 while (r6.hasNext()) {
                     val p = r6.next()
-                    io.aimobix.vpn.engine.core.IranRoutes.add(vpnService, builder, p.address(), p.prefix(), policy.iranSites)
+                    io.aimobix.vpn.engine.core.IranRoutes.add(vpnService, builder, p.address(), p.prefix(), policy.smartRouting)
                     r6Count++
                 }
                 if (r4Count == 0 && v4Addrs.isNotEmpty()) {
@@ -245,7 +245,7 @@ internal class LanternPlatformAdapter(
         }
 
         // Split Tunnel App Routing
-        io.aimobix.vpn.engine.core.IranRoutes.exclude(vpnService, builder, policy.iranSites)
+        io.aimobix.vpn.engine.core.IranRoutes.exclude(vpnService, builder, policy.smartRouting)
         var excludedApps = 0
         val targets = policy.effectiveExcludedPackages(vpnService.packageName)
         for (pkg in targets) {

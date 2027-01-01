@@ -624,7 +624,7 @@ class MozillaEngine : VpnMethodEngine {
         val coreConfigPath = mobile.Mobile.tunConfig(mtu)
             ?: throw IllegalStateException("Mozilla core did not produce a TUN config")
         val basePath = if (customDns) withoutMappedDns(context, coreConfigPath) else coreConfigPath
-        val configPath = if (!policy.iranSites) basePath else {
+        val configPath = if (!policy.smartRouting) basePath else {
             val text = io.aimobix.vpn.engine.core.IranBypassProfile.tunnelConfig(File(basePath).readText(), true)
             File(context.noBackupFilesDir, "mozilla-domestic.yml").apply { writeText(text) }.absolutePath
         }
@@ -639,7 +639,7 @@ class MozillaEngine : VpnMethodEngine {
             .addDnsServer(if (customDns) "1.1.1.1" else "172.19.0.2")
             .addAddress("fdfe:dcba:9876::1", 126)
 
-        io.aimobix.vpn.engine.core.IranRoutes.full(context, builder, policy.iranSites)
+        io.aimobix.vpn.engine.core.IranRoutes.full(context, builder, policy.smartRouting)
         applyApps(builder, policy, context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false) // metered=false -> system VPN is never a metered network
@@ -718,7 +718,7 @@ class MozillaEngine : VpnMethodEngine {
                 val ping = runCatching {
                     io.aimobix.vpn.engine.tor.TorSocksProbe.measure(port, 12_000, username, password)
                 }.getOrDefault(-1L)
-                if (isActive && started.get()) VpnStateBus.updatePingMs(ping)
+                if (isActive && started.get()) VpnStateBus.updatePingMs("mozilla", ping)
                 delay(30_000)
             }
         }

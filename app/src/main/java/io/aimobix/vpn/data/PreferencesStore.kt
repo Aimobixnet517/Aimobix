@@ -66,8 +66,7 @@ class PreferencesStore(context: Context) {
         )
         return AppSettings(
             language = AppLanguage.fromCode(prefs.getString(KEY_LANG, AppLanguage.FA.code)),
-            iranSites = prefs.getBoolean("iran_sites", false),
-            smartRouting = prefs.getBoolean(KEY_SMART_ROUTING, true),
+            smartRouting = prefs.getBoolean("iran_sites", false),
             appRoutingMode = AppRoutingMode.fromKey(prefs.getString(KEY_APP_ROUTING_MODE, AppRoutingMode.EXCLUDE_SELECTED.key)),
             excludedPackages = rawExcluded,
             blockAds = prefs.getBoolean(KEY_BLOCK_ADS, false),
@@ -92,14 +91,8 @@ class PreferencesStore(context: Context) {
     }
 
     fun setIranSites(enabled: Boolean) {
-        prefs.edit().putBoolean("iran_sites", enabled).putBoolean(KEY_SMART_ROUTING, enabled).apply()
+        prefs.edit().putBoolean("iran_sites", enabled).apply()
         _settings.value = readSettings()
-    }
-
-    fun setSmartRouting(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_SMART_ROUTING, enabled).apply()
-        _settings.value = readSettings()
-        AppLog.info(LogCategory.VPN, "Smart routing -> $enabled")
     }
 
     fun setAppRoutingMode(mode: AppRoutingMode) {
@@ -290,7 +283,6 @@ class PreferencesStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "aimobix_prefs_v1"
         private const val KEY_LANG = "lang"
-        private const val KEY_SMART_ROUTING = "smart_routing"
         private const val KEY_APP_ROUTING_MODE = "app_routing_mode"
         private const val KEY_EXCLUDED_PACKAGES = "excluded_packages"
         private const val KEY_BLOCK_ADS = "block_ads"

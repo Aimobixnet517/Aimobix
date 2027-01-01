@@ -251,12 +251,12 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         // App UID is excluded so Tor and pluggable transport sockets cannot loop into their own TUN.
         // That also means this app's own traffic is outside the Tor VPN.
         val config = File(context.noBackupFilesDir, "aimobix-tor-hev.yml")
-        config.writeText(io.aimobix.vpn.engine.core.IranBypassProfile.tunnelConfig(tunnelConfig(socksPort), policy.iranSites), Charsets.UTF_8)
+        config.writeText(io.aimobix.vpn.engine.core.IranBypassProfile.tunnelConfig(tunnelConfig(socksPort), policy.smartRouting), Charsets.UTF_8)
         tunConfig = config
         val builder = createBuilder().setSession("Aimobix")
             .setMtu(8500).addAddress("172.19.0.1", 30)
             .addDnsServer("172.19.0.2").addAddress("fdfe:dcba:9876::1", 126)
-        io.aimobix.vpn.engine.core.IranRoutes.full(context, builder, policy.iranSites)
+        io.aimobix.vpn.engine.core.IranRoutes.full(context, builder, policy.smartRouting)
         builder.addDisallowedApplication(context.packageName)
         for (pkg in policy.effectiveExcludedPackages(context.packageName)) runCatching { builder.addDisallowedApplication(pkg) }
         if (android.os.Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
@@ -272,7 +272,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
         delay(250)
         check(Tun2Socks.running) { "Tor TUN bridge stopped during startup" }
         // Tor has already carried HTTPS above; a slow ping here must not throw the connection away.
-        VpnStateBus.updatePingMs(runCatching { TorSocksProbe.measure(socksPort, 20_000) }.getOrDefault(-1L))
+        VpnStateBus.updatePingMs("tor", runCatching { TorSocksProbe.measure(socksPort, 20_000) }.getOrDefault(-1L))
         activeSocksPort = socksPort
         running.set(true)
         TorProgress.update(selectedMode, 100, "connected")
@@ -296,7 +296,7 @@ class TorEngine : VpnMethodEngine, TorCountryControl {
                 delay(30_000)
                 val measured = runCatching { TorSocksProbe.measure(socksPort, 20_000) }.getOrNull()
                 if (!isActive || !running.get()) break
-                VpnStateBus.updatePingMs(measured ?: -1L)
+                VpnStateBus.updatePingMs("tor", measured ?: -1L)
                 failures = if (measured == null) failures + 1 else 0
                 // A pinned exit that stopped working would otherwise block all traffic.
                 if (failures >= 3 && pinnedExit != null) {

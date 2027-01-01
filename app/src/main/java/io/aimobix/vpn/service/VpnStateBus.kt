@@ -174,8 +174,13 @@ object VpnStateBus {
         _state.update { it.copy(lastAutoMtu = mtu) }
     }
 
-    fun updatePingMs(pingMs: Long) {
-        _state.update { it.copy(lastPingMs = pingMs) }
+    fun updatePingMs(methodId: String, pingMs: Long) {
+        val sample = io.aimobix.vpn.model.MethodLatency(pingMs, System.currentTimeMillis())
+        _state.update {
+            if (it.activeMethodId != methodId ||
+                (it.phase != ConnectionPhase.CONNECTED && it.phase != ConnectionPhase.CONNECTING)) it
+            else it.copy(lastPingMs = pingMs, methodLatency = it.methodLatency + (methodId to sample))
+        }
     }
 
     fun requestIpRefresh() {

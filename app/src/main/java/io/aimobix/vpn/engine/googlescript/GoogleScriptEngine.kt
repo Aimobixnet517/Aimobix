@@ -103,7 +103,7 @@ class GoogleScriptEngine : VpnMethodEngine {
         proxy = proxyInstance
         withContext(Dispatchers.IO) { proxyInstance.bridge.verifyListener(socksPort) }
         val config = File(vpnService.noBackupFilesDir, HEV_CONFIG_NAME)
-        config.writeText(io.aimobix.vpn.engine.core.IranBypassProfile.tunnelConfig(hevConfig(socksPort, proxyInstance.bridge.token), policy.iranSites), Charsets.UTF_8)
+        config.writeText(io.aimobix.vpn.engine.core.IranBypassProfile.tunnelConfig(hevConfig(socksPort, proxyInstance.bridge.token), policy.smartRouting), Charsets.UTF_8)
         tunConfig = config
 
         val builder = createBuilder().setSession("Aimobix")
@@ -113,7 +113,7 @@ class GoogleScriptEngine : VpnMethodEngine {
             .addDnsServer("172.19.0.2")
             .addAddress("fdfe:dcba:9876::1", 126)
 
-        io.aimobix.vpn.engine.core.IranRoutes.full(context, builder, policy.iranSites)
+        io.aimobix.vpn.engine.core.IranRoutes.full(context, builder, policy.smartRouting)
         builder.addDisallowedApplication(context.packageName)
         for (pkg in policy.effectiveExcludedPackages(context.packageName)) {
             runCatching { builder.addDisallowedApplication(pkg) }
@@ -142,7 +142,7 @@ class GoogleScriptEngine : VpnMethodEngine {
         check(Tun2Socks.running) { "hev-socks5-tunnel stopped during startup" }
         running.set(true)
         ConnectTrace.record("Google Script: تست رله موفق بود ($pingMs ms)")
-        VpnStateBus.updatePingMs(pingMs.coerceAtLeast(1L))
+        VpnStateBus.updatePingMs("googlescript", pingMs.coerceAtLeast(1L))
         pingJob?.cancel()
         pingJob = CoroutineScope(Dispatchers.IO).launch {
             var failures = 0
@@ -150,7 +150,7 @@ class GoogleScriptEngine : VpnMethodEngine {
                 delay(60_000)
                 val elapsed = runCatching { measureRelay(context) }.getOrDefault(-1L)
                 if (!isActive || !running.get()) break
-                VpnStateBus.updatePingMs(elapsed)
+                VpnStateBus.updatePingMs("googlescript", elapsed)
                 failures = if (elapsed < 0) failures + 1 else 0
                 if (failures >= 3) {
                     failures = 0

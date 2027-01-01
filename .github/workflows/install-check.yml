@@ -56,7 +56,7 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -feature -Vulkan -cores 2 -memory 2048 -partition-size 4096 >/tmp/emulator.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -feature -Vulkan -cores 4 -memory 4096 -partition-size 4096 >/tmp/emulator.log 2>&1 &
           pid=$!
           for n in {1..100}; do
             kill -0 "$pid" || break
@@ -86,19 +86,24 @@ jobs:
           done
           exit "$result"
       - name: Launch upgrade and check process stability
-        timeout-minutes: 3
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           df -h /
           free -mh
-          adb logcat -b crash -b system -v brief >/tmp/device.log 2>&1 &
+          adb logcat -b crash -b system -b main -v brief >/tmp/device.log 2>&1 &
           adb shell wm size 540x1080
           adb shell wm density 225
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
           adb shell pm grant io.aimobix.vpn android.permission.POST_NOTIFICATIONS
           adb shell am start -n io.aimobix.vpn/.MainActivity
           sleep 25
-          timeout 25 adb shell pidof io.aimobix.vpn
-          timeout 25 adb shell dumpsys activity activities | grep -E "ResumedActivity.*io.aimobix.vpn|mResumedActivity.*io.aimobix.vpn" || timeout 20 adb shell dumpsys window | grep "mCurrentFocus.*io.aimobix.vpn"
+          timeout 75 adb shell pidof io.aimobix.vpn
+          timeout 75 adb shell dumpsys activity activities | grep -E "ResumedActivity.*io.aimobix.vpn|mResumedActivity.*io.aimobix.vpn" || timeout 20 adb shell dumpsys window | grep "mCurrentFocus.*io.aimobix.vpn"
       - name: Diagnose emulator failures
         if: failure()
         run: |

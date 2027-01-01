@@ -99,7 +99,7 @@ internal class TunnelHealthWatchdog(
                     }
                 }
                 if (!online) {
-                    VpnStateBus.updatePingMs(-1L)
+                    VpnStateBus.updatePingMs("lantern", -1L)
                     consecutiveFailures = 0
                     continue
                 }
@@ -139,7 +139,7 @@ internal class TunnelHealthWatchdog(
 
                 val rttMs = runCatching { io.aimobix.vpn.service.VpnDataPathProbe.vpnLatency(context) }.getOrDefault(-1L)
                 if (!isActive) break
-                VpnStateBus.updatePingMs(rttMs)
+                VpnStateBus.updatePingMs("lantern", rttMs)
                 if (rttMs >= 0L) {
                     consecutiveFailures = 0
                     probeCounter++

@@ -97,7 +97,6 @@ fun MethodSettingsSheet(
     visible: Boolean,
     activeMethod: VpnMethodDescriptor,
     language: AppLanguage,
-    smartRouting: Boolean,
     protonSettings: ProtonSettings,
     protonState: ProtonUiState,
     isProtonConnected: Boolean = false,
@@ -107,7 +106,6 @@ fun MethodSettingsSheet(
     onTorReconnect: () -> Unit = {},
     onGoogleScriptSettingsChanged: () -> Unit = {},
     copy: AimobixCopy,
-    onToggleSmartRouting: (Boolean) -> Unit,
     onUpdateProtonSettings: (ProtonSettings) -> Unit,
     onOpenProtonAuth: () -> Unit,
     onImportProtonConfig: () -> Unit,
@@ -274,13 +272,6 @@ fun MethodSettingsSheet(
                             onChanged = onGoogleScriptSettingsChanged,
                         )
                     } else if (activeMethod.id == LanternEngine.ID) {
-                        // Lantern-specific method settings (Split Tunnel lives in global Settings!)
-                        MethodToggleCard(
-                            title = copy.smartRouting,
-                            subtitle = copy.smartRoutingDesc,
-                            checked = smartRouting,
-                            onCheckedChange = onToggleSmartRouting,
-                        )
                         Text(
                             text = copy.splitTunnelDesc,
                             fontSize = 11.sp,

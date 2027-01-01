@@ -408,7 +408,7 @@ class ProtonEngine : VpnMethodEngine {
         mtu: Int,
         selfPackage: String,
     ): List<ProtonTunnelService.Candidate> {
-        fun routeConfig(conf: String) = if (policy.iranSites)
+        fun routeConfig(conf: String) = if (policy.smartRouting)
             io.aimobix.vpn.engine.core.IranRoutes.wireGuard(checkNotNull(appContext), conf)
         else conf
         if (primary.isCustomImported && primary.customWgConf.isNotBlank()) {

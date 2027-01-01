@@ -90,6 +90,8 @@ data class ServerLocationGroup(
     val bestDelayMs: Int get() = bestServer.delayMs
 }
 
+data class MethodLatency(val millis: Long, val measuredAt: Long)
+
 data class VpnRuntimeState(
     val phase: ConnectionPhase = ConnectionPhase.DISCONNECTED,
     val activeMethodId: String = "lantern",
@@ -102,6 +104,7 @@ data class VpnRuntimeState(
     val supportsServerConfigs: Boolean = true,
     val lastAutoMtu: Int = 0,
     val lastPingMs: Long = 0L,
+    val methodLatency: Map<String, MethodLatency> = emptyMap(),
 ) {
     val isActiveOrTransitioning: Boolean
         get() = phase == ConnectionPhase.CONNECTING ||
@@ -280,8 +283,7 @@ data class MozillaSettings(
  * AdBlock, DNS, Split Tunnel app routing, and Auto MTU work uniformly with zero drift.
  */
 data class GlobalVpnPolicy(
-    val smartRouting: Boolean = true,
-    val iranSites: Boolean = false,
+    val smartRouting: Boolean = false,
     val appRoutingMode: AppRoutingMode = AppRoutingMode.EXCLUDE_SELECTED,
     val excludedPackages: Set<String> = emptySet(),
     val blockAds: Boolean = false,
@@ -331,8 +333,7 @@ data class LogEntry(
 
 data class AppSettings(
     val language: AppLanguage = AppLanguage.FA,
-    val smartRouting: Boolean = true,
-    val iranSites: Boolean = false,
+    val smartRouting: Boolean = false,
     val appRoutingMode: AppRoutingMode = AppRoutingMode.EXCLUDE_SELECTED,
     val excludedPackages: Set<String> = emptySet(),
     val blockAds: Boolean = false,
@@ -349,7 +350,6 @@ data class AppSettings(
 ) {
     fun toPolicy(): GlobalVpnPolicy = GlobalVpnPolicy(
         smartRouting = smartRouting,
-        iranSites = iranSites,
         appRoutingMode = appRoutingMode,
         excludedPackages = excludedPackages,
         blockAds = blockAds,

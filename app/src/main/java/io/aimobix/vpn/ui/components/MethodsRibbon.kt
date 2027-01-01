@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,13 +60,7 @@ import io.aimobix.vpn.ui.strings.AimobixCopy
 import io.aimobix.vpn.ui.theme.AimobixColors
 import kotlinx.coroutines.launch
 
-/**
- * Interactive liquid-glass bottom sheet for selecting connection methods.
- * Strictly renders ONLY the method name in the active language:
- *  - Persian -> "لنترن"
- *  - English -> "Lantern"
- * Zero subtitles, zero protocol tags, zero mixed-language strings.
- */
+/** Method chooser with the last actual web probe for each tunnel in this process. */
 @Composable
 fun MethodsRibbon(
     visible: Boolean,
@@ -77,6 +73,7 @@ fun MethodsRibbon(
     onSelectMethod: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val runtime by io.aimobix.vpn.service.VpnStateBus.state.collectAsState()
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -258,13 +255,30 @@ fun MethodsRibbon(
             "mozilla" -> MozillaGlassBadge(size = 40.dp)
             else -> LanternGlassBadge(size = 40.dp)
         }
-                                // STRICT single-language method name ONLY (zero subtitles/tags/badges)
-                                Text(
-                                    text = method.localizedName(language),
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AimobixColors.TextPrimary,
-                                )
+                                Column {
+                                    Text(
+                                        text = method.localizedName(language),
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AimobixColors.TextPrimary,
+                                    )
+                                    val sample = runtime.methodLatency[method.id]
+                                    val fa = language == AppLanguage.FA
+                                    val measuring = runtime.activeMethodId == method.id &&
+                                        runtime.isActiveOrTransitioning && runtime.lastPingMs == 0L
+                                    val label = when {
+                                        measuring -> if (fa) "در حال سنجش…" else "Measuring…"
+                                        sample == null -> if (fa) "هنوز سنجیده نشده" else "Not measured yet"
+                                        else -> {
+                                            val clock = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                                                .format(java.util.Date(sample.measuredAt))
+                                            val result = if (sample.millis > 0) "${sample.millis} ms"
+                                                else if (fa) "بدون پاسخ" else "No response"
+                                            if (fa) "آخرین تست $clock · $result" else "Last test $clock · $result"
+                                        }
+                                    }
+                                    Text(label, fontSize = 11.sp, color = AimobixColors.TextSecondary)
+                                }
                             }
 
                             if (isSelected) {

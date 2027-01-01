@@ -58,7 +58,7 @@ internal object TorSocksProbe {
     }
 
     /** Read the exit address only via the verified TLS endpoint and the Tor SOCKS listener. */
-    fun exitIp(socksPort: Int, timeoutMs: Int = 20_000, requireTor: Boolean = true): IpInfo {
+    fun exitIp(socksPort: Int, timeoutMs: Int = 20_000): IpInfo {
         val plain = connect(socksPort, HOST, 443, timeoutMs)
         try {
             val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
@@ -89,7 +89,7 @@ internal object TorSocksProbe {
                     body.write(buffer, 0, count)
                 }
                 val json = JSONObject(body.toString(Charsets.UTF_8.name()))
-                if (requireTor && !json.optBoolean("IsTor", false)) throw IOException("Exit IP was not identified as Tor")
+                if (!json.optBoolean("IsTor", false)) throw IOException("Exit IP was not identified as Tor")
                 val address = json.optString("IP").trim()
                 // Numeric-only parsing avoids any app-side DNS lookup.
                 if (address.isEmpty() || address.any { it !in "0123456789abcdefABCDEF:." }) throw IOException("Invalid exit IP")

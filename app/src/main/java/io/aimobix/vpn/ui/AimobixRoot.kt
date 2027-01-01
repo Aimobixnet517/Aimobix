@@ -870,7 +870,6 @@ fun AimobixRoot(
                 visible = methodSettingsOpen,
                 activeMethod = activeMethod,
                 language = settings.language,
-                smartRouting = settings.smartRouting,
                 protonSettings = settings.protonSettings,
                 protonState = protonState,
                 isProtonConnected = isConnected && vpnState.activeMethodId == ProtonEngine.ID,
@@ -896,10 +895,6 @@ fun AimobixRoot(
                     }
                 },
                 copy = copy,
-                onToggleSmartRouting = { enabled ->
-                    preferencesStore.setSmartRouting(enabled)
-                    if (hasSession && vpnState.activeMethodId == "lantern") pendingSettingsRestart = true
-                },
                 onUpdateProtonSettings = { updated ->
                     preferencesStore.setProtonSettings(updated)
                     AimobixVpnService.refreshServers(context, ProtonEngine.ID, fetchRemote = false)

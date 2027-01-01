@@ -354,7 +354,7 @@ fun SettingsScreen(
                 subtitle = if (settings.language == AppLanguage.FA)
                     "پس از اتصال مجدد، سایت‌های شناسایی‌شده خارج از VPN باز می‌شوند و IP واقعی شما را می‌بینند. پوشش به روش اتصال، DNS و نسخهٔ اندروید بستگی دارد."
                 else "After reconnecting, recognized Iranian sites bypass the VPN and see your real IP. Coverage varies by method, DNS and Android version.",
-                checked = settings.iranSites,
+                checked = settings.smartRouting,
                 onCheckedChange = onToggleIranSites,
             )
             Spacer(modifier = Modifier.height(14.dp))

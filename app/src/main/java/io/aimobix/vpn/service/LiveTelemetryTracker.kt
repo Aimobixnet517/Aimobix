@@ -112,7 +112,7 @@ object LiveTelemetryTracker {
                 if (probeAppRoute && (tick == 1 || tick % PING_EVERY_TICKS == 0)) {
                     val measured = runCatching { VpnDataPathProbe.vpnLatency(context) }.getOrDefault(-1L)
                     if (!isActive) break
-                    VpnStateBus.updatePingMs(measured)
+                    VpnStateBus.updatePingMs("proton", measured)
                     lastPingMs = measured
                     if (measured > 0L) {
                         pingFails = 0
