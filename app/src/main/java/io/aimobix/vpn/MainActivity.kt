@@ -78,9 +78,6 @@ class MainActivity : ComponentActivity() {
                     publicIpService = app.publicIpService,
                     engineUpdateRepository = app.engineUpdateRepository,
                     onSplashFinished = {
-                        // Warm up native core & request notification permission only after splash completes.
-                        ConnectTrace.record("Splash finished; scheduling warm-up")
-                        AimobixVpnService.warmUp(this)
                         maybeRequestNotificationPermission()
                     },
                     onRequestConnect = { methodId, smartRouting ->

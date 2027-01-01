@@ -458,7 +458,6 @@ fun AimobixRoot(
                 AdBlockRepository.setEnabled(policy.blockAds)
                 if (policy.blockAds) scope.launch(Dispatchers.IO) { AdBlockRepository.init(context) }
             }
-            AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = false)
         }
         refreshIpNow(settleDelayMs = 350L)
     }
@@ -600,6 +599,7 @@ fun AimobixRoot(
                                 methodsOpen = false
                                 methodSettingsOpen = false
                                 configsOpen = true
+                                if (settings.selectedMethodId == "lantern" && !hasSession) AimobixVpnService.warmUp(context)
                                 AimobixVpnService.refreshServers(context, settings.selectedMethodId, fetchRemote = false)
                             },
                             onOpenMethodSettings = {
