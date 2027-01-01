@@ -149,7 +149,16 @@ fun AimobixRoot(
     val copy = copyFor(settings.language)
     val layoutDir = if (settings.language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
 
-    var showSplash by remember { mutableStateOf(true) }
+    var showSplash by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+    if (showSplash) {
+        CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
+            SplashOverlay(onFinished = {
+                showSplash = false
+                onSplashFinished()
+            })
+        }
+        return
+    }
     var currentScreen by remember { mutableStateOf(AppScreen.HOME) }
     var methodsOpen by remember { mutableStateOf(false) }
     var configsOpen by remember { mutableStateOf(false) }
@@ -1178,14 +1187,7 @@ fun AimobixRoot(
                 onDismiss = { youtubeChooserOpen = false },
             )
 
-            if (showSplash) {
-                SplashOverlay(
-                    onFinished = {
-                        showSplash = false
-                        onSplashFinished()
-                    },
-                )
-            }
+
         }
     }
 }

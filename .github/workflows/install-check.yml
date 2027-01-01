@@ -98,11 +98,13 @@ jobs:
           adb shell wm dismiss-keyguard
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
+          adb shell settings put global animator_duration_scale 1
+          sleep 5
           adb shell pm grant io.aimobix.vpn android.permission.POST_NOTIFICATIONS
           adb shell am start -n io.aimobix.vpn/.MainActivity
           sleep 25
           timeout 75 adb shell pidof io.aimobix.vpn
+          if grep -F 'ANR in io.aimobix.vpn' /tmp/device.log; then exit 1; fi
           timeout 75 adb shell dumpsys activity activities | grep -E "ResumedActivity.*io.aimobix.vpn|mResumedActivity.*io.aimobix.vpn" || timeout 20 adb shell dumpsys window | grep "mCurrentFocus.*io.aimobix.vpn"
       - name: Diagnose emulator failures
         if: failure()

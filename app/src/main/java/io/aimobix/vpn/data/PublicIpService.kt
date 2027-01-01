@@ -35,6 +35,8 @@ class PublicIpService(context: Context? = null) {
 
     private data class RouteClient(val client: OkHttpClient, val network: Network?)
 
+    // Bound DNS/TLS work across all three provider races on a cold device.
+    private val lookupDispatcher = Dispatchers.IO.limitedParallelism(4)
     private val appContext = context?.applicationContext
     private val client = OkHttpClient.Builder()
         .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
@@ -109,7 +111,7 @@ class PublicIpService(context: Context? = null) {
         var lastError: String? = null
         return supervisorScope {
             val jobs = providers.map { (name, fn) ->
-                async(Dispatchers.IO) { name to runCatching { fn() } }
+                async(lookupDispatcher) { name to runCatching { fn() } }
             }
             val remaining = jobs.toMutableList()
             while (remaining.isNotEmpty()) {
@@ -161,7 +163,7 @@ class PublicIpService(context: Context? = null) {
         var lastError: String? = null
         return supervisorScope {
             val jobs = providers.map { (name, fn) ->
-                async(Dispatchers.IO) { name to runCatching { fn() } }
+                async(lookupDispatcher) { name to runCatching { fn() } }
             }
             val remaining = jobs.toMutableList()
             var firstFamilyAddress: IpInfo? = null
